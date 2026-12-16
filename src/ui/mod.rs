@@ -493,9 +493,11 @@ pub fn handle_backend_event(
             label,
             duration_sec,
         } => {
-            let _ = (overlay, x, y, label, duration_sec);
+            overlay.show_pointer(x, y, label, duration_sec);
         }
-        BackendEvent::ClearPointer => {}
+        BackendEvent::ClearPointer => {
+            overlay.clear_pointer();
+        }
     }
 }
 
