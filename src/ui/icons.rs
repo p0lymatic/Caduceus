@@ -1,7 +1,6 @@
 use crate::config::AgentKind;
 use gtk4::gdk;
 use gtk4::glib;
-use gtk4::prelude::*;
 
 pub const HERMES_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
