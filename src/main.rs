@@ -155,8 +155,8 @@ pub struct Cli {
     #[arg(long)]
     pub daemon: bool,
 
-    #[arg(long)]
-    pub toggle_spotlight: bool,
+    #[arg(long, alias = "toggle-spotlight")]
+    pub spotlight: bool,
 
     #[arg(long)]
     pub debug_ws: bool,
@@ -286,7 +286,7 @@ fn main() -> gtk4::glib::ExitCode {
         let args: Vec<std::ffi::OsString> = cmd_line.arguments();
         let parsed = Cli::try_parse_from(&args).unwrap_or(Cli {
             daemon: false,
-            toggle_spotlight: false,
+            spotlight: false,
             debug_ws: false,
         });
 
@@ -298,7 +298,7 @@ fn main() -> gtk4::glib::ExitCode {
                 mw.set_daemon_mode(true);
             }
             tracing::info!("Caduceus daemon mode active");
-        } else if parsed.toggle_spotlight {
+        } else if parsed.spotlight {
             if hold_cmd.borrow().is_none() {
                 *hold_cmd.borrow_mut() = Some(app.hold());
             }
