@@ -546,6 +546,7 @@ pub fn handle_backend_event(
             main_win.refresh_connection();
             main_win.refresh_welcome_icons();
         }
+        BackendEvent::ModelsLoaded { .. } | BackendEvent::ToolsLoaded(_) => {}
     }
 }
 

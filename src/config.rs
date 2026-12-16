@@ -62,6 +62,11 @@ pub struct AppearanceConfig {
     pub bubble_style: String,
     pub accent_preset: String,
     pub animations_enabled: bool,
+    pub composer_two_row: bool,
+    pub composer_show_model: bool,
+    pub composer_show_timer: bool,
+    pub composer_show_context: bool,
+    pub composer_max_height: i32,
 }
 
 impl Default for AppearanceConfig {
@@ -76,6 +81,11 @@ impl Default for AppearanceConfig {
             bubble_style: "filled".to_string(),
             accent_preset: "system".to_string(),
             animations_enabled: true,
+            composer_two_row: true,
+            composer_show_model: true,
+            composer_show_timer: true,
+            composer_show_context: true,
+            composer_max_height: 180,
         }
     }
 }
@@ -84,6 +94,7 @@ impl Default for AppearanceConfig {
 #[serde(default)]
 pub struct Config {
     pub onboarding_completed: bool,
+    pub language: String,
     pub hermes: HermesConfig,
     pub appearance: AppearanceConfig,
     pub screenshot: ScreenshotConfig,
@@ -169,6 +180,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             onboarding_completed: false,
+            language: "auto".to_string(),
             hermes: HermesConfig::default(),
             appearance: AppearanceConfig::default(),
             screenshot: ScreenshotConfig::default(),
