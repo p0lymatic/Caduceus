@@ -145,8 +145,15 @@ pub fn open_preferences(
         Rc::new(move |reconnect: bool| {
             let new_cfg = {
                 let mut st = state.borrow_mut();
-                st.config.hermes.ws_url = ws_row.text().trim().to_string();
-                st.config.hermes.auth_token = token_row.text().to_string();
+                let new_url = crate::config::normalize_ws_url(&ws_row.text());
+                let new_tok = token_row.text().to_string();
+                st.config.hermes.ws_url = new_url.clone();
+                st.config.hermes.auth_token = new_tok.clone();
+                let active_id = st.config.hermes.active_instance_id.clone();
+                if let Some(inst) = st.config.hermes.instances.iter_mut().find(|i| i.id == active_id) {
+                    inst.ws_url = new_url;
+                    inst.auth_token = new_tok;
+                }
                 st.config.screenshot.max_width = max_w_row.value().round() as u32;
                 st.config.screenshot.jpeg_quality = quality_row.value().round() as u8;
                 st.config.screenshot.hide_window_during_capture = hide_shot_row.is_active();
