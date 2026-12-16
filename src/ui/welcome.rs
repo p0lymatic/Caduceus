@@ -64,7 +64,10 @@ pub fn build_welcome_view(
     let icon_slots: Rc<RefCell<Vec<(AgentKind, gtk4::Box)>>> = Rc::new(RefCell::new(Vec::new()));
 
     // ── Slide 1: Agent Type ──────────────────────────────────────────────────
-    let slide1_clamp = adw::Clamp::builder().maximum_size(640).build();
+    let slide1_clamp = adw::Clamp::builder()
+        .maximum_size(640)
+        .hexpand(true)
+        .build();
     let slide1 = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(22)
@@ -87,7 +90,7 @@ pub fn build_welcome_view(
         .homogeneous(true)
         .build();
 
-    let mut make_card = |kind: AgentKind| {
+    let make_card = |kind: AgentKind| {
         let inner = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(12)
@@ -136,7 +139,10 @@ pub fn build_welcome_view(
     slide1_clamp.set_child(Some(&slide1));
 
     // ── Slide 2: Connection ──────────────────────────────────────────────────
-    let slide2_clamp = adw::Clamp::builder().maximum_size(520).build();
+    let slide2_clamp = adw::Clamp::builder()
+        .maximum_size(520)
+        .hexpand(true)
+        .build();
     let slide2 = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(20)
@@ -193,7 +199,10 @@ pub fn build_welcome_view(
     slide2_clamp.set_child(Some(&slide2));
 
     // ── Slide 3: Appearance & Finish ─────────────────────────────────────────
-    let slide3_clamp = adw::Clamp::builder().maximum_size(520).build();
+    let slide3_clamp = adw::Clamp::builder()
+        .maximum_size(520)
+        .hexpand(true)
+        .build();
     let slide3 = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(20)
