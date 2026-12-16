@@ -244,13 +244,13 @@ impl MainWindow {
         let attach_btn = gtk4::Button::builder()
             .icon_name("mail-attachment-symbolic")
             .tooltip_text("Прикрепить")
-            .valign(gtk4::Align::End)
+            .valign(gtk4::Align::Center)
             .css_classes(["flat", "circular"])
             .build();
         let screenshot_btn = gtk4::Button::builder()
             .icon_name("camera-photo-symbolic")
             .tooltip_text("Скриншот")
-            .valign(gtk4::Align::End)
+            .valign(gtk4::Align::Center)
             .css_classes(["flat", "circular"])
             .build();
 
@@ -259,8 +259,8 @@ impl MainWindow {
             .accepts_tab(false)
             .hexpand(true)
             .valign(gtk4::Align::Center)
-            .top_margin(7)
-            .bottom_margin(7)
+            .top_margin(6)
+            .bottom_margin(6)
             .left_margin(4)
             .right_margin(4)
             .build();
@@ -280,7 +280,7 @@ impl MainWindow {
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
             .propagate_natural_height(true)
-            .min_content_height(34)
+            .min_content_height(24)
             .max_content_height(180)
             .valign(gtk4::Align::Center)
             .hexpand(true)
@@ -290,7 +290,7 @@ impl MainWindow {
         let send_btn = gtk4::Button::builder()
             .icon_name("mail-send-symbolic")
             .tooltip_text("Отправить")
-            .valign(gtk4::Align::End)
+            .valign(gtk4::Align::Center)
             .css_classes(["suggested-action", "circular"])
             .build();
 

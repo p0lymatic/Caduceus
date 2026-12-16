@@ -374,7 +374,7 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
             let is_error = payload
                 .get("result")
                 .and_then(|r| r.get("error"))
-                .is_some()
+                .is_some_and(|e| !e.is_null())
                 || result_text.starts_with("Error:");
             let duration_s = payload.get("duration_s").and_then(|v| v.as_f64());
             Some(GatewayEvent::ToolComplete {
@@ -590,7 +590,11 @@ pub fn build_client_capabilities(id: &str) -> JsonRpcRequest {
         "client.capabilities",
         json!({
             "server_requests": true,
-            "client": "caduceus"
+            "client": {
+                "name": "caduceus",
+                "version": env!("CARGO_PKG_VERSION"),
+                "kind": "desktop"
+            }
         }),
     )
 }
