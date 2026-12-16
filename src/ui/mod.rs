@@ -546,7 +546,24 @@ pub fn handle_backend_event(
             main_win.refresh_connection();
             main_win.refresh_welcome_icons();
         }
-        BackendEvent::ModelsLoaded { .. } | BackendEvent::ToolsLoaded(_) => {}
+        BackendEvent::ModelsLoaded {
+            current_model,
+            models,
+        } => {
+            {
+                let mut st = state.borrow_mut();
+                if !current_model.is_empty() {
+                    st.current_model = current_model;
+                }
+                if !models.is_empty() {
+                    st.available_models = models;
+                }
+            }
+            main_win.refresh_model_selector();
+        }
+        BackendEvent::ToolsLoaded(tools) => {
+            state.borrow_mut().agent_tools = tools;
+        }
     }
 }
 

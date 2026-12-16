@@ -85,6 +85,11 @@ pub enum GatewayEvent {
         session_id: String,
         usage: ContextUsage,
     },
+    SessionInfo {
+        session_id: String,
+        model: String,
+        tools: Vec<(String, Vec<String>)>,
+    },
     ToolGenerating {
         session_id: String,
         name: String,
@@ -326,6 +331,19 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
             Some(GatewayEvent::SessionUsage {
                 session_id: sid,
                 usage,
+            })
+        }
+        "session.info" => {
+            let model = payload
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let tools = parse_tools_map(payload.get("tools"));
+            Some(GatewayEvent::SessionInfo {
+                session_id: sid,
+                model,
+                tools,
             })
         }
         "tool.generating" => {
@@ -806,6 +824,75 @@ pub fn parse_skills_search(val: &Value) -> Vec<SkillSearchHit> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+pub fn parse_tools_map(val: Option<&Value>) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    let Some(obj) = val.and_then(|v| v.as_object()) else {
+        return out;
+    };
+    for (cat, arr) in obj {
+        let items = arr
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if !items.is_empty() {
+            out.push((cat.clone(), items));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+pub fn parse_model_options(val: &Value) -> (String, Vec<String>) {
+    let current = val
+        .get("current")
+        .or_else(|| val.get("current_model"))
+        .or_else(|| val.get("model"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let mut models: Vec<String> = Vec::new();
+    let mut push_unique = |m: &str| {
+        let trimmed = m.trim();
+        if !trimmed.is_empty() && !models.iter().any(|x| x == trimmed) {
+            models.push(trimmed.to_string());
+        }
+    };
+
+    if !current.is_empty() {
+        push_unique(&current);
+    }
+
+    if let Some(providers) = val.get("providers").and_then(|v| v.as_array()) {
+        for p in providers {
+            if let Some(feat) = p.get("featured_models").and_then(|v| v.as_array()) {
+                for m in feat {
+                    if let Some(s) = m.as_str() {
+                        push_unique(s);
+                    }
+                }
+            }
+            if let Some(arr) = p.get("models").and_then(|v| v.as_array()) {
+                for m in arr.iter().take(40) {
+                    if let Some(s) = m.as_str() {
+                        push_unique(s);
+                    }
+                }
+            }
+        }
+    }
+
+    (current, models)
+}
+
+pub fn build_model_options(id: &str) -> JsonRpcRequest {
+    JsonRpcRequest::new(id, "model.options", json!({}))
 }
 
 pub fn build_session_active_list(id: &str) -> JsonRpcRequest {
