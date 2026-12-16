@@ -1,1 +1,323 @@
-// Markdown renderer (Stage 3)
+use gtk4::prelude::*;
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MdBlock {
+    RichText(String),
+    Code { lang: String, code: String },
+}
+
+pub fn escape_pango(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn escape_attr(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
+    let mut opts = Options::empty();
+    opts.insert(Options::ENABLE_STRIKETHROUGH);
+    opts.insert(Options::ENABLE_TABLES);
+
+    let parser = Parser::new_ext(md, opts);
+    let mut blocks: Vec<MdBlock> = Vec::new();
+    let mut markup = String::new();
+    let mut in_code_block = false;
+    let mut code_lang = String::new();
+    let mut code_buf = String::new();
+    let mut list_stack: Vec<Option<u64>> = Vec::new();
+    let mut link_url: Option<String> = None;
+
+    let flush_markup = |buf: &mut String, out: &mut Vec<MdBlock>| {
+        let trimmed = buf.trim();
+        if !trimmed.is_empty() {
+            out.push(MdBlock::RichText(trimmed.to_string()));
+        }
+        buf.clear();
+    };
+
+    for event in parser {
+        match event {
+            Event::Start(tag) => match tag {
+                Tag::Paragraph => {}
+                Tag::Heading { level, .. } => {
+                    if !markup.is_empty() && !markup.ends_with('\n') {
+                        markup.push('\n');
+                    }
+                    let size = match level {
+                        pulldown_cmark::HeadingLevel::H1 => "xx-large",
+                        pulldown_cmark::HeadingLevel::H2 => "x-large",
+                        pulldown_cmark::HeadingLevel::H3 => "large",
+                        _ => "medium",
+                    };
+                    markup.push_str(&format!("<span size=\"{size}\" weight=\"bold\">"));
+                }
+                Tag::BlockQuote(_) => {
+                    markup.push_str("<i>");
+                }
+                Tag::CodeBlock(kind) => {
+                    flush_markup(&mut markup, &mut blocks);
+                    in_code_block = true;
+                    code_buf.clear();
+                    code_lang = match kind {
+                        CodeBlockKind::Fenced(lang) => lang.trim().to_string(),
+                        CodeBlockKind::Indented => String::new(),
+                    };
+                }
+                Tag::List(start) => {
+                    list_stack.push(start);
+                }
+                Tag::Item => {
+                    if !markup.is_empty() && !markup.ends_with('\n') {
+                        markup.push('\n');
+                    }
+                    let indent = "  ".repeat(list_stack.len().saturating_sub(1));
+                    match list_stack.last_mut() {
+                        Some(Some(idx)) => {
+                            markup.push_str(&format!("{indent}{idx}. "));
+                            *idx += 1;
+                        }
+                        _ => {
+                            markup.push_str(&format!("{indent}• "));
+                        }
+                    }
+                }
+                Tag::Emphasis => markup.push_str("<i>"),
+                Tag::Strong => markup.push_str("<b>"),
+                Tag::Strikethrough => markup.push_str("<s>"),
+                Tag::Link { dest_url, .. } => {
+                    link_url = Some(dest_url.to_string());
+                    markup.push_str(&format!("<a href=\"{}\">", escape_attr(&dest_url)));
+                }
+                _ => {}
+            },
+            Event::End(tag) => match tag {
+                TagEnd::Paragraph => {
+                    markup.push_str("\n\n");
+                }
+                TagEnd::Heading(_) => {
+                    markup.push_str("</span>\n\n");
+                }
+                TagEnd::BlockQuote(_) => {
+                    markup.push_str("</i>\n");
+                }
+                TagEnd::CodeBlock => {
+                    in_code_block = false;
+                    let code = code_buf.trim_end_matches('\n').to_string();
+                    blocks.push(MdBlock::Code {
+                        lang: code_lang.clone(),
+                        code,
+                    });
+                    code_lang.clear();
+                    code_buf.clear();
+                }
+                TagEnd::List(_) => {
+                    list_stack.pop();
+                    if list_stack.is_empty() {
+                        markup.push('\n');
+                    }
+                }
+                TagEnd::Item => {
+                    if !markup.ends_with('\n') {
+                        markup.push('\n');
+                    }
+                }
+                TagEnd::Emphasis => markup.push_str("</i>"),
+                TagEnd::Strong => markup.push_str("</b>"),
+                TagEnd::Strikethrough => markup.push_str("</s>"),
+                TagEnd::Link => {
+                    if link_url.take().is_some() {
+                        markup.push_str("</a>");
+                    }
+                }
+                _ => {}
+            },
+            Event::Text(text) => {
+                if in_code_block {
+                    code_buf.push_str(&text);
+                } else {
+                    markup.push_str(&escape_pango(&text));
+                }
+            }
+            Event::Code(code) => {
+                if in_code_block {
+                    code_buf.push_str(&code);
+                } else {
+                    markup.push_str("<tt>");
+                    markup.push_str(&escape_pango(&code));
+                    markup.push_str("</tt>");
+                }
+            }
+            Event::SoftBreak => {
+                if in_code_block {
+                    code_buf.push('\n');
+                } else {
+                    markup.push('\n');
+                }
+            }
+            Event::HardBreak => {
+                if in_code_block {
+                    code_buf.push('\n');
+                } else {
+                    markup.push('\n');
+                }
+            }
+            Event::Rule => {
+                markup.push_str("\n────────\n");
+            }
+            _ => {}
+        }
+    }
+
+    if in_code_block && !code_buf.is_empty() {
+        blocks.push(MdBlock::Code {
+            lang: code_lang,
+            code: code_buf.trim_end_matches('\n').to_string(),
+        });
+    } else {
+        flush_markup(&mut markup, &mut blocks);
+    }
+
+    blocks
+}
+
+pub fn render_markdown_into(container: &gtk4::Box, md: &str) {
+    while let Some(child) = container.first_child() {
+        container.remove(&child);
+    }
+
+    let blocks = parse_markdown_blocks(md);
+    if blocks.is_empty() && !md.trim().is_empty() {
+        let lbl = gtk4::Label::builder()
+            .label(md)
+            .wrap(true)
+            .wrap_mode(gtk4::pango::WrapMode::WordChar)
+            .selectable(true)
+            .xalign(0.0)
+            .build();
+        container.append(&lbl);
+        return;
+    }
+
+    for block in blocks {
+        match block {
+            MdBlock::RichText(pango) => {
+                let lbl = gtk4::Label::builder()
+                    .wrap(true)
+                    .wrap_mode(gtk4::pango::WrapMode::WordChar)
+                    .selectable(true)
+                    .xalign(0.0)
+                    .build();
+                lbl.set_markup(&pango);
+                container.append(&lbl);
+            }
+            MdBlock::Code { lang, code } => {
+                let card = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Vertical)
+                    .css_classes(["code-block"])
+                    .build();
+
+                let header = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Horizontal)
+                    .css_classes(["code-header"])
+                    .build();
+
+                let lang_text = if lang.is_empty() { "code" } else { &lang };
+                let lang_lbl = gtk4::Label::builder()
+                    .label(lang_text)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .css_classes(["code-lang"])
+                    .build();
+                header.append(&lang_lbl);
+
+                let copy_btn = gtk4::Button::builder()
+                    .icon_name("edit-copy-symbolic")
+                    .tooltip_text("Копировать")
+                    .css_classes(["flat", "circular"])
+                    .build();
+                let code_for_copy = code.clone();
+                copy_btn.connect_clicked(move |btn| {
+                    btn.display().clipboard().set_text(&code_for_copy);
+                });
+                header.append(&copy_btn);
+                card.append(&header);
+
+                let scroller = gtk4::ScrolledWindow::builder()
+                    .hscrollbar_policy(gtk4::PolicyType::Automatic)
+                    .vscrollbar_policy(gtk4::PolicyType::Never)
+                    .propagate_natural_height(true)
+                    .build();
+
+                let code_lbl = gtk4::Label::builder()
+                    .label(&code)
+                    .selectable(true)
+                    .xalign(0.0)
+                    .css_classes(["code-content"])
+                    .build();
+                scroller.set_child(Some(&code_lbl));
+                card.append(&scroller);
+                container.append(&card);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_escape_pango() {
+        assert_eq!(escape_pango("a < b & c > d"), "a &lt; b &amp; c &gt; d");
+    }
+
+    #[test]
+    fn test_markdown_blocks_split() {
+        let md = "# Title\n\nHello **world** `x < 1`.\n\n```rust\nfn main() {}\n```\n\n- one\n- two\n";
+        let blocks = parse_markdown_blocks(md);
+        assert_eq!(blocks.len(), 3);
+        match &blocks[0] {
+            MdBlock::RichText(s) => {
+                assert!(s.contains("<b>world</b>"));
+                assert!(s.contains("<tt>x &lt; 1</tt>"));
+            }
+            _ => panic!("expected rich text"),
+        }
+        match &blocks[1] {
+            MdBlock::Code { lang, code } => {
+                assert_eq!(lang, "rust");
+                assert_eq!(code, "fn main() {}");
+            }
+            _ => panic!("expected code block"),
+        }
+        match &blocks[2] {
+            MdBlock::RichText(s) => {
+                assert!(s.contains("• one"));
+                assert!(s.contains("• two"));
+            }
+            _ => panic!("expected list"),
+        }
+    }
+}

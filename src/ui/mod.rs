@@ -4,16 +4,459 @@ pub mod overlay;
 pub mod preferences;
 pub mod spotlight;
 
-use crate::state::{AppState, BackendEvent, UiCommand};
+use crate::state::{
+    AgentStatus, AppState, BackendEvent, CaptureTarget, ChatMessage, MessageRole, SessionState,
+    ToolCallItem, ToolStatus, UiCommand,
+};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+pub fn open_preferences_stub() {}
+
 pub fn handle_backend_event(
-    _event: BackendEvent,
-    _state: &Rc<RefCell<AppState>>,
-    _main_win: &main_window::MainWindow,
-    _spotlight: &spotlight::SpotlightWindow,
+    event: BackendEvent,
+    state: &Rc<RefCell<AppState>>,
+    main_win: &main_window::MainWindow,
+    spotlight: &spotlight::SpotlightWindow,
     _overlay: &overlay::PointerOverlay,
     _ui_tx: &async_channel::Sender<UiCommand>,
 ) {
+    match event {
+        BackendEvent::ConnectionChanged(status) => {
+            state.borrow_mut().connection = status;
+            main_win.refresh_connection();
+        }
+        BackendEvent::SessionsLoaded(sessions) => {
+            state.borrow_mut().sessions = sessions;
+            main_win.refresh_sessions();
+        }
+        BackendEvent::SessionCreated {
+            live_id,
+            stored_id,
+            title,
+            for_spotlight,
+        } => {
+            {
+                let mut st = state.borrow_mut();
+                st.live_sessions.insert(
+                    live_id.clone(),
+                    SessionState {
+                        live_id: live_id.clone(),
+                        stored_id,
+                        title,
+                        messages: Vec::new(),
+                        agent_status: AgentStatus::Idle,
+                        is_generating: false,
+                    },
+                );
+                if for_spotlight {
+                    st.spotlight_session_id = Some(live_id);
+                } else {
+                    st.main_session_id = Some(live_id);
+                }
+            }
+            if !for_spotlight {
+                main_win.refresh_sessions();
+                main_win.refresh_chat();
+            }
+        }
+        BackendEvent::SessionResumed {
+            live_id,
+            stored_id,
+            title,
+            messages,
+            running,
+            for_spotlight,
+        } => {
+            {
+                let mut st = state.borrow_mut();
+                st.live_sessions.insert(
+                    live_id.clone(),
+                    SessionState {
+                        live_id: live_id.clone(),
+                        stored_id,
+                        title,
+                        messages,
+                        agent_status: if running {
+                            AgentStatus::Thinking
+                        } else {
+                            AgentStatus::Idle
+                        },
+                        is_generating: running,
+                    },
+                );
+                if for_spotlight {
+                    st.spotlight_session_id = Some(live_id);
+                } else {
+                    st.main_session_id = Some(live_id);
+                }
+            }
+            if !for_spotlight {
+                main_win.refresh_sessions();
+                main_win.refresh_chat();
+            }
+        }
+        BackendEvent::SessionTitleUpdated { session_id, title } => {
+            {
+                let mut st = state.borrow_mut();
+                for sess in st.live_sessions.values_mut() {
+                    if sess.live_id == session_id || sess.stored_id == session_id {
+                        sess.title = title.clone();
+                    }
+                }
+                for row in &mut st.sessions {
+                    if row.stored_id == session_id {
+                        row.title = title.clone();
+                    }
+                }
+            }
+            main_win.refresh_sessions();
+            main_win.refresh_status_only();
+        }
+        BackendEvent::SessionDeleted { stored_id } => {
+            {
+                let mut st = state.borrow_mut();
+                st.sessions.retain(|s| s.stored_id != stored_id);
+                let removed_live: Vec<String> = st
+                    .live_sessions
+                    .iter()
+                    .filter(|(_, v)| v.stored_id == stored_id)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                for k in removed_live {
+                    st.live_sessions.remove(&k);
+                    if st.main_session_id.as_deref() == Some(&k) {
+                        st.main_session_id = None;
+                    }
+                    if st.spotlight_session_id.as_deref() == Some(&k) {
+                        st.spotlight_session_id = None;
+                    }
+                }
+            }
+            main_win.refresh_sessions();
+            main_win.refresh_chat();
+        }
+        BackendEvent::MessageStart { session_id } => {
+            let (is_main, is_spot) = {
+                let mut st = state.borrow_mut();
+                let is_main = st.main_session_id.as_deref() == Some(&session_id);
+                let is_spot = st.spotlight_session_id.as_deref() == Some(&session_id);
+                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    sess.is_generating = true;
+                    sess.agent_status = AgentStatus::Thinking;
+                    let needs_msg = !matches!(
+                        sess.messages.last(),
+                        Some(m) if m.role == MessageRole::Assistant && m.is_streaming
+                    );
+                    if needs_msg {
+                        sess.messages.push(ChatMessage {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            role: MessageRole::Assistant,
+                            text: String::new(),
+                            thinking: String::new(),
+                            thinking_duration_s: None,
+                            tools: Vec::new(),
+                            attachments: Vec::new(),
+                            approvals: Vec::new(),
+                            is_streaming: true,
+                        });
+                    }
+                }
+                (is_main, is_spot)
+            };
+            if is_main {
+                main_win.refresh_chat();
+            }
+            if is_spot {
+                let _ = spotlight;
+            }
+        }
+        BackendEvent::MessageDelta { session_id, text } => {
+            let is_main = {
+                let mut st = state.borrow_mut();
+                let is_main = st.main_session_id.as_deref() == Some(&session_id);
+                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    sess.is_generating = true;
+                    let msg = ensure_streaming_assistant(sess);
+                    if let Some(chunk) = text {
+                        msg.text.push_str(&chunk);
+                    } else if !msg.text.is_empty() && !msg.text.ends_with('\n') {
+                        msg.text.push_str("\n\n");
+                    }
+                }
+                is_main
+            };
+            if is_main {
+                main_win.update_streaming_delta();
+            }
+        }
+        BackendEvent::ReasoningDelta { session_id, text } => {
+            let is_main = {
+                let mut st = state.borrow_mut();
+                let is_main = st.main_session_id.as_deref() == Some(&session_id);
+                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    sess.is_generating = true;
+                    sess.agent_status = AgentStatus::Thinking;
+                    let msg = ensure_streaming_assistant(sess);
+                    msg.thinking.push_str(&text);
+                }
+                is_main
+            };
+            if is_main {
+                main_win.refresh_chat();
+            }
+        }
+        BackendEvent::MessageInterim {
+            session_id,
+            text,
+            already_streamed,
+        } => {
+            let is_main = {
+                let mut st = state.borrow_mut();
+                let is_main = st.main_session_id.as_deref() == Some(&session_id);
+                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    let msg = ensure_streaming_assistant(sess);
+                    if !already_streamed && !text.is_empty() {
+                        if !msg.text.is_empty() && !msg.text.ends_with('\n') {
+                            msg.text.push_str("\n\n");
+                        }
+                        msg.text.push_str(&text);
+                    }
+                }
+                is_main
+            };
+            if is_main {
+                main_win.update_streaming_delta();
+            }
+        }
+        BackendEvent::ToolGenerating { session_id, name } => {
+            let is_main = {
+                let mut st = state.borrow_mut();
+                let is_main = st.main_session_id.as_deref() == Some(&session_id);
+                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    sess.agent_status = AgentStatus::Tool(name);
+                }
+                is_main
+            };
+            if is_main {
+                main_win.refresh_status_only();
+            }
+        }
+        BackendEvent::ToolStart {
+            session_id,
+            tool_id,
+            name,
+            args_text,
+        } => {
+            let is_main = {
+                let mut st = state.borrow_mut();
+                let is_main = st.main_session_id.as_deref() == Some(&session_id);
+                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    sess.agent_status = AgentStatus::Tool(name.clone());
+                    let msg = ensure_streaming_assistant(sess);
+                    msg.tools.push(ToolCallItem {
+                        tool_id,
+                        name,
+                        args_text,
+                        result_text: None,
+                        status: ToolStatus::Running,
+                        duration_s: None,
+                    });
+                }
+                is_main
+            };
+            if is_main {
+                main_win.refresh_chat();
+            }
+        }
+        BackendEvent::ToolComplete {
+            session_id,
+            tool_id,
+            name,
+            result_text,
+            is_error,
+            duration_s,
+        } => {
+            let is_main = {
+                let mut st = state.borrow_mut();
+                let is_main = st.main_session_id.as_deref() == Some(&session_id);
+                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    let msg = ensure_streaming_assistant(sess);
+                    if let Some(tc) = msg.tools.iter_mut().rev().find(|t| t.tool_id == tool_id) {
+                        tc.result_text = Some(result_text);
+                        tc.status = if is_error {
+                            ToolStatus::Error
+                        } else {
+                            ToolStatus::Done
+                        };
+                        tc.duration_s = duration_s;
+                    } else {
+                        msg.tools.push(ToolCallItem {
+                            tool_id,
+                            name,
+                            args_text: String::new(),
+                            result_text: Some(result_text),
+                            status: if is_error {
+                                ToolStatus::Error
+                            } else {
+                                ToolStatus::Done
+                            },
+                            duration_s,
+                        });
+                    }
+                }
+                is_main
+            };
+            if is_main {
+                main_win.refresh_chat();
+            }
+        }
+        BackendEvent::StatusUpdate {
+            session_id,
+            kind: _,
+            text,
+        } => {
+            let is_main = {
+                let mut st = state.borrow_mut();
+                let is_main = st.main_session_id.as_deref() == Some(&session_id);
+                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    if !text.is_empty() {
+                        sess.agent_status = AgentStatus::Tool(text);
+                    }
+                }
+                is_main
+            };
+            if is_main {
+                main_win.refresh_status_only();
+            }
+        }
+        BackendEvent::ApprovalRequested {
+            session_id,
+            approval,
+        } => {
+            let is_main = {
+                let mut st = state.borrow_mut();
+                let is_main = st.main_session_id.as_deref() == Some(&session_id);
+                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    let msg = ensure_streaming_assistant(sess);
+                    msg.approvals.push(approval);
+                }
+                is_main
+            };
+            if is_main {
+                main_win.refresh_chat();
+            }
+        }
+        BackendEvent::RequestCancelled {
+            session_id,
+            request_id,
+        } => {
+            let is_main = {
+                let mut st = state.borrow_mut();
+                let is_main = st.main_session_id.as_deref() == Some(&session_id);
+                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    for msg in &mut sess.messages {
+                        msg.approvals.retain(|a| a.request_id != request_id);
+                    }
+                }
+                is_main
+            };
+            if is_main {
+                main_win.refresh_chat();
+            }
+        }
+        BackendEvent::MessageComplete {
+            session_id,
+            text,
+            status: _,
+            error,
+        } => {
+            let is_main = {
+                let mut st = state.borrow_mut();
+                let is_main = st.main_session_id.as_deref() == Some(&session_id);
+                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    sess.is_generating = false;
+                    sess.agent_status = AgentStatus::Idle;
+                    let msg = ensure_streaming_assistant(sess);
+                    if msg.text.trim().is_empty() && !text.trim().is_empty() {
+                        msg.text = text;
+                    }
+                    if let Some(err) = error {
+                        if !err.is_empty() {
+                            if !msg.text.is_empty() {
+                                msg.text.push_str("\n\n");
+                            }
+                            msg.text.push_str(&format!("**Ошибка:** {err}"));
+                        }
+                    }
+                    msg.is_streaming = false;
+                }
+                is_main
+            };
+            if is_main {
+                main_win.refresh_chat();
+            }
+        }
+        BackendEvent::BackendError {
+            session_id,
+            message,
+        } => {
+            let is_main = {
+                let mut st = state.borrow_mut();
+                let target_sid = session_id.or_else(|| st.main_session_id.clone());
+                let is_main = target_sid.as_deref() == st.main_session_id.as_deref();
+                if let Some(sid) = target_sid {
+                    if let Some(sess) = st.live_sessions.get_mut(&sid) {
+                        sess.is_generating = false;
+                        sess.agent_status = AgentStatus::Idle;
+                        let msg = ensure_streaming_assistant(sess);
+                        if !msg.text.is_empty() {
+                            msg.text.push_str("\n\n");
+                        }
+                        msg.text.push_str(&format!("**Ошибка:** {message}"));
+                        msg.is_streaming = false;
+                    }
+                }
+                is_main
+            };
+            if is_main {
+                main_win.refresh_chat();
+            }
+        }
+        BackendEvent::ScreenshotCaptured { target, attachment } => match target {
+            CaptureTarget::MainWindow => {
+                main_win.present();
+                main_win.add_attachment(attachment);
+            }
+            CaptureTarget::Spotlight => {}
+        },
+        BackendEvent::ScreenshotFailed { target, error } => {
+            tracing::warn!("Screenshot failed: {error}");
+            if target == CaptureTarget::MainWindow {
+                main_win.present();
+            }
+        }
+        BackendEvent::ShowPointer { .. } | BackendEvent::ClearPointer => {}
+    }
+}
+
+fn ensure_streaming_assistant(sess: &mut SessionState) -> &mut ChatMessage {
+    let is_last_streaming = matches!(
+        sess.messages.last(),
+        Some(m) if m.role == MessageRole::Assistant && m.is_streaming
+    );
+    if !is_last_streaming {
+        sess.messages.push(ChatMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            role: MessageRole::Assistant,
+            text: String::new(),
+            thinking: String::new(),
+            thinking_duration_s: None,
+            tools: Vec::new(),
+            attachments: Vec::new(),
+            approvals: Vec::new(),
+            is_streaming: true,
+        });
+    }
+    sess.messages.last_mut().expect("just pushed")
 }

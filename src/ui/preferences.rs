@@ -1,1 +1,11 @@
-// Preferences window (Stage 7)
+use crate::state::{AppState, UiCommand};
+use libadwaita as adw;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+pub fn open_preferences(
+    _parent: &adw::ApplicationWindow,
+    _state: Rc<RefCell<AppState>>,
+    _ui_tx: async_channel::Sender<UiCommand>,
+) {
+}
