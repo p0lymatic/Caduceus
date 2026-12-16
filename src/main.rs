@@ -19,22 +19,31 @@ const APP_ID: &str = "poly.caduceus.app";
 
 const BASE_CSS: &str = r#"
 .sidebar-status-bar {
-    padding: 8px 12px;
+    padding: 6px 10px;
     border-top: 1px solid @borders;
+}
+
+.instance-btn {
+    border-radius: 8px;
+    padding: 4px 8px;
+    transition: background-color 160ms ease;
 }
 
 .status-dot {
     min-width: 8px;
     min-height: 8px;
     border-radius: 999px;
+    transition: background-color 220ms ease, box-shadow 220ms ease;
 }
 
 .status-connected {
     background-color: @success_color;
+    box-shadow: 0 0 6px alpha(@success_color, 0.55);
 }
 
 .status-connecting {
     background-color: @warning_color;
+    box-shadow: 0 0 6px alpha(@warning_color, 0.45);
 }
 
 .status-disconnected {
@@ -46,6 +55,7 @@ const BASE_CSS: &str = r#"
     border: 1px solid alpha(@accent_bg_color, 0.25);
     border-radius: 12px;
     padding: 10px 14px;
+    transition: background-color 180ms ease;
 }
 
 .assistant-bubble {
@@ -55,7 +65,7 @@ const BASE_CSS: &str = r#"
 .code-block {
     background-color: @card_bg_color;
     border: 1px solid @borders;
-    border-radius: 8px;
+    border-radius: 10px;
 }
 
 .code-header {
@@ -72,14 +82,54 @@ const BASE_CSS: &str = r#"
 .code-content {
     font-family: monospace;
     font-size: 0.92em;
-    padding: 10px 12px;
+    padding: 8px 12px;
 }
 
-.tool-expander, .thinking-expander {
+.tool-card {
     background-color: @card_bg_color;
     border: 1px solid @borders;
-    border-radius: 8px;
-    padding: 4px 8px;
+    border-radius: 10px;
+    transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+.tool-card:hover {
+    border-color: alpha(@accent_bg_color, 0.45);
+}
+
+.tool-card-header {
+    padding: 6px 10px;
+    border-radius: 10px;
+}
+
+.tool-card-body {
+    border-top: 1px solid @borders;
+    padding: 6px 10px;
+}
+
+.tool-chevron {
+    transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    opacity: 0.7;
+}
+
+.tool-chevron.expanded {
+    transform: rotate(90deg);
+}
+
+.tool-icon {
+    opacity: 0.85;
+}
+
+.tool-name {
+    font-weight: 600;
+    font-size: 0.92em;
+}
+
+.tool-status-ok {
+    color: @success_color;
+}
+
+.tool-status-err {
+    color: @error_color;
 }
 
 .approval-card {
@@ -92,8 +142,14 @@ const BASE_CSS: &str = r#"
 .composer-box {
     background-color: @card_bg_color;
     border: 1px solid @borders;
-    border-radius: 12px;
-    padding: 6px 8px;
+    border-radius: 14px;
+    padding: 5px 8px;
+    transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.composer-box:focus-within {
+    border-color: alpha(@accent_bg_color, 0.65);
+    box-shadow: 0 0 0 2px alpha(@accent_bg_color, 0.16);
 }
 
 .composer-box textview,
@@ -122,8 +178,9 @@ window.background.transparent-window,
     background-color: @window_bg_color;
     border: 1px solid @borders;
     border-radius: 14px;
-    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.40);
     margin: 12px;
+    transition: box-shadow 220ms ease;
 }
 
 .spotlight-input-row {
@@ -138,7 +195,7 @@ window.background.transparent-window,
 }
 
 .spotlight-status-row {
-    padding: 4px 14px;
+    padding: 6px 14px;
     border-top: 1px solid @borders;
     opacity: 0.85;
 }

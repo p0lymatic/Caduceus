@@ -3,6 +3,7 @@ pub mod markdown;
 pub mod overlay;
 pub mod preferences;
 pub mod spotlight;
+pub mod widgets;
 
 use crate::state::{
     AgentStatus, AppState, BackendEvent, CaptureTarget, ChatMessage, MessageRole, SessionState,

@@ -1,9 +1,11 @@
+use crate::config::{normalize_ws_url, HermesInstance};
 use crate::state::{
     AgentStatus, AppState, Attachment, CaptureTarget, ChatMessage, ConnectionStatus, MessageRole,
-    ToolStatus, UiCommand,
+    UiCommand,
 };
 use crate::ui::markdown::render_markdown_into;
 use crate::ui::preferences;
+use crate::ui::widgets::{build_thinking_card, build_tool_card};
 use base64::Engine;
 use chrono::{DateTime, Local, TimeZone};
 use gtk4::gdk;
@@ -106,30 +108,45 @@ impl MainWindow {
             .build();
         sidebar_vbox.append(&session_scroll);
 
-        // Sidebar bottom bar: status dot + host + settings
+        // Sidebar bottom bar: instance selector + settings
         let status_bar = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(8)
+            .spacing(6)
             .css_classes(["sidebar-status-bar"])
             .build();
         let status_dot = gtk4::Box::builder()
             .valign(gtk4::Align::Center)
             .css_classes(["status-dot", "status-disconnected"])
             .build();
-        let host = extract_host(&state.borrow().config.hermes.ws_url);
+        let active_name = state.borrow().config.active_instance().name;
         let status_host_lbl = gtk4::Label::builder()
-            .label(&host)
+            .label(&active_name)
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
+        let instance_chevron = gtk4::Image::from_icon_name("pan-down-symbolic");
+        let instance_btn_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .build();
+        instance_btn_box.append(&status_dot);
+        instance_btn_box.append(&status_host_lbl);
+        instance_btn_box.append(&instance_chevron);
+
+        let instance_btn = gtk4::Button::builder()
+            .child(&instance_btn_box)
+            .hexpand(true)
+            .tooltip_text("Выбрать инстанс")
+            .css_classes(["flat", "instance-btn"])
+            .build();
+
         let prefs_btn = gtk4::Button::builder()
             .icon_name("preferences-system-symbolic")
             .tooltip_text("Настройки")
             .css_classes(["flat"])
             .build();
-        status_bar.append(&status_dot);
-        status_bar.append(&status_host_lbl);
+        status_bar.append(&instance_btn);
         status_bar.append(&prefs_btn);
         sidebar_vbox.append(&status_bar);
 
@@ -220,7 +237,7 @@ impl MainWindow {
         let composer_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(6)
-            .valign(gtk4::Align::End)
+            .valign(gtk4::Align::Center)
             .css_classes(["composer-box"])
             .build();
 
@@ -228,21 +245,22 @@ impl MainWindow {
             .icon_name("mail-attachment-symbolic")
             .tooltip_text("Прикрепить")
             .valign(gtk4::Align::End)
-            .css_classes(["flat"])
+            .css_classes(["flat", "circular"])
             .build();
         let screenshot_btn = gtk4::Button::builder()
             .icon_name("camera-photo-symbolic")
             .tooltip_text("Скриншот")
             .valign(gtk4::Align::End)
-            .css_classes(["flat"])
+            .css_classes(["flat", "circular"])
             .build();
 
         let input_view = gtk4::TextView::builder()
             .wrap_mode(gtk4::WrapMode::WordChar)
             .accepts_tab(false)
             .hexpand(true)
-            .top_margin(6)
-            .bottom_margin(6)
+            .valign(gtk4::Align::Center)
+            .top_margin(7)
+            .bottom_margin(7)
             .left_margin(4)
             .right_margin(4)
             .build();
@@ -264,6 +282,7 @@ impl MainWindow {
             .propagate_natural_height(true)
             .min_content_height(34)
             .max_content_height(180)
+            .valign(gtk4::Align::Center)
             .hexpand(true)
             .child(&input_overlay)
             .build();
@@ -329,6 +348,7 @@ impl MainWindow {
         mw.connect_signals(
             &new_session_btn,
             &toggle_sidebar_btn,
+            &instance_btn,
             &prefs_btn,
             &attach_btn,
             &screenshot_btn,
@@ -357,6 +377,7 @@ impl MainWindow {
         &self,
         new_session_btn: &gtk4::Button,
         toggle_sidebar_btn: &gtk4::Button,
+        instance_btn: &gtk4::Button,
         prefs_btn: &gtk4::Button,
         attach_btn: &gtk4::Button,
         screenshot_btn: &gtk4::Button,
@@ -364,6 +385,11 @@ impl MainWindow {
         let split = self.inner.split_view.clone();
         toggle_sidebar_btn.connect_clicked(move |_| {
             split.set_collapsed(!split.is_collapsed());
+        });
+
+        let mw_inst = self.clone();
+        instance_btn.connect_clicked(move |btn| {
+            mw_inst.open_instance_popover(btn);
         });
 
         let tx_new = self.inner.ui_tx.clone();
@@ -719,8 +745,8 @@ impl MainWindow {
 
     pub fn refresh_connection(&self) {
         let st = self.inner.state.borrow();
-        let host = extract_host(&st.config.hermes.ws_url);
-        self.inner.status_host_lbl.set_label(&host);
+        let active = st.config.active_instance();
+        self.inner.status_host_lbl.set_label(&active.name);
 
         let dot = &self.inner.status_dot;
         dot.remove_css_class("status-connected");
@@ -1071,73 +1097,11 @@ impl MainWindow {
                         .build();
 
                     if !msg.thinking.trim().is_empty() {
-                        let exp_title = match msg.thinking_duration_s {
-                            Some(d) => format!("Thinking · {d:.1} с"),
-                            None => "Thinking".to_string(),
-                        };
-                        let exp = gtk4::Expander::builder()
-                            .label(&exp_title)
-                            .expanded(false)
-                            .css_classes(["thinking-expander"])
-                            .build();
-                        let t_lbl = gtk4::Label::builder()
-                            .label(&msg.thinking)
-                            .wrap(true)
-                            .wrap_mode(gtk4::pango::WrapMode::WordChar)
-                            .selectable(true)
-                            .xalign(0.0)
-                            .margin_top(6)
-                            .css_classes(["dim-label"])
-                            .build();
-                        exp.set_child(Some(&t_lbl));
-                        row.append(&exp);
+                        row.append(&build_thinking_card(&msg.thinking, msg.thinking_duration_s));
                     }
 
                     for tool in &msg.tools {
-                        let status_str = match tool.status {
-                            ToolStatus::Running => "выполняется",
-                            ToolStatus::Done => "ок",
-                            ToolStatus::Error => "ошибка",
-                        };
-                        let title = if let Some(d) = tool.duration_s {
-                            format!("{} · {} · {:.1} с", tool.name, status_str, d)
-                        } else {
-                            format!("{} · {}", tool.name, status_str)
-                        };
-                        let exp = gtk4::Expander::builder()
-                            .label(&title)
-                            .expanded(false)
-                            .css_classes(["tool-expander"])
-                            .build();
-                        let details = gtk4::Box::builder()
-                            .orientation(gtk4::Orientation::Vertical)
-                            .spacing(6)
-                            .margin_top(6)
-                            .build();
-                        if !tool.args_text.trim().is_empty() {
-                            let args_lbl = gtk4::Label::builder()
-                                .label(&tool.args_text)
-                                .wrap(true)
-                                .selectable(true)
-                                .xalign(0.0)
-                                .css_classes(["code-content"])
-                                .build();
-                            details.append(&args_lbl);
-                        }
-                        if let Some(res) = &tool.result_text {
-                            if !res.trim().is_empty() {
-                                let res_lbl = gtk4::Label::builder()
-                                    .label(res)
-                                    .wrap(true)
-                                    .selectable(true)
-                                    .xalign(0.0)
-                                    .css_classes(["code-content"])
-                                    .build();
-                                details.append(&res_lbl);
-                            }
-                        }
-                        exp.set_child(Some(&details));
-                        row.append(&exp);
+                        row.append(&build_tool_card(tool));
                     }
 
                     for appr in &msg.approvals {
@@ -1238,6 +1202,237 @@ impl MainWindow {
         self.scroll_to_bottom_if_enabled();
     }
 
+    fn open_instance_popover(&self, anchor: &gtk4::Button) {
+        let pop = gtk4::Popover::new();
+        pop.set_parent(anchor);
+
+        let vbox = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(4)
+            .margin_start(6)
+            .margin_end(6)
+            .margin_top(6)
+            .margin_bottom(6)
+            .width_request(240)
+            .build();
+
+        let (instances, active_id) = {
+            let st = self.inner.state.borrow();
+            (
+                st.config.hermes.instances.clone(),
+                st.config.hermes.active_instance_id.clone(),
+            )
+        };
+
+        for inst in instances {
+            let row = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(4)
+                .build();
+
+            let sel_box = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(8)
+                .build();
+            let check = gtk4::Image::from_icon_name(if inst.id == active_id {
+                "emblem-ok-symbolic"
+            } else {
+                "network-server-symbolic"
+            });
+            let name_lbl = gtk4::Label::builder()
+                .label(&inst.name)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .build();
+            sel_box.append(&check);
+            sel_box.append(&name_lbl);
+
+            let sel_btn = gtk4::Button::builder()
+                .child(&sel_box)
+                .hexpand(true)
+                .css_classes(["flat"])
+                .build();
+
+            let pop_s = pop.clone();
+            let mw_s = self.clone();
+            let id_s = inst.id.clone();
+            sel_btn.connect_clicked(move |_| {
+                pop_s.popdown();
+                mw_s.switch_instance(&id_s);
+            });
+            row.append(&sel_btn);
+
+            if !inst.is_local {
+                let del_btn = gtk4::Button::builder()
+                    .icon_name("user-trash-symbolic")
+                    .tooltip_text("Удалить")
+                    .css_classes(["flat", "destructive-action"])
+                    .build();
+                let pop_d = pop.clone();
+                let mw_d = self.clone();
+                let id_d = inst.id.clone();
+                del_btn.connect_clicked(move |_| {
+                    pop_d.popdown();
+                    mw_d.delete_instance(&id_d);
+                });
+                row.append(&del_btn);
+            }
+
+            vbox.append(&row);
+        }
+
+        vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+        let add_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .build();
+        add_box.append(&gtk4::Image::from_icon_name("list-add-symbolic"));
+        add_box.append(&gtk4::Label::new(Some("Добавить инстанс")));
+        let add_btn = gtk4::Button::builder()
+            .child(&add_box)
+            .css_classes(["flat"])
+            .build();
+        let pop_a = pop.clone();
+        let mw_a = self.clone();
+        add_btn.connect_clicked(move |_| {
+            pop_a.popdown();
+            mw_a.open_add_instance_dialog();
+        });
+        vbox.append(&add_btn);
+
+        pop.set_child(Some(&vbox));
+        pop.popup();
+    }
+
+    fn switch_instance(&self, id: &str) {
+        let new_cfg = {
+            let mut st = self.inner.state.borrow_mut();
+            st.config.hermes.active_instance_id = id.to_string();
+            let active = st.config.active_instance();
+            st.config.hermes.ws_url = active.ws_url;
+            st.config.hermes.auth_token = active.auth_token;
+            st.sessions.clear();
+            st.live_sessions.clear();
+            st.main_session_id = None;
+            st.spotlight_session_id = None;
+            if let Err(err) = st.config.save() {
+                tracing::warn!("Failed to save config: {err}");
+            }
+            st.config.clone()
+        };
+        self.refresh_connection();
+        self.refresh_sessions();
+        self.refresh_chat();
+        let _ = self
+            .inner
+            .ui_tx
+            .send_blocking(UiCommand::Reconnect(new_cfg));
+    }
+
+    fn delete_instance(&self, id: &str) {
+        let need_reconnect = {
+            let mut st = self.inner.state.borrow_mut();
+            st.config.hermes.instances.retain(|i| i.id != id);
+            let was_active = st.config.hermes.active_instance_id == id;
+            if was_active {
+                st.config.hermes.active_instance_id = "local".to_string();
+                let active = st.config.active_instance();
+                st.config.hermes.ws_url = active.ws_url;
+                st.config.hermes.auth_token = active.auth_token;
+            }
+            let _ = st.config.save();
+            was_active
+        };
+        if need_reconnect {
+            let cfg = self.inner.state.borrow().config.clone();
+            self.refresh_connection();
+            let _ = self.inner.ui_tx.send_blocking(UiCommand::Reconnect(cfg));
+        }
+    }
+
+    fn open_add_instance_dialog(&self) {
+        let dialog = gtk4::Window::builder()
+            .transient_for(&self.window)
+            .modal(true)
+            .title("Новый инстанс")
+            .default_width(380)
+            .resizable(false)
+            .build();
+
+        let vbox = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(10)
+            .margin_start(16)
+            .margin_end(16)
+            .margin_top(16)
+            .margin_bottom(16)
+            .build();
+
+        let name_entry = gtk4::Entry::builder().placeholder_text("Название").build();
+        let url_entry = gtk4::Entry::builder()
+            .placeholder_text("ws://host:9119/api/ws")
+            .build();
+        let token_entry = gtk4::PasswordEntry::builder()
+            .placeholder_text("Токен авторизации")
+            .show_peek_icon(true)
+            .build();
+
+        let hbox = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .halign(gtk4::Align::End)
+            .margin_top(6)
+            .build();
+        let cancel_btn = gtk4::Button::with_label("Отмена");
+        let save_btn = gtk4::Button::builder()
+            .label("Сохранить")
+            .css_classes(["suggested-action"])
+            .build();
+
+        let dlg_c = dialog.clone();
+        cancel_btn.connect_clicked(move |_| dlg_c.close());
+
+        let dlg_s = dialog.clone();
+        let mw_s = self.clone();
+        let n_e = name_entry.clone();
+        let u_e = url_entry.clone();
+        let t_e = token_entry.clone();
+        save_btn.connect_clicked(move |_| {
+            let name = n_e.text().trim().to_string();
+            let raw_url = u_e.text().trim().to_string();
+            let token = t_e.text().to_string();
+            if name.is_empty() || raw_url.is_empty() {
+                return;
+            }
+            let id = uuid::Uuid::new_v4().to_string();
+            let inst = HermesInstance {
+                id: id.clone(),
+                name,
+                ws_url: normalize_ws_url(&raw_url),
+                auth_token: token,
+                is_local: false,
+            };
+            {
+                let mut st = mw_s.inner.state.borrow_mut();
+                st.config.hermes.instances.push(inst);
+                let _ = st.config.save();
+            }
+            dlg_s.close();
+            mw_s.switch_instance(&id);
+        });
+
+        hbox.append(&cancel_btn);
+        hbox.append(&save_btn);
+        vbox.append(&name_entry);
+        vbox.append(&url_entry);
+        vbox.append(&token_entry);
+        vbox.append(&hbox);
+        dialog.set_child(Some(&vbox));
+        dialog.present();
+    }
+
     fn scroll_to_bottom_if_enabled(&self) {
         if !*self.inner.auto_scroll.borrow() {
             return;
@@ -1248,17 +1443,6 @@ impl MainWindow {
             vadj.set_value((vadj.upper() - vadj.page_size()).max(0.0));
         });
     }
-}
-
-fn extract_host(ws_url: &str) -> String {
-    ws_url
-        .strip_prefix("ws://")
-        .or_else(|| ws_url.strip_prefix("wss://"))
-        .unwrap_or(ws_url)
-        .split('/')
-        .next()
-        .unwrap_or(ws_url)
-        .to_string()
 }
 
 fn format_timestamp(ts: f64) -> String {

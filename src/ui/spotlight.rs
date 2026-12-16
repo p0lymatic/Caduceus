@@ -1,9 +1,10 @@
 use crate::state::{
     AgentStatus, AppState, Attachment, CaptureTarget, ChatMessage, ConnectionStatus, MessageRole,
-    ToolStatus, UiCommand,
+    UiCommand,
 };
 use crate::ui::main_window::MainWindow;
 use crate::ui::markdown::render_markdown_into;
+use crate::ui::widgets::{build_thinking_card, build_tool_card};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -24,9 +25,10 @@ struct SpotlightInner {
     entry: gtk4::Entry,
     screenshot_toggle: gtk4::ToggleButton,
     open_main_btn: gtk4::Button,
-    status_row: gtk4::Box,
+    status_revealer: gtk4::Revealer,
     spinner: gtk4::Spinner,
     status_lbl: gtk4::Label,
+    response_revealer: gtk4::Revealer,
     response_scroll: gtk4::ScrolledWindow,
     response_box: gtk4::Box,
     pending_prompt_on_capture: RefCell<Option<String>>,
@@ -106,20 +108,25 @@ impl SpotlightWindow {
         input_row.append(&open_main_btn);
         card.append(&input_row);
 
-        // Status row
+        // Status row (animated revealer)
         let status_row = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(8)
             .css_classes(["spotlight-status-row"])
-            .visible(false)
             .build();
         let spinner = gtk4::Spinner::new();
         let status_lbl = gtk4::Label::builder().label("").xalign(0.0).build();
         status_row.append(&spinner);
         status_row.append(&status_lbl);
-        card.append(&status_row);
+        let status_revealer = gtk4::Revealer::builder()
+            .transition_type(gtk4::RevealerTransitionType::SlideDown)
+            .transition_duration(200)
+            .reveal_child(false)
+            .child(&status_row)
+            .build();
+        card.append(&status_revealer);
 
-        // Response area
+        // Response area (animated revealer)
         let response_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(10)
@@ -131,9 +138,14 @@ impl SpotlightWindow {
             .max_content_height((max_height - 110).max(200))
             .css_classes(["spotlight-response-area"])
             .child(&response_box)
-            .visible(false)
             .build();
-        card.append(&response_scroll);
+        let response_revealer = gtk4::Revealer::builder()
+            .transition_type(gtk4::RevealerTransitionType::SlideDown)
+            .transition_duration(220)
+            .reveal_child(false)
+            .child(&response_scroll)
+            .build();
+        card.append(&response_revealer);
 
         outer.append(&card);
         window.set_child(Some(&outer));
@@ -145,9 +157,10 @@ impl SpotlightWindow {
             entry,
             screenshot_toggle,
             open_main_btn,
-            status_row,
+            status_revealer,
             spinner,
             status_lbl,
+            response_revealer,
             response_scroll,
             response_box,
             pending_prompt_on_capture: RefCell::new(None),
@@ -397,29 +410,29 @@ impl SpotlightWindow {
     pub fn refresh_status_only(&self) {
         let st = self.inner.state.borrow();
         let Some(sid) = &st.spotlight_session_id else {
-            self.inner.status_row.set_visible(false);
+            self.inner.status_revealer.set_reveal_child(false);
             self.inner.spinner.stop();
             return;
         };
         let Some(sess) = st.live_sessions.get(sid) else {
-            self.inner.status_row.set_visible(false);
+            self.inner.status_revealer.set_reveal_child(false);
             self.inner.spinner.stop();
             return;
         };
 
         match &sess.agent_status {
             AgentStatus::Idle => {
-                self.inner.status_row.set_visible(false);
+                self.inner.status_revealer.set_reveal_child(false);
                 self.inner.spinner.stop();
             }
             AgentStatus::Thinking => {
                 self.inner.status_lbl.set_label("Thinking");
-                self.inner.status_row.set_visible(true);
+                self.inner.status_revealer.set_reveal_child(true);
                 self.inner.spinner.start();
             }
             AgentStatus::Tool(name) => {
-                self.inner.status_lbl.set_label(&format!("Tool: {name}"));
-                self.inner.status_row.set_visible(true);
+                self.inner.status_lbl.set_label(&format!("Using: {name}"));
+                self.inner.status_revealer.set_reveal_child(true);
                 self.inner.spinner.start();
             }
         }
@@ -435,19 +448,19 @@ impl SpotlightWindow {
 
         let st = self.inner.state.borrow();
         let Some(sid) = st.spotlight_session_id.clone() else {
-            self.inner.response_scroll.set_visible(false);
+            self.inner.response_revealer.set_reveal_child(false);
             self.inner.open_main_btn.set_visible(false);
             return;
         };
         let Some(sess) = st.live_sessions.get(&sid) else {
-            self.inner.response_scroll.set_visible(false);
+            self.inner.response_revealer.set_reveal_child(false);
             self.inner.open_main_btn.set_visible(false);
             return;
         };
 
         let has_content = !sess.messages.is_empty();
         self.inner.open_main_btn.set_visible(has_content);
-        self.inner.response_scroll.set_visible(has_content);
+        self.inner.response_revealer.set_reveal_child(has_content);
 
         if let Some(last_assistant) = sess
             .messages
@@ -455,27 +468,14 @@ impl SpotlightWindow {
             .rev()
             .find(|m| m.role == MessageRole::Assistant)
         {
+            if !last_assistant.thinking.trim().is_empty() {
+                box_ref.append(&build_thinking_card(
+                    &last_assistant.thinking,
+                    last_assistant.thinking_duration_s,
+                ));
+            }
             for tool in &last_assistant.tools {
-                let status_str = match tool.status {
-                    ToolStatus::Running => "выполняется",
-                    ToolStatus::Done => "ок",
-                    ToolStatus::Error => "ошибка",
-                };
-                let exp = gtk4::Expander::builder()
-                    .label(&format!("{} · {}", tool.name, status_str))
-                    .expanded(false)
-                    .css_classes(["tool-expander"])
-                    .build();
-                if let Some(res) = &tool.result_text {
-                    let lbl = gtk4::Label::builder()
-                        .label(res)
-                        .wrap(true)
-                        .xalign(0.0)
-                        .css_classes(["code-content"])
-                        .build();
-                    exp.set_child(Some(&lbl));
-                }
-                box_ref.append(&exp);
+                box_ref.append(&build_tool_card(tool));
             }
 
             for appr in &last_assistant.approvals {

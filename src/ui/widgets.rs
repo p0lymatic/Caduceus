@@ -1,0 +1,231 @@
+use crate::state::{ToolCallItem, ToolStatus};
+use gtk4::prelude::*;
+
+pub fn tool_icon_name(name: &str) -> &'static str {
+    let n = name.to_lowercase();
+    if n.contains("bash") || n.contains("terminal") || n.contains("shell") || n.contains("exec") || n.contains("command") {
+        "utilities-terminal-symbolic"
+    } else if n.contains("read") || n.contains("write") || n.contains("edit") || n.contains("file") || n.contains("patch") {
+        "document-edit-symbolic"
+    } else if n.contains("search") || n.contains("grep") || n.contains("find") || n.contains("glob") {
+        "system-search-symbolic"
+    } else if n.contains("web") || n.contains("http") || n.contains("fetch") || n.contains("browser") || n.contains("url") {
+        "web-browser-symbolic"
+    } else if n.contains("screen") || n.contains("image") || n.contains("vision") || n.contains("photo") {
+        "camera-photo-symbolic"
+    } else if n.contains("click") || n.contains("mouse") || n.contains("type") || n.contains("cua") || n.contains("window") {
+        "input-mouse-symbolic"
+    } else if n.contains("mcp") || n.contains("network") || n.contains("socket") {
+        "network-server-symbolic"
+    } else if n.contains("todo") || n.contains("memory") || n.contains("list") {
+        "view-list-symbolic"
+    } else {
+        "emblem-system-symbolic"
+    }
+}
+
+pub fn build_tool_card(tool: &ToolCallItem) -> gtk4::Box {
+    let card = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .css_classes(["tool-card"])
+        .build();
+
+    let header_btn = gtk4::Button::builder()
+        .css_classes(["flat", "tool-card-header"])
+        .build();
+
+    let hbox = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+
+    let chevron = gtk4::Image::builder()
+        .icon_name("pan-end-symbolic")
+        .css_classes(["tool-chevron"])
+        .build();
+
+    let icon = gtk4::Image::builder()
+        .icon_name(tool_icon_name(&tool.name))
+        .css_classes(["tool-icon"])
+        .build();
+
+    let name_lbl = gtk4::Label::builder()
+        .label(&tool.name)
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .css_classes(["tool-name"])
+        .build();
+
+    hbox.append(&chevron);
+    hbox.append(&icon);
+    hbox.append(&name_lbl);
+
+    if let Some(d) = tool.duration_s {
+        let dur_lbl = gtk4::Label::builder()
+            .label(&format!("{d:.1} с"))
+            .css_classes(["dim-label", "caption"])
+            .build();
+        hbox.append(&dur_lbl);
+    }
+
+    match tool.status {
+        ToolStatus::Running => {
+            let spinner = gtk4::Spinner::new();
+            spinner.start();
+            hbox.append(&spinner);
+        }
+        ToolStatus::Done => {
+            let ok_icon = gtk4::Image::builder()
+                .icon_name("emblem-ok-symbolic")
+                .css_classes(["tool-status-ok"])
+                .build();
+            hbox.append(&ok_icon);
+        }
+        ToolStatus::Error => {
+            let err_icon = gtk4::Image::builder()
+                .icon_name("dialog-error-symbolic")
+                .css_classes(["tool-status-err"])
+                .build();
+            hbox.append(&err_icon);
+        }
+    }
+
+    header_btn.set_child(Some(&hbox));
+    card.append(&header_btn);
+
+    let revealer = gtk4::Revealer::builder()
+        .transition_type(gtk4::RevealerTransitionType::SlideDown)
+        .transition_duration(220)
+        .reveal_child(false)
+        .build();
+
+    let details = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(6)
+        .css_classes(["tool-card-body"])
+        .build();
+
+    if !tool.args_text.trim().is_empty() {
+        let args_lbl = gtk4::Label::builder()
+            .label(tool.args_text.trim())
+            .wrap(true)
+            .wrap_mode(gtk4::pango::WrapMode::WordChar)
+            .selectable(true)
+            .xalign(0.0)
+            .css_classes(["code-content"])
+            .build();
+        details.append(&args_lbl);
+    }
+
+    if let Some(res) = &tool.result_text {
+        if !res.trim().is_empty() {
+            let res_lbl = gtk4::Label::builder()
+                .label(res.trim())
+                .wrap(true)
+                .wrap_mode(gtk4::pango::WrapMode::WordChar)
+                .selectable(true)
+                .xalign(0.0)
+                .css_classes(["code-content"])
+                .build();
+            details.append(&res_lbl);
+        }
+    }
+
+    revealer.set_child(Some(&details));
+    card.append(&revealer);
+
+    let rev_c = revealer.clone();
+    let chev_c = chevron.clone();
+    header_btn.connect_clicked(move |_| {
+        let next = !rev_c.reveals_child();
+        rev_c.set_reveal_child(next);
+        if next {
+            chev_c.add_css_class("expanded");
+        } else {
+            chev_c.remove_css_class("expanded");
+        }
+    });
+
+    card
+}
+
+pub fn build_thinking_card(text: &str, duration_s: Option<f64>) -> gtk4::Box {
+    let card = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .css_classes(["tool-card"])
+        .build();
+
+    let header_btn = gtk4::Button::builder()
+        .css_classes(["flat", "tool-card-header"])
+        .build();
+
+    let hbox = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .build();
+
+    let chevron = gtk4::Image::builder()
+        .icon_name("pan-end-symbolic")
+        .css_classes(["tool-chevron"])
+        .build();
+
+    let icon = gtk4::Image::builder()
+        .icon_name("system-search-symbolic")
+        .css_classes(["tool-icon"])
+        .build();
+
+    let title = match duration_s {
+        Some(d) => format!("Thinking · {d:.1} с"),
+        None => "Thinking".to_string(),
+    };
+    let lbl = gtk4::Label::builder()
+        .label(&title)
+        .xalign(0.0)
+        .hexpand(true)
+        .css_classes(["tool-name"])
+        .build();
+
+    hbox.append(&chevron);
+    hbox.append(&icon);
+    hbox.append(&lbl);
+    header_btn.set_child(Some(&hbox));
+    card.append(&header_btn);
+
+    let revealer = gtk4::Revealer::builder()
+        .transition_type(gtk4::RevealerTransitionType::SlideDown)
+        .transition_duration(220)
+        .reveal_child(false)
+        .build();
+
+    let body = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .css_classes(["tool-card-body"])
+        .build();
+
+    let t_lbl = gtk4::Label::builder()
+        .label(text.trim())
+        .wrap(true)
+        .wrap_mode(gtk4::pango::WrapMode::WordChar)
+        .selectable(true)
+        .xalign(0.0)
+        .css_classes(["dim-label"])
+        .build();
+    body.append(&t_lbl);
+    revealer.set_child(Some(&body));
+    card.append(&revealer);
+
+    let rev_c = revealer.clone();
+    let chev_c = chevron.clone();
+    header_btn.connect_clicked(move |_| {
+        let next = !rev_c.reveals_child();
+        rev_c.set_reveal_child(next);
+        if next {
+            chev_c.add_css_class("expanded");
+        } else {
+            chev_c.remove_css_class("expanded");
+        }
+    });
+
+    card
+}
