@@ -1,4 +1,5 @@
 use crate::config::{normalize_ws_url, AgentKind, HermesInstance};
+use crate::i18n::{resolve_lang, tr};
 use crate::state::{
     AgentStatus, AppState, Attachment, CaptureTarget, ChatMessage, ConnectionStatus, MessageRole,
     UiCommand,
@@ -7,6 +8,7 @@ use crate::ui::icons::agent_icon;
 use crate::ui::markdown::render_markdown_into;
 use crate::ui::preferences;
 use crate::ui::skills;
+use crate::ui::tools;
 use crate::ui::welcome;
 use crate::ui::widgets::{build_thinking_card, build_tool_card};
 use base64::Engine;
@@ -47,8 +49,11 @@ struct MainWindowInner {
     auto_scroll: RefCell<bool>,
     attachments_strip: gtk4::Box,
     pending_attachments: RefCell<Vec<Attachment>>,
+    input_scroll: gtk4::ScrolledWindow,
     input_view: gtk4::TextView,
     input_placeholder: gtk4::Label,
+    model_btn: gtk4::Button,
+    model_lbl: gtk4::Label,
     turn_timer_lbl: gtk4::Label,
     context_ring: gtk4::DrawingArea,
     send_btn: gtk4::Button,
@@ -77,20 +82,27 @@ impl MainWindow {
         let sidebar_header = adw::HeaderBar::new();
         sidebar_header.set_show_title(false);
 
+        let lang = resolve_lang(&state.borrow().config.language);
+
         let new_session_btn = gtk4::Button::builder()
             .icon_name("list-add-symbolic")
-            .tooltip_text("Новая сессия")
+            .tooltip_text(tr(lang, "new_session"))
             .build();
         let skills_btn = gtk4::Button::builder()
-            .icon_name("starred-symbolic")
-            .tooltip_text("Скиллы")
+            .icon_name("accessories-dictionary-symbolic")
+            .tooltip_text(tr(lang, "skills"))
+            .build();
+        let tools_btn = gtk4::Button::builder()
+            .icon_name("preferences-system-symbolic")
+            .tooltip_text(tr(lang, "tools"))
             .build();
         let search_toggle_btn = gtk4::ToggleButton::builder()
             .icon_name("system-search-symbolic")
-            .tooltip_text("Поиск")
+            .tooltip_text(tr(lang, "search"))
             .build();
         sidebar_header.pack_start(&new_session_btn);
         sidebar_header.pack_end(&search_toggle_btn);
+        sidebar_header.pack_end(&tools_btn);
         sidebar_header.pack_end(&skills_btn);
         sidebar_toolbar.add_top_bar(&sidebar_header);
 
@@ -164,8 +176,8 @@ impl MainWindow {
             .build();
 
         let prefs_btn = gtk4::Button::builder()
-            .icon_name("preferences-system-symbolic")
-            .tooltip_text("Настройки")
+            .icon_name("emblem-system-symbolic")
+            .tooltip_text(tr(lang, "settings"))
             .css_classes(["flat"])
             .build();
         status_bar.append(&instance_btn);
@@ -267,16 +279,25 @@ impl MainWindow {
             .build();
         composer_outer.append(&attachments_scroll);
 
+        let (comp_max_h, show_model, show_timer, show_ctx) = {
+            let st = state.borrow();
+            (
+                st.config.appearance.composer_max_height,
+                st.config.appearance.composer_show_model,
+                st.config.appearance.composer_show_timer,
+                st.config.appearance.composer_show_context,
+            )
+        };
+
         let composer_box = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(6)
-            .valign(gtk4::Align::Center)
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(4)
             .css_classes(["composer-box"])
             .build();
 
         let add_menu_btn = gtk4::Button::builder()
             .icon_name("list-add-symbolic")
-            .tooltip_text("Добавить")
+            .tooltip_text(tr(lang, "add"))
             .valign(gtk4::Align::Center)
             .css_classes(["flat", "circular"])
             .build();
@@ -285,17 +306,16 @@ impl MainWindow {
             .wrap_mode(gtk4::WrapMode::WordChar)
             .accepts_tab(false)
             .hexpand(true)
-            .valign(gtk4::Align::Center)
             .top_margin(6)
-            .bottom_margin(6)
-            .left_margin(4)
-            .right_margin(4)
+            .bottom_margin(4)
+            .left_margin(6)
+            .right_margin(6)
             .build();
         let input_placeholder = gtk4::Label::builder()
-            .label("Сообщение...")
+            .label(tr(lang, "message_placeholder"))
             .halign(gtk4::Align::Start)
             .valign(gtk4::Align::Center)
-            .margin_start(6)
+            .margin_start(8)
             .css_classes(["dim-label"])
             .can_target(false)
             .build();
@@ -307,12 +327,31 @@ impl MainWindow {
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
             .propagate_natural_height(true)
-            .min_content_height(24)
-            .max_content_height(180)
-            .valign(gtk4::Align::Center)
+            .min_content_height(32)
+            .max_content_height(comp_max_h)
             .hexpand(true)
             .child(&input_overlay)
             .build();
+
+        let model_lbl = gtk4::Label::builder()
+            .label(tr(lang, "model"))
+            .ellipsize(gtk4::pango::EllipsizeMode::Middle)
+            .max_width_chars(28)
+            .build();
+        let model_btn_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(4)
+            .build();
+        model_btn_box.append(&model_lbl);
+        model_btn_box.append(&gtk4::Image::from_icon_name("pan-down-symbolic"));
+        let model_btn = gtk4::Button::builder()
+            .child(&model_btn_box)
+            .valign(gtk4::Align::Center)
+            .visible(show_model)
+            .css_classes(["flat", "model-picker-btn"])
+            .build();
+
+        let toolbar_spacer = gtk4::Box::builder().hexpand(true).build();
 
         let turn_timer_lbl = gtk4::Label::builder()
             .label("")
@@ -320,27 +359,38 @@ impl MainWindow {
             .visible(false)
             .css_classes(["turn-timer-pill"])
             .build();
+        let _ = show_timer;
 
         let context_ring = gtk4::DrawingArea::builder()
             .content_width(24)
             .content_height(24)
             .valign(gtk4::Align::Center)
             .margin_end(4)
-            .tooltip_text("Контекст: 0%")
+            .visible(show_ctx)
+            .tooltip_text("0%")
             .build();
 
         let send_btn = gtk4::Button::builder()
-            .icon_name("mail-send-symbolic")
-            .tooltip_text("Отправить")
+            .icon_name("go-next-symbolic")
+            .tooltip_text(tr(lang, "send"))
             .valign(gtk4::Align::Center)
             .css_classes(["suggested-action", "circular"])
             .build();
 
-        composer_box.append(&add_menu_btn);
+        let composer_toolbar = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(4)
+            .margin_top(2)
+            .build();
+        composer_toolbar.append(&add_menu_btn);
+        composer_toolbar.append(&model_btn);
+        composer_toolbar.append(&toolbar_spacer);
+        composer_toolbar.append(&turn_timer_lbl);
+        composer_toolbar.append(&context_ring);
+        composer_toolbar.append(&send_btn);
+
         composer_box.append(&input_scroll);
-        composer_box.append(&turn_timer_lbl);
-        composer_box.append(&context_ring);
-        composer_box.append(&send_btn);
+        composer_box.append(&composer_toolbar);
         composer_outer.append(&composer_box);
 
         let composer_clamp = adw::Clamp::builder()
@@ -405,8 +455,11 @@ impl MainWindow {
             auto_scroll: RefCell::new(true),
             attachments_strip,
             pending_attachments: RefCell::new(Vec::new()),
+            input_scroll,
             input_view,
             input_placeholder,
+            model_btn: model_btn.clone(),
+            model_lbl,
             turn_timer_lbl,
             context_ring: context_ring.clone(),
             send_btn,
@@ -444,10 +497,12 @@ impl MainWindow {
         mw.connect_signals(
             &new_session_btn,
             &skills_btn,
+            &tools_btn,
             &toggle_sidebar_btn,
             &instance_btn,
             &prefs_btn,
             &add_menu_btn,
+            &model_btn,
         );
         mw
     }
@@ -456,7 +511,16 @@ impl MainWindow {
         self.inner.welcome_view.refresh_icons();
     }
 
-    pub fn refresh_model_selector(&self) {}
+    pub fn refresh_model_selector(&self) {
+        let st = self.inner.state.borrow();
+        let lang = resolve_lang(&st.config.language);
+        let label = if st.current_model.trim().is_empty() {
+            tr(lang, "model").to_string()
+        } else {
+            st.current_model.clone()
+        };
+        self.inner.model_lbl.set_label(&label);
+    }
 
     pub fn present(&self) {
         self.window.present();
@@ -485,10 +549,12 @@ impl MainWindow {
         &self,
         new_session_btn: &gtk4::Button,
         skills_btn: &gtk4::Button,
+        tools_btn: &gtk4::Button,
         toggle_sidebar_btn: &gtk4::Button,
         instance_btn: &gtk4::Button,
         prefs_btn: &gtk4::Button,
         add_menu_btn: &gtk4::Button,
+        model_btn: &gtk4::Button,
     ) {
         let split = self.inner.split_view.clone();
         toggle_sidebar_btn.connect_clicked(move |_| {
@@ -502,6 +568,16 @@ impl MainWindow {
                 mw_sk.inner.state.clone(),
                 mw_sk.inner.ui_tx.clone(),
             );
+        });
+
+        let mw_tl = self.clone();
+        tools_btn.connect_clicked(move |_| {
+            tools::open_tools_manager(&mw_tl.window, mw_tl.inner.state.clone());
+        });
+
+        let mw_mod = self.clone();
+        model_btn.connect_clicked(move |btn| {
+            mw_mod.open_model_popover(btn);
         });
 
         let mw_inst = self.clone();
@@ -1125,6 +1201,18 @@ impl MainWindow {
         self.inner
             .messages_clamp
             .set_maximum_size(st.config.appearance.chat_max_width);
+        self.inner
+            .input_scroll
+            .set_max_content_height(st.config.appearance.composer_max_height);
+        self.inner
+            .model_btn
+            .set_visible(st.config.appearance.composer_show_model);
+        self.inner
+            .context_ring
+            .set_visible(st.config.appearance.composer_show_context);
+        if !st.config.appearance.composer_show_timer {
+            self.inner.turn_timer_lbl.set_visible(false);
+        }
     }
 
     pub fn refresh_usage(&self) {
@@ -1205,7 +1293,10 @@ impl MainWindow {
             }
         }
 
-        if is_gen {
+        let show_timer = self.inner.state.borrow().config.appearance.composer_show_timer;
+        if !show_timer {
+            self.inner.turn_timer_lbl.set_visible(false);
+        } else if is_gen {
             if let Some(t0) = started_at {
                 self.inner
                     .turn_timer_lbl
@@ -1245,16 +1336,17 @@ impl MainWindow {
     }
 
     fn update_send_button(&self, generating: bool) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
         if generating {
             self.inner
                 .send_btn
                 .set_icon_name("media-playback-stop-symbolic");
-            self.inner.send_btn.set_tooltip_text(Some("Стоп"));
+            self.inner.send_btn.set_tooltip_text(Some(tr(lang, "stop")));
             self.inner.send_btn.remove_css_class("suggested-action");
             self.inner.send_btn.add_css_class("destructive-action");
         } else {
-            self.inner.send_btn.set_icon_name("mail-send-symbolic");
-            self.inner.send_btn.set_tooltip_text(Some("Отправить"));
+            self.inner.send_btn.set_icon_name("go-next-symbolic");
+            self.inner.send_btn.set_tooltip_text(Some(tr(lang, "send")));
             self.inner.send_btn.remove_css_class("destructive-action");
             self.inner.send_btn.add_css_class("suggested-action");
         }
@@ -1459,6 +1551,102 @@ impl MainWindow {
 
         drop(st);
         self.scroll_to_bottom_if_enabled();
+    }
+
+    fn open_model_popover(&self, anchor: &gtk4::Button) {
+        let pop = gtk4::Popover::new();
+        pop.set_parent(anchor);
+
+        let vbox = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(6)
+            .margin_start(8)
+            .margin_end(8)
+            .margin_top(8)
+            .margin_bottom(8)
+            .width_request(300)
+            .build();
+
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        let search = gtk4::SearchEntry::builder()
+            .placeholder_text(tr(lang, "search_placeholder"))
+            .build();
+        vbox.append(&search);
+
+        let list_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(2)
+            .build();
+        let scroll = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .vscrollbar_policy(gtk4::PolicyType::Automatic)
+            .max_content_height(280)
+            .propagate_natural_height(true)
+            .child(&list_box)
+            .build();
+        vbox.append(&scroll);
+
+        let render_models = {
+            let state = self.inner.state.clone();
+            let ui_tx = self.inner.ui_tx.clone();
+            let pop_r = pop.clone();
+            let list_box = list_box.clone();
+            let search = search.clone();
+            let mw = self.clone();
+            Rc::new(move || {
+                while let Some(c) = list_box.first_child() {
+                    list_box.remove(&c);
+                }
+                let q = search.text().trim().to_lowercase();
+                let (cur, models) = {
+                    let st = state.borrow();
+                    (st.current_model.clone(), st.available_models.clone())
+                };
+                for m in models.into_iter().filter(|m| q.is_empty() || m.to_lowercase().contains(&q)) {
+                    let row_box = gtk4::Box::builder()
+                        .orientation(gtk4::Orientation::Horizontal)
+                        .spacing(8)
+                        .build();
+                    let lbl = gtk4::Label::builder()
+                        .label(&m)
+                        .xalign(0.0)
+                        .hexpand(true)
+                        .ellipsize(gtk4::pango::EllipsizeMode::Middle)
+                        .build();
+                    row_box.append(&lbl);
+                    if m == cur {
+                        row_box.append(&gtk4::Image::from_icon_name("object-select-symbolic"));
+                    }
+                    let btn = gtk4::Button::builder()
+                        .child(&row_box)
+                        .css_classes(["flat"])
+                        .build();
+                    let pop_c = pop_r.clone();
+                    let tx_c = ui_tx.clone();
+                    let st_c = state.clone();
+                    let mw_c = mw.clone();
+                    let m_c = m.clone();
+                    btn.connect_clicked(move |_| {
+                        pop_c.popdown();
+                        st_c.borrow_mut().current_model = m_c.clone();
+                        mw_c.refresh_model_selector();
+                        let _ = tx_c.send_blocking(UiCommand::SetHermesConfig {
+                            key: "model".to_string(),
+                            value: serde_json::json!(m_c),
+                        });
+                    });
+                    list_box.append(&btn);
+                }
+            })
+        };
+
+        let rm = render_models.clone();
+        search.connect_search_changed(move |_| rm());
+
+        render_models();
+        let _ = self.inner.ui_tx.send_blocking(UiCommand::FetchModels);
+        pop.set_child(Some(&vbox));
+        pop.popup();
     }
 
     fn open_instance_popover(&self, anchor: &gtk4::Button) {

@@ -115,12 +115,27 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
 }}
 
 .turn-timer-pill {{
-    font-family: "{mono}", monospace;
-    font-size: 0.82em;
-    opacity: 0.72;
-    padding: 2px 6px;
-    border-radius: 6px;
-    background-color: alpha(@view_bg_color, 0.5);
+    font-family: inherit;
+    font-variant-numeric: tabular-nums;
+    font-size: 0.85em;
+    font-weight: 500;
+    line-height: 1.0;
+    opacity: 0.78;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background-color: alpha(@view_bg_color, 0.55);
+}}
+
+.model-picker-btn {{
+    border-radius: 8px;
+    padding: 3px 8px;
+    font-size: 0.88em;
+    opacity: 0.88;
+    transition: background-color {anim} ease, opacity {anim} ease;
+}}
+
+.model-picker-btn:hover {{
+    opacity: 1.0;
 }}
 
 .agent-choice-card {{

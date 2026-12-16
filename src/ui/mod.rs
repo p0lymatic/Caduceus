@@ -5,6 +5,7 @@ pub mod overlay;
 pub mod preferences;
 pub mod skills;
 pub mod spotlight;
+pub mod tools;
 pub mod welcome;
 pub mod widgets;
 
