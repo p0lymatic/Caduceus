@@ -1,4 +1,4 @@
-use crate::config::Config;
+use crate::config::{normalize_ws_url, Config, HermesInstance};
 use crate::protocol::{
     build_approval_respond, build_client_capabilities, build_file_attach, build_image_attach_bytes,
     build_ping, build_prompt_submit, build_server_request_reply, build_session_close,
@@ -13,6 +13,8 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -47,6 +49,164 @@ enum PendingRpc {
     SimpleAck,
 }
 
+struct ResolvedWsTarget {
+    url: String,
+    subprotocols: Option<String>,
+    bearer_token: Option<String>,
+}
+
+fn append_token_query(url: &str, token: &str) -> String {
+    if url.contains("token=") || url.contains("ticket=") {
+        return url.to_string();
+    }
+    if url.contains('?') {
+        format!("{url}&token={token}")
+    } else {
+        format!("{url}?token={token}")
+    }
+}
+
+fn extract_host_port(ws_url: &str) -> Option<String> {
+    let rest = ws_url
+        .strip_prefix("ws://")
+        .or_else(|| ws_url.strip_prefix("wss://"))?;
+    let host_port = rest.split('/').next()?.split('?').next()?;
+    if host_port.is_empty() {
+        None
+    } else {
+        Some(host_port.to_string())
+    }
+}
+
+async fn probe_hermes_session_token(host_port: &str) -> Option<String> {
+    let addr = if host_port.contains(':') {
+        host_port.to_string()
+    } else {
+        format!("{host_port}:80")
+    };
+    let mut stream = tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(&addr))
+        .await
+        .ok()?
+        .ok()?;
+    let req = format!("GET / HTTP/1.1\r\nHost: {host_port}\r\nConnection: close\r\n\r\n");
+    tokio::time::timeout(Duration::from_secs(2), stream.write_all(req.as_bytes()))
+        .await
+        .ok()?
+        .ok()?;
+
+    let mut buf = vec![0u8; 32 * 1024];
+    let mut total = 0usize;
+    while total < buf.len() {
+        match tokio::time::timeout(Duration::from_millis(800), stream.read(&mut buf[total..])).await {
+            Ok(Ok(0)) | Err(_) => break,
+            Ok(Ok(n)) => {
+                total += n;
+                if let Some(tok) = find_session_token_in_html(&buf[..total]) {
+                    return Some(tok);
+                }
+            }
+            Ok(Err(_)) => break,
+        }
+    }
+    find_session_token_in_html(&buf[..total])
+}
+
+fn find_session_token_in_html(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let marker = "window.__HERMES_SESSION_TOKEN__=\"";
+    let start = text.find(marker)? + marker.len();
+    let end = text[start..].find('"')?;
+    let token = text[start..start + end].trim();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token.to_string())
+    }
+}
+
+async fn probe_hermes_gateway_attach() -> Option<(String, String)> {
+    let out = tokio::time::timeout(
+        Duration::from_secs(4),
+        tokio::process::Command::new("hermes")
+            .args(["gateway", "attach", "--json"])
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let url = val.get("url")?.as_str()?.to_string();
+    let protos = val
+        .get("protocols")?
+        .as_array()?
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if protos.is_empty() {
+        None
+    } else {
+        Some((url, protos))
+    }
+}
+
+async fn resolve_connection_target(instance: &HermesInstance) -> ResolvedWsTarget {
+    if instance.is_local {
+        if let Some(token) = probe_hermes_session_token("127.0.0.1:9119").await {
+            return ResolvedWsTarget {
+                url: append_token_query("ws://127.0.0.1:9119/api/ws", &token),
+                subprotocols: None,
+                bearer_token: Some(token),
+            };
+        }
+        if let Some((url, protos)) = probe_hermes_gateway_attach().await {
+            return ResolvedWsTarget {
+                url,
+                subprotocols: Some(protos),
+                bearer_token: None,
+            };
+        }
+        return ResolvedWsTarget {
+            url: normalize_ws_url(&instance.ws_url),
+            subprotocols: None,
+            bearer_token: None,
+        };
+    }
+
+    let mut url = normalize_ws_url(&instance.ws_url);
+    let token = instance.auth_token.trim().to_string();
+    if !token.is_empty() {
+        url = append_token_query(&url, &token);
+        return ResolvedWsTarget {
+            url,
+            subprotocols: None,
+            bearer_token: Some(token),
+        };
+    }
+
+    if url.starts_with("ws://") {
+        if let Some(hp) = extract_host_port(&url) {
+            if let Some(auto_tok) = probe_hermes_session_token(&hp).await {
+                url = append_token_query(&url, &auto_tok);
+                return ResolvedWsTarget {
+                    url,
+                    subprotocols: None,
+                    bearer_token: Some(auto_tok),
+                };
+            }
+        }
+    }
+
+    ResolvedWsTarget {
+        url,
+        subprotocols: None,
+        bearer_token: None,
+    }
+}
+
 pub async fn run_backend(
     mut config: Config,
     debug_ws: bool,
@@ -60,7 +220,14 @@ pub async fn run_backend(
             .send(BackendEvent::ConnectionChanged(ConnectionStatus::Connecting))
             .await;
 
-        let mut req = match config.hermes.ws_url.as_str().into_client_request() {
+        let active = config.active_instance();
+        let target = resolve_connection_target(&active).await;
+
+        if debug_ws {
+            eprintln!("[WS] Connecting to {}", target.url);
+        }
+
+        let mut req = match target.url.as_str().into_client_request() {
             Ok(r) => r,
             Err(err) => {
                 let msg = format!("Invalid WebSocket URL: {err}");
@@ -76,40 +243,48 @@ pub async fn run_backend(
             }
         };
 
-        if !config.hermes.auth_token.trim().is_empty() {
-            let val = format!("Bearer {}", config.hermes.auth_token.trim());
+        if let Some(ref protos) = target.subprotocols {
+            if let Ok(hv) = HeaderValue::from_str(protos) {
+                req.headers_mut().insert("Sec-WebSocket-Protocol", hv);
+            }
+        }
+        if let Some(ref tok) = target.bearer_token {
+            let val = format!("Bearer {tok}");
             if let Ok(hv) = HeaderValue::from_str(&val) {
                 req.headers_mut().insert("Authorization", hv);
             }
         }
 
         match tokio_tungstenite::connect_async(req).await {
-            Ok((ws_stream, _)) => {
+            Ok((ws_stream, resp)) => {
                 backoff_secs = 1;
-                tracing::info!("Connected to Hermes gateway at {}", config.hermes.ws_url);
+                if debug_ws {
+                    eprintln!("[WS] Handshake HTTP {}", resp.status());
+                }
+                tracing::info!("Connected to Hermes gateway ({})", active.name);
                 let _ = ev_tx
                     .send(BackendEvent::ConnectionChanged(ConnectionStatus::Connected))
                     .await;
 
-                let reconnect_now = handle_connection(
-                    ws_stream,
-                    &mut config,
-                    debug_ws,
-                    &ui_rx,
-                    &ev_tx,
-                )
-                .await;
+                let reconnect_now =
+                    handle_connection(ws_stream, &mut config, debug_ws, &ui_rx, &ev_tx).await;
 
                 let _ = ev_tx
-                    .send(BackendEvent::ConnectionChanged(ConnectionStatus::Disconnected))
+                    .send(BackendEvent::ConnectionChanged(
+                        ConnectionStatus::Disconnected,
+                    ))
                     .await;
 
                 if reconnect_now {
+                    backoff_secs = 1;
                     continue;
                 }
             }
             Err(err) => {
                 let msg = format!("{err}");
+                if debug_ws {
+                    eprintln!("[WS] Connect failed: {msg}");
+                }
                 tracing::warn!("WebSocket connect failed: {msg}");
                 let _ = ev_tx
                     .send(BackendEvent::ConnectionChanged(ConnectionStatus::Error(msg)))
@@ -174,10 +349,7 @@ fn spawn_screenshot_task(
             }
             Err(err) => {
                 let _ = ev_tx
-                    .send(BackendEvent::ScreenshotFailed {
-                        target,
-                        error: err,
-                    })
+                    .send(BackendEvent::ScreenshotFailed { target, error: err })
                     .await;
             }
         }
@@ -210,7 +382,6 @@ where
         let _ = out_tx.send(line);
     };
 
-    // Initial handshake: send capabilities + fetch sessions
     send_rpc(
         build_client_capabilities(&next_id("cap")),
         PendingRpc::Capabilities,
@@ -225,7 +396,7 @@ where
     );
 
     let mut ping_interval = tokio::time::interval(Duration::from_secs(15));
-    ping_interval.tick().await; // skip immediate first tick
+    ping_interval.tick().await;
 
     loop {
         tokio::select! {
@@ -469,7 +640,10 @@ async fn handle_incoming_frame(
             }
             let val = result.unwrap_or(serde_json::Value::Null);
             match rpc {
-                PendingRpc::Capabilities | PendingRpc::Ping | PendingRpc::SimpleAck | PendingRpc::AttachBeforePrompt => {}
+                PendingRpc::Capabilities
+                | PendingRpc::Ping
+                | PendingRpc::SimpleAck
+                | PendingRpc::AttachBeforePrompt => {}
                 PendingRpc::SessionList => {
                     let sessions = parse_session_list(&val);
                     let _ = ev_tx.send(BackendEvent::SessionsLoaded(sessions)).await;
