@@ -96,6 +96,12 @@ const BASE_CSS: &str = r#"
     padding: 6px 8px;
 }
 
+.composer-box textview,
+.composer-box textview text {
+    background-color: transparent;
+    background-image: none;
+}
+
 .attachment-chip {
     background-color: @card_bg_color;
     border: 1px solid @borders;
@@ -103,8 +109,11 @@ const BASE_CSS: &str = r#"
     padding: 4px 8px;
 }
 
+window.transparent-window,
+window.background.transparent-window,
 .transparent-window {
     background-color: transparent;
+    background-image: none;
     background: none;
     box-shadow: none;
 }

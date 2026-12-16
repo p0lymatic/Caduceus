@@ -44,7 +44,7 @@ impl PointerOverlay {
             .can_focus(false)
             .css_classes(["transparent-window"])
             .build();
-        window.fullscreen();
+        window.maximize();
 
         let drawing_area = gtk4::DrawingArea::builder()
             .hexpand(true)
@@ -108,7 +108,7 @@ impl PointerOverlay {
         }
 
         *self.inner.target.borrow_mut() = Some(PointerTarget { x, y, label });
-        self.window.fullscreen();
+        self.window.maximize();
         self.window.set_visible(true);
         apply_empty_input_region(&self.window);
         let win_idle = self.window.clone();

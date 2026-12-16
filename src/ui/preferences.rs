@@ -14,17 +14,17 @@ pub fn open_preferences(
         .transient_for(parent)
         .modal(true)
         .title("Настройки")
-        .default_width(540)
-        .default_height(620)
+        .default_width(600)
+        .default_height(640)
         .build();
 
     let page = adw::PreferencesPage::new();
     let cfg = state.borrow().config.clone();
-    let conn_text = match &state.borrow().connection {
-        ConnectionStatus::Connected => "Подключено".to_string(),
-        ConnectionStatus::Connecting => "Подключение".to_string(),
-        ConnectionStatus::Disconnected => "Отключено".to_string(),
-        ConnectionStatus::Error(e) => format!("Ошибка: {e}"),
+    let (conn_text, conn_tooltip) = match &state.borrow().connection {
+        ConnectionStatus::Connected => ("Подключено", None),
+        ConnectionStatus::Connecting => ("Подключение", None),
+        ConnectionStatus::Disconnected => ("Отключено", None),
+        ConnectionStatus::Error(e) => ("Ошибка", Some(e.clone())),
     };
 
     // ── Подключение ──────────────────────────────────────────────────────────
@@ -43,10 +43,15 @@ pub fn open_preferences(
 
     let status_row = adw::ActionRow::builder().title("Статус").build();
     let status_lbl = gtk4::Label::builder()
-        .label(&conn_text)
+        .label(conn_text)
         .valign(gtk4::Align::Center)
+        .ellipsize(gtk4::pango::EllipsizeMode::End)
+        .max_width_chars(18)
         .css_classes(["dim-label"])
         .build();
+    if let Some(tip) = conn_tooltip {
+        status_lbl.set_tooltip_text(Some(&tip));
+    }
     let reconnect_btn = gtk4::Button::builder()
         .label("Переподключить")
         .valign(gtk4::Align::Center)
