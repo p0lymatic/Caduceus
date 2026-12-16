@@ -47,6 +47,7 @@ pub fn handle_backend_event(
                         messages: Vec::new(),
                         agent_status: AgentStatus::Idle,
                         is_generating: false,
+                        ..Default::default()
                     },
                 );
                 if for_spotlight {
@@ -85,6 +86,7 @@ pub fn handle_backend_event(
                             AgentStatus::Idle
                         },
                         is_generating: running,
+                        ..Default::default()
                     },
                 );
                 if for_spotlight {
@@ -499,6 +501,7 @@ pub fn handle_backend_event(
         BackendEvent::ClearPointer => {
             overlay.clear_pointer();
         }
+        _ => {}
     }
 }
 

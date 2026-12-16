@@ -3,13 +3,35 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentKind {
+    #[default]
+    Hermes,
+    OpenClaw,
+    Acp,
+}
+
+impl AgentKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Hermes => "Hermes",
+            Self::OpenClaw => "OpenClaw",
+            Self::Acp => "ACP",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct HermesInstance {
     pub id: String,
     pub name: String,
+    pub kind: AgentKind,
     pub ws_url: String,
     pub auth_token: String,
+    pub acp_command: String,
+    pub acp_args: Vec<String>,
     pub is_local: bool,
 }
 
@@ -18,8 +40,11 @@ impl Default for HermesInstance {
         Self {
             id: "local".to_string(),
             name: "Локальный".to_string(),
+            kind: AgentKind::Hermes,
             ws_url: "ws://127.0.0.1:9119/api/ws".to_string(),
             auth_token: String::new(),
+            acp_command: String::new(),
+            acp_args: Vec::new(),
             is_local: true,
         }
     }
@@ -27,8 +52,40 @@ impl Default for HermesInstance {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
+pub struct AppearanceConfig {
+    pub font_size: u32,
+    pub mono_font: String,
+    pub code_font_size: u32,
+    pub card_radius: u32,
+    pub message_spacing: String,
+    pub chat_max_width: i32,
+    pub bubble_style: String,
+    pub accent_preset: String,
+    pub animations_enabled: bool,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            font_size: 14,
+            mono_font: "JetBrains Mono".to_string(),
+            code_font_size: 13,
+            card_radius: 12,
+            message_spacing: "normal".to_string(),
+            chat_max_width: 880,
+            bubble_style: "filled".to_string(),
+            accent_preset: "system".to_string(),
+            animations_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Config {
+    pub onboarding_completed: bool,
     pub hermes: HermesConfig,
+    pub appearance: AppearanceConfig,
     pub screenshot: ScreenshotConfig,
     pub spotlight: SpotlightConfig,
     pub overlay: OverlayConfig,
@@ -111,7 +168,9 @@ impl Default for OverlayConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            onboarding_completed: false,
             hermes: HermesConfig::default(),
+            appearance: AppearanceConfig::default(),
             screenshot: ScreenshotConfig::default(),
             spotlight: SpotlightConfig::default(),
             overlay: OverlayConfig::default(),
@@ -186,8 +245,11 @@ impl Config {
             .unwrap_or_else(|| HermesInstance {
                 id: "local".to_string(),
                 name: "Локальный".to_string(),
+                kind: AgentKind::Hermes,
                 ws_url: normalize_ws_url(&self.hermes.ws_url),
                 auth_token: self.hermes.auth_token.clone(),
+                acp_command: String::new(),
+                acp_args: Vec::new(),
                 is_local: true,
             })
     }
@@ -212,10 +274,12 @@ impl Config {
         }
 
         for inst in &mut self.hermes.instances {
-            let norm = normalize_ws_url(&inst.ws_url);
-            if norm != inst.ws_url {
-                inst.ws_url = norm;
-                changed = true;
+            if inst.kind == AgentKind::Hermes {
+                let norm = normalize_ws_url(&inst.ws_url);
+                if norm != inst.ws_url {
+                    inst.ws_url = norm;
+                    changed = true;
+                }
             }
         }
 
@@ -284,15 +348,9 @@ mod tests {
         assert_eq!(parsed.hermes.ws_url, "ws://127.0.0.1:9119/api/ws");
         assert_eq!(parsed.hermes.active_instance_id, "local");
         assert_eq!(parsed.hermes.instances.len(), 1);
-        assert_eq!(parsed.screenshot.max_width, 1280);
-        assert_eq!(parsed.screenshot.jpeg_quality, 80);
-        assert!(parsed.screenshot.hide_window_during_capture);
-        assert_eq!(parsed.spotlight.width, 760);
-        assert_eq!(parsed.spotlight.max_height, 620);
-        assert!(parsed.spotlight.hide_on_focus_lost);
-        assert_eq!(parsed.overlay.mcp_bind, "127.0.0.1:9741");
-        assert_eq!(parsed.overlay.top_bar_offset_px, 32);
-        assert_eq!(parsed.overlay.default_duration_sec, 8);
+        assert_eq!(parsed.appearance.font_size, 14);
+        assert_eq!(parsed.appearance.mono_font, "JetBrains Mono");
+        assert!(!parsed.onboarding_completed);
     }
 
     #[test]

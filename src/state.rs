@@ -1,5 +1,6 @@
 use crate::config::Config;
 use std::collections::HashMap;
+use std::time::Instant;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionStatus {
@@ -20,6 +21,25 @@ pub enum AgentStatus {
 pub enum CaptureTarget {
     MainWindow,
     Spotlight,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ContextUsage {
+    pub used_tokens: u64,
+    pub max_tokens: u64,
+    pub percent: u8,
+}
+
+#[derive(Debug, Clone)]
+pub struct SkillCategory {
+    pub category: String,
+    pub skills: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SkillSearchHit {
+    pub name: String,
+    pub description: String,
 }
 
 #[derive(Debug, Clone)]
@@ -126,6 +146,15 @@ pub enum UiCommand {
         max_width: u32,
         jpeg_quality: u8,
     },
+    FetchSkills,
+    SearchSkills(String),
+    InstallSkill(String),
+    ReloadSkills,
+    FetchHermesConfig,
+    SetHermesConfig {
+        key: String,
+        value: serde_json::Value,
+    },
     Reconnect(Config),
     UpdateConfig(Config),
 }
@@ -194,6 +223,10 @@ pub enum BackendEvent {
         kind: String,
         text: String,
     },
+    UsageUpdated {
+        session_id: String,
+        usage: ContextUsage,
+    },
     ApprovalRequested {
         session_id: String,
         approval: ApprovalItem,
@@ -220,6 +253,18 @@ pub enum BackendEvent {
         target: CaptureTarget,
         error: String,
     },
+    SkillsLoaded(Vec<SkillCategory>),
+    SkillsSearchResults(Vec<SkillSearchHit>),
+    SkillInstalled {
+        name: String,
+        ok: bool,
+    },
+    HermesConfigLoaded(serde_json::Value),
+    HermesConfigSaved {
+        key: String,
+        ok: bool,
+        message: String,
+    },
     ShowPointer {
         x: f64,
         y: f64,
@@ -237,6 +282,9 @@ pub struct SessionState {
     pub messages: Vec<ChatMessage>,
     pub agent_status: AgentStatus,
     pub is_generating: bool,
+    pub context_usage: ContextUsage,
+    pub turn_started_at: Option<Instant>,
+    pub last_turn_duration_s: Option<f64>,
 }
 
 impl Default for AgentStatus {
@@ -252,6 +300,9 @@ pub struct AppState {
     pub live_sessions: HashMap<String, SessionState>,
     pub main_session_id: Option<String>,
     pub spotlight_session_id: Option<String>,
+    pub skills: Vec<SkillCategory>,
+    pub skill_search_results: Vec<SkillSearchHit>,
+    pub hermes_remote_config: serde_json::Value,
 }
 
 impl AppState {
@@ -263,6 +314,9 @@ impl AppState {
             live_sessions: HashMap::new(),
             main_session_id: None,
             spotlight_session_id: None,
+            skills: Vec::new(),
+            skill_search_results: Vec::new(),
+            hermes_remote_config: serde_json::Value::Null,
         }
     }
 }
