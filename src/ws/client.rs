@@ -1,13 +1,13 @@
 use crate::config::{normalize_ws_url, AgentKind, Config, HermesInstance};
 use crate::protocol::{
     build_approval_respond, build_client_capabilities, build_config_get, build_config_set,
-    build_file_attach, build_image_attach_bytes, build_ping, build_prompt_submit,
-    build_server_request_reply, build_session_active_list, build_session_close,
-    build_session_create, build_session_delete, build_session_interrupt, build_session_list,
-    build_session_resume, build_session_title, build_skills_manage, build_skills_reload,
-    parse_coalesced_frames, parse_context_usage, parse_session_list, parse_skills_list,
-    parse_skills_search, parse_transcript_messages, GatewayEvent, IncomingFrame, JsonRpcRequest,
-    ServerRequest,
+    build_file_attach, build_image_attach_bytes, build_model_options, build_ping,
+    build_prompt_submit, build_server_request_reply, build_session_active_list,
+    build_session_close, build_session_create, build_session_delete, build_session_interrupt,
+    build_session_list, build_session_resume, build_session_title, build_skills_manage,
+    build_skills_reload, parse_coalesced_frames, parse_context_usage, parse_model_options,
+    parse_session_list, parse_skills_list, parse_skills_search, parse_tools_map,
+    parse_transcript_messages, GatewayEvent, IncomingFrame, JsonRpcRequest, ServerRequest,
 };
 use crate::screenshot;
 use crate::state::{Attachment, BackendEvent, ConnectionStatus, UiCommand};
@@ -63,6 +63,7 @@ enum PendingRpc {
     HermesConfigSet {
         key: String,
     },
+    ModelOptions,
     AttachBeforePrompt,
     SimpleAck,
 }
@@ -445,6 +446,12 @@ where
         &mut pending,
         &out_tx,
     );
+    send_rpc(
+        build_model_options(&next_id("models")),
+        PendingRpc::ModelOptions,
+        &mut pending,
+        &out_tx,
+    );
 
     let mut ping_interval = tokio::time::interval(Duration::from_secs(15));
     ping_interval.tick().await;
@@ -630,7 +637,14 @@ where
                                     &out_tx,
                                 );
                             }
-                            UiCommand::FetchModels => {}
+                            UiCommand::FetchModels => {
+                                send_rpc(
+                                    build_model_options(&next_id("models")),
+                                    PendingRpc::ModelOptions,
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
                             UiCommand::FetchHermesConfig => {
                                 send_rpc(
                                     build_config_get(&next_id("cfgget"), "full"),
@@ -827,6 +841,10 @@ async fn handle_incoming_frame(
                         .to_string();
                     let running = val.get("running").and_then(|v| v.as_bool()).unwrap_or(false);
                     let messages = parse_transcript_messages(&val);
+                    let tools = parse_tools_map(val.get("info").and_then(|i| i.get("tools")));
+                    if !tools.is_empty() {
+                        let _ = ev_tx.send(BackendEvent::ToolsLoaded(tools)).await;
+                    }
                     let usage = val.get("info").and_then(|i| i.get("usage")).and_then(parse_context_usage);
                     let _ = ev_tx
                         .send(BackendEvent::SessionResumed {
@@ -941,6 +959,15 @@ async fn handle_incoming_frame(
                         })
                         .await;
                 }
+                PendingRpc::ModelOptions => {
+                    let (current_model, models) = parse_model_options(&val);
+                    let _ = ev_tx
+                        .send(BackendEvent::ModelsLoaded {
+                            current_model,
+                            models,
+                        })
+                        .await;
+                }
             }
         }
         IncomingFrame::ServerRequest { id: _, request } => match request {
@@ -1000,6 +1027,24 @@ async fn handle_incoming_frame(
                 }
                 GatewayEvent::SessionUsage { session_id, usage } => {
                     Some(BackendEvent::UsageUpdated { session_id, usage })
+                }
+                GatewayEvent::SessionInfo {
+                    session_id: _,
+                    model,
+                    tools,
+                } => {
+                    if !tools.is_empty() {
+                        let _ = ev_tx.send(BackendEvent::ToolsLoaded(tools)).await;
+                    }
+                    if !model.is_empty() {
+                        let _ = ev_tx
+                            .send(BackendEvent::ModelsLoaded {
+                                current_model: model,
+                                models: Vec::new(),
+                            })
+                            .await;
+                    }
+                    None
                 }
                 GatewayEvent::ToolGenerating { session_id, name } => {
                     Some(BackendEvent::ToolGenerating { session_id, name })

@@ -456,6 +456,8 @@ impl MainWindow {
         self.inner.welcome_view.refresh_icons();
     }
 
+    pub fn refresh_model_selector(&self) {}
+
     pub fn present(&self) {
         self.window.present();
         if self.inner.state.borrow().config.onboarding_completed {
