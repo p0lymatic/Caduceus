@@ -1,5 +1,6 @@
 use crate::apply_appearance_css;
 use crate::config::{normalize_ws_url, AgentKind};
+use crate::i18n::{resolve_lang, tr};
 use crate::state::{AppState, ConnectionStatus, UiCommand};
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -24,16 +25,17 @@ pub fn open_preferences(
     state: Rc<RefCell<AppState>>,
     ui_tx: async_channel::Sender<UiCommand>,
 ) {
+    let cfg = state.borrow().config.clone();
+    let lang = resolve_lang(&cfg.language);
+    let active_inst = cfg.active_instance();
+
     let win = adw::PreferencesWindow::builder()
         .transient_for(parent)
         .modal(true)
-        .title("Настройки")
+        .title(tr(lang, "settings"))
         .default_width(640)
-        .default_height(680)
+        .default_height(700)
         .build();
-
-    let cfg = state.borrow().config.clone();
-    let active_inst = cfg.active_instance();
 
     // ── Page 1: Подключение ──────────────────────────────────────────────────
     let conn_page = adw::PreferencesPage::builder()
@@ -128,7 +130,7 @@ pub fn open_preferences(
 
     let ov_group = adw::PreferencesGroup::builder().title("Оверлей").build();
     let mcp_bind_row = adw::EntryRow::builder()
-        .title("Адрес MCP-сервера")
+        .title(tr(lang, "overlay_mcp_bind"))
         .text(&cfg.overlay.mcp_bind)
         .build();
     let top_off_row = adw::SpinRow::with_range(0.0, 128.0, 2.0);
@@ -144,9 +146,24 @@ pub fn open_preferences(
 
     // ── Page 2: Внешний вид ──────────────────────────────────────────────────
     let app_page = adw::PreferencesPage::builder()
-        .title("Внешний вид")
+        .title(tr(lang, "appearance"))
         .icon_name("starred-symbolic")
         .build();
+
+    let lang_group = adw::PreferencesGroup::new();
+    let langs = ["auto", "ru", "en", "de"];
+    let lang_model = gtk4::StringList::new(&["Auto", "Русский", "English", "Deutsch"]);
+    let lang_idx = langs
+        .iter()
+        .position(|&s| s == cfg.language)
+        .unwrap_or(0) as u32;
+    let lang_row = adw::ComboRow::builder()
+        .title(tr(lang, "language"))
+        .model(&lang_model)
+        .selected(lang_idx)
+        .build();
+    lang_group.add(&lang_row);
+    app_page.add(&lang_group);
 
     let typo_group = adw::PreferencesGroup::builder()
         .title("Типографика")
@@ -237,6 +254,35 @@ pub fn open_preferences(
     style_group.add(&anim_row);
     app_page.add(&style_group);
 
+    let comp_group = adw::PreferencesGroup::builder()
+        .title(tr(lang, "message_placeholder").trim_end_matches("..."))
+        .build();
+    let comp_two_row = adw::SwitchRow::builder()
+        .title(tr(lang, "composer_two_row"))
+        .active(cfg.appearance.composer_two_row)
+        .build();
+    let comp_model_row = adw::SwitchRow::builder()
+        .title(tr(lang, "composer_show_model"))
+        .active(cfg.appearance.composer_show_model)
+        .build();
+    let comp_timer_row = adw::SwitchRow::builder()
+        .title(tr(lang, "composer_show_timer"))
+        .active(cfg.appearance.composer_show_timer)
+        .build();
+    let comp_ctx_row = adw::SwitchRow::builder()
+        .title(tr(lang, "composer_show_context"))
+        .active(cfg.appearance.composer_show_context)
+        .build();
+    let comp_max_h_row = adw::SpinRow::with_range(80.0, 360.0, 20.0);
+    comp_max_h_row.set_title(tr(lang, "composer_max_height"));
+    comp_max_h_row.set_value(cfg.appearance.composer_max_height as f64);
+    comp_group.add(&comp_two_row);
+    comp_group.add(&comp_model_row);
+    comp_group.add(&comp_timer_row);
+    comp_group.add(&comp_ctx_row);
+    comp_group.add(&comp_max_h_row);
+    app_page.add(&comp_group);
+
     // ── Page 3: Hermes ───────────────────────────────────────────────────────
     let hermes_page = adw::PreferencesPage::builder()
         .title("Hermes")
@@ -261,7 +307,9 @@ pub fn open_preferences(
         .model(&approval_model)
         .build();
 
-    let h_fast_row = adw::SwitchRow::builder().title("Быстрый режим").build();
+    let h_fast_row = adw::SwitchRow::builder()
+        .title(tr(lang, "priority_inference"))
+        .build();
 
     let thinking_modes = ["collapsed", "truncated", "full"];
     let thinking_model = gtk4::StringList::new(&["Свёрнутый", "Сокращённый", "Полный"]);
@@ -465,6 +513,12 @@ pub fn open_preferences(
         let radius_row = radius_row.clone();
         let width_row = width_row.clone();
         let anim_row = anim_row.clone();
+        let lang_row = lang_row.clone();
+        let comp_two_row = comp_two_row.clone();
+        let comp_model_row = comp_model_row.clone();
+        let comp_timer_row = comp_timer_row.clone();
+        let comp_ctx_row = comp_ctx_row.clone();
+        let comp_max_h_row = comp_max_h_row.clone();
 
         Rc::new(move |reconnect: bool| {
             let new_cfg = {
@@ -511,6 +565,15 @@ pub fn open_preferences(
                 st.config.appearance.card_radius = radius_row.value().round() as u32;
                 st.config.appearance.chat_max_width = width_row.value().round() as i32;
                 st.config.appearance.animations_enabled = anim_row.is_active();
+                st.config.language = langs
+                    .get(lang_row.selected() as usize)
+                    .unwrap_or(&"auto")
+                    .to_string();
+                st.config.appearance.composer_two_row = comp_two_row.is_active();
+                st.config.appearance.composer_show_model = comp_model_row.is_active();
+                st.config.appearance.composer_show_timer = comp_timer_row.is_active();
+                st.config.appearance.composer_show_context = comp_ctx_row.is_active();
+                st.config.appearance.composer_max_height = comp_max_h_row.value().round() as i32;
 
                 apply_appearance_css(&st.config.appearance);
                 if let Err(err) = st.config.save() {
@@ -557,6 +620,12 @@ pub fn open_preferences(
     wire_change!(radius_row, connect_value_notify);
     wire_change!(width_row, connect_value_notify);
     wire_change!(anim_row, connect_active_notify);
+    wire_change!(lang_row, connect_selected_notify);
+    wire_change!(comp_two_row, connect_active_notify);
+    wire_change!(comp_model_row, connect_active_notify);
+    wire_change!(comp_timer_row, connect_active_notify);
+    wire_change!(comp_ctx_row, connect_active_notify);
+    wire_change!(comp_max_h_row, connect_value_notify);
 
     win.connect_close_request(move |_| {
         ACTIVE_HERMES_SYNC.with(|c| *c.borrow_mut() = None);
