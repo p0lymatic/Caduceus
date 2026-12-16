@@ -247,6 +247,7 @@ fn main() -> gtk4::glib::ExitCode {
 
         let main_win = ui::main_window::MainWindow::new(app, app_state.clone(), ui_tx.clone());
         let spotlight = ui::spotlight::SpotlightWindow::new(app, app_state.clone(), ui_tx.clone());
+        spotlight.set_open_in_main_handler(main_win.clone());
         let overlay = ui::overlay::PointerOverlay::new(app, app_state.clone());
 
         *ui_tx_startup.borrow_mut() = Some(ui_tx.clone());
