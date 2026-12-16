@@ -5,23 +5,17 @@ use gtk4::gio;
 use gtk4::prelude::*;
 use std::path::PathBuf;
 
-pub fn brand_icon_url(kind: AgentKind) -> &'static str {
+pub fn brand_icon_spec(kind: AgentKind) -> Option<(&'static str, &'static str)> {
     match kind {
-        AgentKind::Hermes => {
-            "https://cdn.jsdelivr.net/gh/NousResearch/hermes-agent@main/apps/desktop/assets/icon-dark.png"
-        }
-        AgentKind::OpenClaw => {
-            "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/openclaw.png"
-        }
-        AgentKind::Acp => "https://github.com/agentclientprotocol.png?size=128",
-    }
-}
-
-pub fn brand_icon_filename(kind: AgentKind) -> &'static str {
-    match kind {
-        AgentKind::Hermes => "hermes.png",
-        AgentKind::OpenClaw => "openclaw.png",
-        AgentKind::Acp => "acp.png",
+        AgentKind::Hermes => Some((
+            "https://cdn.jsdelivr.net/gh/NousResearch/hermes-agent@main/apps/desktop/assets/icon-dark.png",
+            "hermes.png",
+        )),
+        AgentKind::OpenClaw => Some((
+            "https://devicons.io/devicons/icons/openclaw.svg",
+            "openclaw.svg",
+        )),
+        AgentKind::Acp => None,
     }
 }
 
@@ -33,19 +27,20 @@ pub fn cache_dir() -> PathBuf {
         .join("icons")
 }
 
-pub fn cached_icon_path(kind: AgentKind) -> PathBuf {
-    cache_dir().join(brand_icon_filename(kind))
+pub fn cached_icon_path(kind: AgentKind) -> Option<PathBuf> {
+    brand_icon_spec(kind).map(|(_, fname)| cache_dir().join(fname))
 }
 
 pub fn agent_icon(kind: AgentKind, size: i32) -> gtk4::Image {
-    let path = cached_icon_path(kind);
-    if path.exists() {
-        let file = gio::File::for_path(&path);
-        if let Ok(tex) = gdk::Texture::from_file(&file) {
-            let img = gtk4::Image::from_paintable(Some(&tex));
-            img.set_pixel_size(size);
-            img.add_css_class("brand-avatar");
-            return img;
+    if let Some(path) = cached_icon_path(kind) {
+        if path.exists() {
+            let file = gio::File::for_path(&path);
+            if let Ok(tex) = gdk::Texture::from_file(&file) {
+                let img = gtk4::Image::from_paintable(Some(&tex));
+                img.set_pixel_size(size);
+                img.add_css_class("brand-avatar");
+                return img;
+            }
         }
     }
     let img = gtk4::Image::from_icon_name("network-server-symbolic");
@@ -61,13 +56,15 @@ pub async fn ensure_brand_icons_cached(ev_tx: async_channel::Sender<BackendEvent
     }
 
     let mut downloaded_any = false;
-    for kind in [AgentKind::Hermes, AgentKind::OpenClaw, AgentKind::Acp] {
-        let dest = cached_icon_path(kind);
+    for kind in [AgentKind::Hermes, AgentKind::OpenClaw] {
+        let Some((url, fname)) = brand_icon_spec(kind) else {
+            continue;
+        };
+        let dest = dir.join(fname);
         if dest.exists() {
             continue;
         }
-        let tmp = dir.join(format!("{}.tmp", brand_icon_filename(kind)));
-        let url = brand_icon_url(kind);
+        let tmp = dir.join(format!("{fname}.tmp"));
         let status = tokio::process::Command::new("curl")
             .args([
                 "-fsSL",
