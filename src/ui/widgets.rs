@@ -77,7 +77,7 @@ pub fn build_tool_card(tool: &ToolCallItem) -> gtk4::Box {
         }
         ToolStatus::Done => {
             let ok_icon = gtk4::Image::builder()
-                .icon_name("emblem-ok-symbolic")
+                .icon_name("object-select-symbolic")
                 .css_classes(["tool-status-ok"])
                 .build();
             hbox.append(&ok_icon);

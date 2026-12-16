@@ -1235,7 +1235,7 @@ impl MainWindow {
                 .spacing(8)
                 .build();
             let check = gtk4::Image::from_icon_name(if inst.id == active_id {
-                "emblem-ok-symbolic"
+                "object-select-symbolic"
             } else {
                 "network-server-symbolic"
             });
