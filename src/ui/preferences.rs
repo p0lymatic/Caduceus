@@ -5,6 +5,8 @@ use libadwaita::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+pub fn notify_hermes_config_loaded() {}
+
 pub fn open_preferences(
     parent: &adw::ApplicationWindow,
     state: Rc<RefCell<AppState>>,
