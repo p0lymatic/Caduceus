@@ -130,9 +130,14 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
     transition: border-color {anim} ease, background-color {anim} ease;
 }}
 
-.agent-choice-card.selected {{
+.agent-choice-card.selected,
+.agent-choice-card:checked {{
     border: 2px solid @accent_bg_color;
-    background-color: alpha(@accent_bg_color, 0.10);
+    background-color: alpha(@accent_bg_color, 0.12);
+}}
+
+.brand-avatar {{
+    border-radius: 6px;
 }}
 "#
     );
@@ -431,6 +436,7 @@ fn main() -> gtk4::glib::ExitCode {
         let ws_cfg = config.clone();
         let ws_ev_tx = ev_tx.clone();
         let mcp_ev_tx = ev_tx.clone();
+        let icon_ev_tx = ev_tx.clone();
         std::thread::Builder::new()
             .name("caduceus-tokio".to_string())
             .spawn(move || {
@@ -442,6 +448,9 @@ fn main() -> gtk4::glib::ExitCode {
                     let mcp_bind = ws_cfg.overlay.mcp_bind.clone();
                     tokio::spawn(async move {
                         mcp_overlay::run_server(mcp_bind, mcp_ev_tx).await;
+                    });
+                    tokio::spawn(async move {
+                        ui::icons::ensure_brand_icons_cached(icon_ev_tx).await;
                     });
                     ws::client::run_backend(ws_cfg, startup_debug_ws, ui_rx, ws_ev_tx).await;
                 });

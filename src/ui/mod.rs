@@ -542,6 +542,10 @@ pub fn handle_backend_event(
             preferences::notify_hermes_config_loaded();
         }
         BackendEvent::HermesConfigSaved { key: _, ok: _, message: _ } => {}
+        BackendEvent::BrandIconsReady => {
+            main_win.refresh_connection();
+            main_win.refresh_welcome_icons();
+        }
     }
 }
 

@@ -29,6 +29,8 @@ pub struct MainWindow {
 struct MainWindowInner {
     state: Rc<RefCell<AppState>>,
     ui_tx: async_channel::Sender<UiCommand>,
+    root_stack: gtk4::Stack,
+    welcome_view: welcome::WelcomeView,
     split_view: adw::NavigationSplitView,
     session_list: gtk4::ListBox,
     search_entry: gtk4::SearchEntry,
@@ -53,7 +55,6 @@ struct MainWindowInner {
     last_rendered_session: RefCell<Option<String>>,
     streaming_body_box: RefCell<Option<gtk4::Box>>,
     timer_source: RefCell<Option<glib::SourceId>>,
-    welcome_shown: RefCell<bool>,
 }
 
 impl MainWindow {
@@ -356,11 +357,38 @@ impl MainWindow {
 
         split_view.set_sidebar(Some(&sidebar_page));
         split_view.set_content(Some(&content_page));
-        window.set_content(Some(&split_view));
+
+        let root_stack = gtk4::Stack::builder()
+            .transition_type(gtk4::StackTransitionType::Crossfade)
+            .transition_duration(260)
+            .build();
+
+        let stack_for_done = root_stack.clone();
+        let state_for_done = state.clone();
+        let welcome_view = welcome::build_welcome_view(
+            state.clone(),
+            ui_tx.clone(),
+            Rc::new(move || {
+                stack_for_done.set_visible_child_name("main");
+            }),
+        );
+        let _ = state_for_done;
+
+        root_stack.add_named(&welcome_view.root, Some("welcome"));
+        root_stack.add_named(&split_view, Some("main"));
+        if state.borrow().config.onboarding_completed {
+            root_stack.set_visible_child_name("main");
+        } else {
+            root_stack.set_visible_child_name("welcome");
+        }
+
+        window.set_content(Some(&root_stack));
 
         let inner = Rc::new(MainWindowInner {
             state: state.clone(),
             ui_tx,
+            root_stack: root_stack.clone(),
+            welcome_view,
             split_view: split_view.clone(),
             session_list,
             search_entry,
@@ -385,7 +413,6 @@ impl MainWindow {
             last_rendered_session: RefCell::new(None),
             streaming_body_box: RefCell::new(None),
             timer_source: RefCell::new(None),
-            welcome_shown: RefCell::new(false),
         });
 
         let st_ring = state.clone();
@@ -406,6 +433,14 @@ impl MainWindow {
             inner: inner.clone(),
         };
 
+        let mw_stack = mw.clone();
+        root_stack.connect_visible_child_name_notify(move |stk| {
+            if stk.visible_child_name().as_deref() == Some("main") {
+                mw_stack.refresh_connection();
+                mw_stack.refresh_appearance();
+            }
+        });
+
         mw.connect_signals(
             &new_session_btn,
             &skills_btn,
@@ -417,23 +452,18 @@ impl MainWindow {
         mw
     }
 
+    pub fn refresh_welcome_icons(&self) {
+        self.inner.welcome_view.refresh_icons();
+    }
+
     pub fn present(&self) {
         self.window.present();
-        self.inner.input_view.grab_focus();
-        let should_welcome = !self.inner.state.borrow().config.onboarding_completed
-            && !*self.inner.welcome_shown.borrow();
-        if should_welcome {
-            *self.inner.welcome_shown.borrow_mut() = true;
-            let mw_w = self.clone();
-            welcome::open_welcome(
-                &self.window,
-                self.inner.state.clone(),
-                self.inner.ui_tx.clone(),
-                Rc::new(move || {
-                    mw_w.refresh_connection();
-                    mw_w.refresh_appearance();
-                }),
-            );
+        if self.inner.state.borrow().config.onboarding_completed {
+            self.inner.root_stack.set_visible_child_name("main");
+            self.inner.input_view.grab_focus();
+        } else {
+            self.inner.welcome_view.reset_to_start();
+            self.inner.root_stack.set_visible_child_name("welcome");
         }
     }
 

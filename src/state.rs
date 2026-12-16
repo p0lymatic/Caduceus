@@ -265,6 +265,7 @@ pub enum BackendEvent {
         ok: bool,
         message: String,
     },
+    BrandIconsReady,
     ShowPointer {
         x: f64,
         y: f64,
