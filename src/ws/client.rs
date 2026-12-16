@@ -553,6 +553,7 @@ where
                             UiCommand::CaptureScreenshot { target, max_width, jpeg_quality } => {
                                 spawn_screenshot_task(target, max_width, jpeg_quality, ev_tx.clone());
                             }
+                            _ => {}
                         }
                     }
                     Err(_) => return false,

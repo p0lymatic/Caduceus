@@ -1413,6 +1413,7 @@ impl MainWindow {
                 ws_url: normalize_ws_url(&raw_url),
                 auth_token: token,
                 is_local: false,
+                ..Default::default()
             };
             {
                 let mut st = mw_s.inner.state.borrow_mut();
