@@ -150,6 +150,7 @@ pub enum UiCommand {
     SearchSkills(String),
     InstallSkill(String),
     ReloadSkills,
+    FetchModels,
     FetchHermesConfig,
     SetHermesConfig {
         key: String,
@@ -265,6 +266,11 @@ pub enum BackendEvent {
         ok: bool,
         message: String,
     },
+    ModelsLoaded {
+        current_model: String,
+        models: Vec<String>,
+    },
+    ToolsLoaded(Vec<(String, Vec<String>)>),
     BrandIconsReady,
     ShowPointer {
         x: f64,
@@ -304,6 +310,9 @@ pub struct AppState {
     pub skills: Vec<SkillCategory>,
     pub skill_search_results: Vec<SkillSearchHit>,
     pub hermes_remote_config: serde_json::Value,
+    pub current_model: String,
+    pub available_models: Vec<String>,
+    pub agent_tools: Vec<(String, Vec<String>)>,
 }
 
 impl AppState {
@@ -318,6 +327,9 @@ impl AppState {
             skills: Vec::new(),
             skill_search_results: Vec::new(),
             hermes_remote_config: serde_json::Value::Null,
+            current_model: String::new(),
+            available_models: Vec::new(),
+            agent_tools: Vec::new(),
         }
     }
 }

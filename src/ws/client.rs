@@ -630,6 +630,7 @@ where
                                     &out_tx,
                                 );
                             }
+                            UiCommand::FetchModels => {}
                             UiCommand::FetchHermesConfig => {
                                 send_rpc(
                                     build_config_get(&next_id("cfgget"), "full"),

@@ -1,4 +1,5 @@
 pub mod config;
+pub mod i18n;
 pub mod mcp_overlay;
 pub mod protocol;
 pub mod screenshot;
