@@ -5,6 +5,28 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
+pub struct HermesInstance {
+    pub id: String,
+    pub name: String,
+    pub ws_url: String,
+    pub auth_token: String,
+    pub is_local: bool,
+}
+
+impl Default for HermesInstance {
+    fn default() -> Self {
+        Self {
+            id: "local".to_string(),
+            name: "Локальный".to_string(),
+            ws_url: "ws://127.0.0.1:9119/api/ws".to_string(),
+            auth_token: String::new(),
+            is_local: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct Config {
     pub hermes: HermesConfig,
     pub screenshot: ScreenshotConfig,
@@ -17,6 +39,8 @@ pub struct Config {
 pub struct HermesConfig {
     pub ws_url: String,
     pub auth_token: String,
+    pub active_instance_id: String,
+    pub instances: Vec<HermesInstance>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -46,8 +70,10 @@ pub struct OverlayConfig {
 impl Default for HermesConfig {
     fn default() -> Self {
         Self {
-            ws_url: "ws://127.0.0.1:8765/api/ws".to_string(),
+            ws_url: "ws://127.0.0.1:9119/api/ws".to_string(),
             auth_token: String::new(),
+            active_instance_id: "local".to_string(),
+            instances: vec![HermesInstance::default()],
         }
     }
 }
@@ -93,6 +119,46 @@ impl Default for Config {
     }
 }
 
+pub fn normalize_ws_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "ws://127.0.0.1:9119/api/ws".to_string();
+    }
+    let converted = if let Some(rest) = trimmed.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if trimmed.starts_with("ws://") || trimmed.starts_with("wss://") {
+        trimmed.to_string()
+    } else {
+        format!("ws://{trimmed}")
+    };
+
+    let (base, query) = match converted.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (converted.as_str(), None),
+    };
+
+    let scheme_end = base.find("://").map(|i| i + 3).unwrap_or(0);
+    let path_start = base[scheme_end..].find('/').map(|i| scheme_end + i);
+    let normalized_base = match path_start {
+        None => format!("{}/api/ws", base.trim_end_matches('/')),
+        Some(idx) => {
+            let path = &base[idx..];
+            if path.is_empty() || path == "/" {
+                format!("{}/api/ws", &base[..idx])
+            } else {
+                base.to_string()
+            }
+        }
+    };
+
+    match query {
+        Some(q) if !q.is_empty() => format!("{normalized_base}?{q}"),
+        _ => normalized_base,
+    }
+}
+
 impl Config {
     pub fn config_dir() -> PathBuf {
         if let Some(proj) = ProjectDirs::from("poly", "caduceus", "caduceus") {
@@ -111,12 +177,73 @@ impl Config {
         Self::config_dir().join("style.css")
     }
 
+    pub fn active_instance(&self) -> HermesInstance {
+        self.hermes
+            .instances
+            .iter()
+            .find(|i| i.id == self.hermes.active_instance_id)
+            .cloned()
+            .unwrap_or_else(|| HermesInstance {
+                id: "local".to_string(),
+                name: "Локальный".to_string(),
+                ws_url: normalize_ws_url(&self.hermes.ws_url),
+                auth_token: self.hermes.auth_token.clone(),
+                is_local: true,
+            })
+    }
+
+    fn migrate(&mut self) -> bool {
+        let mut changed = false;
+        let old_url = self.hermes.ws_url.trim().to_string();
+        if old_url.contains("127.0.0.1:8765") || old_url == "ws://127.0.0.1:9119" {
+            self.hermes.ws_url = "ws://127.0.0.1:9119/api/ws".to_string();
+            changed = true;
+        } else {
+            let norm = normalize_ws_url(&old_url);
+            if norm != old_url {
+                self.hermes.ws_url = norm;
+                changed = true;
+            }
+        }
+
+        if !self.hermes.instances.iter().any(|i| i.id == "local") {
+            self.hermes.instances.insert(0, HermesInstance::default());
+            changed = true;
+        }
+
+        for inst in &mut self.hermes.instances {
+            let norm = normalize_ws_url(&inst.ws_url);
+            if norm != inst.ws_url {
+                inst.ws_url = norm;
+                changed = true;
+            }
+        }
+
+        if self.hermes.active_instance_id.trim().is_empty()
+            || !self
+                .hermes
+                .instances
+                .iter()
+                .any(|i| i.id == self.hermes.active_instance_id)
+        {
+            self.hermes.active_instance_id = "local".to_string();
+            changed = true;
+        }
+
+        changed
+    }
+
     pub fn load_or_create() -> Self {
         let path = Self::config_path();
         if path.exists() {
             match fs::read_to_string(&path) {
                 Ok(content) => match toml::from_str::<Config>(&content) {
-                    Ok(cfg) => return cfg,
+                    Ok(mut cfg) => {
+                        if cfg.migrate() {
+                            let _ = cfg.save();
+                        }
+                        return cfg;
+                    }
                     Err(err) => {
                         tracing::warn!("Failed to parse config at {}: {}", path.display(), err);
                     }
@@ -154,7 +281,9 @@ mod tests {
         let toml_str = toml::to_string_pretty(&cfg).expect("serialize default config");
         let parsed: Config = toml::from_str(&toml_str).expect("deserialize default config");
         assert_eq!(cfg, parsed);
-        assert_eq!(parsed.hermes.ws_url, "ws://127.0.0.1:8765/api/ws");
+        assert_eq!(parsed.hermes.ws_url, "ws://127.0.0.1:9119/api/ws");
+        assert_eq!(parsed.hermes.active_instance_id, "local");
+        assert_eq!(parsed.hermes.instances.len(), 1);
         assert_eq!(parsed.screenshot.max_width, 1280);
         assert_eq!(parsed.screenshot.jpeg_quality, 80);
         assert!(parsed.screenshot.hide_window_during_capture);
@@ -164,5 +293,25 @@ mod tests {
         assert_eq!(parsed.overlay.mcp_bind, "127.0.0.1:9741");
         assert_eq!(parsed.overlay.top_bar_offset_px, 32);
         assert_eq!(parsed.overlay.default_duration_sec, 8);
+    }
+
+    #[test]
+    fn test_normalize_ws_url() {
+        assert_eq!(
+            normalize_ws_url("ws://127.0.0.1:9119"),
+            "ws://127.0.0.1:9119/api/ws"
+        );
+        assert_eq!(
+            normalize_ws_url("http://127.0.0.1:9119/"),
+            "ws://127.0.0.1:9119/api/ws"
+        );
+        assert_eq!(
+            normalize_ws_url("https://hermes.example.com"),
+            "wss://hermes.example.com/api/ws"
+        );
+        assert_eq!(
+            normalize_ws_url("ws://100.64.0.2:9119/api/ws?token=abc"),
+            "ws://100.64.0.2:9119/api/ws?token=abc"
+        );
     }
 }
