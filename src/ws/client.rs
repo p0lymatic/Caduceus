@@ -1,10 +1,13 @@
-use crate::config::{normalize_ws_url, Config, HermesInstance};
+use crate::config::{normalize_ws_url, AgentKind, Config, HermesInstance};
 use crate::protocol::{
-    build_approval_respond, build_client_capabilities, build_file_attach, build_image_attach_bytes,
-    build_ping, build_prompt_submit, build_server_request_reply, build_session_close,
+    build_approval_respond, build_client_capabilities, build_config_get, build_config_set,
+    build_file_attach, build_image_attach_bytes, build_ping, build_prompt_submit,
+    build_server_request_reply, build_session_active_list, build_session_close,
     build_session_create, build_session_delete, build_session_interrupt, build_session_list,
-    build_session_resume, build_session_title, parse_coalesced_frames, parse_session_list,
-    parse_transcript_messages, GatewayEvent, IncomingFrame, JsonRpcRequest, ServerRequest,
+    build_session_resume, build_session_title, build_skills_manage, build_skills_reload,
+    parse_coalesced_frames, parse_context_usage, parse_session_list, parse_skills_list,
+    parse_skills_search, parse_transcript_messages, GatewayEvent, IncomingFrame, JsonRpcRequest,
+    ServerRequest,
 };
 use crate::screenshot;
 use crate::state::{Attachment, BackendEvent, ConnectionStatus, UiCommand};
@@ -42,8 +45,23 @@ enum PendingRpc {
     SessionDelete {
         stored_id: String,
     },
+    ActiveListBeforeDelete {
+        stored_id: String,
+        fallback_live_id: Option<String>,
+    },
     SessionCloseBeforeDelete {
         stored_id: String,
+        remaining_closes: usize,
+    },
+    SkillsList,
+    SkillsSearch,
+    SkillsInstall {
+        name: String,
+    },
+    SkillsReload,
+    HermesConfigGet,
+    HermesConfigSet {
+        key: String,
     },
     AttachBeforePrompt,
     SimpleAck,
@@ -221,6 +239,39 @@ pub async fn run_backend(
             .await;
 
         let active = config.active_instance();
+        match active.kind {
+            AgentKind::Acp => {
+                if let Some(new_cfg) =
+                    crate::ws::acp::run_acp_backend(&active, debug_ws, &ui_rx, &ev_tx).await
+                {
+                    config = new_cfg;
+                    backoff_secs = 1;
+                    continue;
+                }
+                if !wait_reconnect_or_command(&ui_rx, &ev_tx, &mut config, backoff_secs).await {
+                    break;
+                }
+                backoff_secs = (backoff_secs * 2).min(30);
+                continue;
+            }
+            AgentKind::OpenClaw => {
+                if let Some(new_cfg) =
+                    crate::ws::openclaw::run_openclaw_backend(&active, debug_ws, &ui_rx, &ev_tx)
+                        .await
+                {
+                    config = new_cfg;
+                    backoff_secs = 1;
+                    continue;
+                }
+                if !wait_reconnect_or_command(&ui_rx, &ev_tx, &mut config, backoff_secs).await {
+                    break;
+                }
+                backoff_secs = (backoff_secs * 2).min(30);
+                continue;
+            }
+            AgentKind::Hermes => {}
+        }
+
         let target = resolve_connection_target(&active).await;
 
         if debug_ws {
@@ -487,21 +538,15 @@ where
                                 );
                             }
                             UiCommand::DeleteSession { stored_id, live_id } => {
-                                if let Some(lid) = live_id {
-                                    send_rpc(
-                                        build_session_close(&next_id("close"), &lid),
-                                        PendingRpc::SessionCloseBeforeDelete { stored_id },
-                                        &mut pending,
-                                        &out_tx,
-                                    );
-                                } else {
-                                    send_rpc(
-                                        build_session_delete(&next_id("del"), &stored_id),
-                                        PendingRpc::SessionDelete { stored_id },
-                                        &mut pending,
-                                        &out_tx,
-                                    );
-                                }
+                                send_rpc(
+                                    build_session_active_list(&next_id("alist")),
+                                    PendingRpc::ActiveListBeforeDelete {
+                                        stored_id,
+                                        fallback_live_id: live_id,
+                                    },
+                                    &mut pending,
+                                    &out_tx,
+                                );
                             }
                             UiCommand::SubmitPrompt { live_session_id, for_spotlight, text, attachments } => {
                                 if let Some(lid) = live_session_id {
@@ -553,7 +598,54 @@ where
                             UiCommand::CaptureScreenshot { target, max_width, jpeg_quality } => {
                                 spawn_screenshot_task(target, max_width, jpeg_quality, ev_tx.clone());
                             }
-                            _ => {}
+                            UiCommand::FetchSkills => {
+                                send_rpc(
+                                    build_skills_manage(&next_id("sklist"), "list", None),
+                                    PendingRpc::SkillsList,
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::SearchSkills(query) => {
+                                send_rpc(
+                                    build_skills_manage(&next_id("sksearch"), "search", Some(&query)),
+                                    PendingRpc::SkillsSearch,
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::InstallSkill(name) => {
+                                send_rpc(
+                                    build_skills_manage(&next_id("skinst"), "install", Some(&name)),
+                                    PendingRpc::SkillsInstall { name },
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::ReloadSkills => {
+                                send_rpc(
+                                    build_skills_reload(&next_id("skrel")),
+                                    PendingRpc::SkillsReload,
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::FetchHermesConfig => {
+                                send_rpc(
+                                    build_config_get(&next_id("cfgget"), "full"),
+                                    PendingRpc::HermesConfigGet,
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::SetHermesConfig { key, value } => {
+                                send_rpc(
+                                    build_config_set(&next_id("cfgset"), &key, value),
+                                    PendingRpc::HermesConfigSet { key },
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
                         }
                     }
                     Err(_) => return false,
@@ -629,13 +721,36 @@ async fn handle_incoming_frame(
                 return;
             };
             if let Some(err) = error {
-                if !matches!(rpc, PendingRpc::Ping | PendingRpc::Capabilities) {
-                    let _ = ev_tx
-                        .send(BackendEvent::BackendError {
-                            session_id: None,
-                            message: err.message,
-                        })
-                        .await;
+                match rpc {
+                    PendingRpc::Ping | PendingRpc::Capabilities => {}
+                    PendingRpc::SessionCloseBeforeDelete {
+                        stored_id,
+                        remaining_closes,
+                    } => {
+                        if remaining_closes <= 1 {
+                            let del_req = build_session_delete(&next_id("del"), &stored_id);
+                            let line = del_req.to_json_line();
+                            pending.insert(del_req.id, PendingRpc::SessionDelete { stored_id });
+                            let _ = out_tx.send(line);
+                        }
+                    }
+                    PendingRpc::HermesConfigSet { key } => {
+                        let _ = ev_tx
+                            .send(BackendEvent::HermesConfigSaved {
+                                key,
+                                ok: false,
+                                message: err.message,
+                            })
+                            .await;
+                    }
+                    _ => {
+                        let _ = ev_tx
+                            .send(BackendEvent::BackendError {
+                                session_id: None,
+                                message: err.message,
+                            })
+                            .await;
+                    }
                 }
                 return;
             }
@@ -711,9 +826,10 @@ async fn handle_incoming_frame(
                         .to_string();
                     let running = val.get("running").and_then(|v| v.as_bool()).unwrap_or(false);
                     let messages = parse_transcript_messages(&val);
+                    let usage = val.get("info").and_then(|i| i.get("usage")).and_then(parse_context_usage);
                     let _ = ev_tx
                         .send(BackendEvent::SessionResumed {
-                            live_id,
+                            live_id: live_id.clone(),
                             stored_id,
                             title,
                             messages,
@@ -721,15 +837,108 @@ async fn handle_incoming_frame(
                             for_spotlight,
                         })
                         .await;
+                    if let Some(u) = usage {
+                        let _ = ev_tx
+                            .send(BackendEvent::UsageUpdated {
+                                session_id: live_id,
+                                usage: u,
+                            })
+                            .await;
+                    }
                 }
-                PendingRpc::SessionCloseBeforeDelete { stored_id } => {
-                    let del_req = build_session_delete(&next_id("del"), &stored_id);
-                    let line = del_req.to_json_line();
-                    pending.insert(del_req.id, PendingRpc::SessionDelete { stored_id });
-                    let _ = out_tx.send(line);
+                PendingRpc::ActiveListBeforeDelete {
+                    stored_id,
+                    fallback_live_id,
+                } => {
+                    let mut live_ids: Vec<String> = val
+                        .get("sessions")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter(|s| {
+                                    s.get("session_key").and_then(|v| v.as_str()) == Some(&stored_id)
+                                        || s.get("id").and_then(|v| v.as_str()) == Some(&stored_id)
+                                })
+                                .filter_map(|s| s.get("id").and_then(|v| v.as_str()).map(|x| x.to_string()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Some(fl) = fallback_live_id {
+                        if !live_ids.contains(&fl) {
+                            live_ids.push(fl);
+                        }
+                    }
+                    if live_ids.is_empty() {
+                        let del_req = build_session_delete(&next_id("del"), &stored_id);
+                        let line = del_req.to_json_line();
+                        pending.insert(del_req.id, PendingRpc::SessionDelete { stored_id });
+                        let _ = out_tx.send(line);
+                    } else {
+                        let count = live_ids.len();
+                        for lid in live_ids {
+                            let close_req = build_session_close(&next_id("close"), &lid);
+                            let line = close_req.to_json_line();
+                            pending.insert(
+                                close_req.id,
+                                PendingRpc::SessionCloseBeforeDelete {
+                                    stored_id: stored_id.clone(),
+                                    remaining_closes: count,
+                                },
+                            );
+                            let _ = out_tx.send(line);
+                        }
+                    }
+                }
+                PendingRpc::SessionCloseBeforeDelete {
+                    stored_id,
+                    remaining_closes,
+                } => {
+                    if remaining_closes <= 1 {
+                        let del_req = build_session_delete(&next_id("del"), &stored_id);
+                        let line = del_req.to_json_line();
+                        pending.insert(del_req.id, PendingRpc::SessionDelete { stored_id });
+                        let _ = out_tx.send(line);
+                    }
                 }
                 PendingRpc::SessionDelete { stored_id } => {
                     let _ = ev_tx.send(BackendEvent::SessionDeleted { stored_id }).await;
+                }
+                PendingRpc::SkillsList => {
+                    let cats = parse_skills_list(&val);
+                    let _ = ev_tx.send(BackendEvent::SkillsLoaded(cats)).await;
+                }
+                PendingRpc::SkillsSearch => {
+                    let hits = parse_skills_search(&val);
+                    let _ = ev_tx.send(BackendEvent::SkillsSearchResults(hits)).await;
+                }
+                PendingRpc::SkillsInstall { name } => {
+                    let ok = val.get("installed").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let _ = ev_tx
+                        .send(BackendEvent::SkillInstalled { name, ok })
+                        .await;
+                    let list_req = build_skills_manage(&next_id("sklist"), "list", None);
+                    let line = list_req.to_json_line();
+                    pending.insert(list_req.id, PendingRpc::SkillsList);
+                    let _ = out_tx.send(line);
+                }
+                PendingRpc::SkillsReload => {
+                    let list_req = build_skills_manage(&next_id("sklist"), "list", None);
+                    let line = list_req.to_json_line();
+                    pending.insert(list_req.id, PendingRpc::SkillsList);
+                    let _ = out_tx.send(line);
+                }
+                PendingRpc::HermesConfigGet => {
+                    let cfg = val.get("config").cloned().unwrap_or(val);
+                    let _ = ev_tx.send(BackendEvent::HermesConfigLoaded(cfg)).await;
+                }
+                PendingRpc::HermesConfigSet { key } => {
+                    let _ = ev_tx
+                        .send(BackendEvent::HermesConfigSaved {
+                            key,
+                            ok: true,
+                            message: String::new(),
+                        })
+                        .await;
                 }
             }
         }
@@ -771,12 +980,26 @@ async fn handle_incoming_frame(
                     text,
                     status,
                     error,
-                } => Some(BackendEvent::MessageComplete {
-                    session_id,
-                    text,
-                    status,
-                    error,
-                }),
+                    usage,
+                } => {
+                    if let Some(u) = usage {
+                        let _ = ev_tx
+                            .send(BackendEvent::UsageUpdated {
+                                session_id: session_id.clone(),
+                                usage: u,
+                            })
+                            .await;
+                    }
+                    Some(BackendEvent::MessageComplete {
+                        session_id,
+                        text,
+                        status,
+                        error,
+                    })
+                }
+                GatewayEvent::SessionUsage { session_id, usage } => {
+                    Some(BackendEvent::UsageUpdated { session_id, usage })
+                }
                 GatewayEvent::ToolGenerating { session_id, name } => {
                     Some(BackendEvent::ToolGenerating { session_id, name })
                 }

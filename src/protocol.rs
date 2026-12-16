@@ -1,4 +1,7 @@
-use crate::state::{ApprovalItem, ChatMessage, MessageRole, SessionSummary, ToolCallItem, ToolStatus};
+use crate::state::{
+    ApprovalItem, ChatMessage, ContextUsage, MessageRole, SessionSummary, SkillCategory,
+    SkillSearchHit, ToolCallItem, ToolStatus,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -76,6 +79,11 @@ pub enum GatewayEvent {
         text: String,
         status: String,
         error: Option<String>,
+        usage: Option<ContextUsage>,
+    },
+    SessionUsage {
+        session_id: String,
+        usage: ContextUsage,
     },
     ToolGenerating {
         session_id: String,
@@ -301,11 +309,23 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 .get("error")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
+            let usage = payload.get("usage").and_then(parse_context_usage);
             Some(GatewayEvent::MessageComplete {
                 session_id: sid,
                 text,
                 status,
                 error,
+                usage,
+            })
+        }
+        "session.usage" => {
+            let usage = payload
+                .get("usage")
+                .and_then(parse_context_usage)
+                .or_else(|| parse_context_usage(&payload))?;
+            Some(GatewayEvent::SessionUsage {
+                session_id: sid,
+                usage,
             })
         }
         "tool.generating" => {
@@ -714,6 +734,102 @@ pub fn build_approval_respond(
             "choice": choice
         }),
     )
+}
+
+pub fn parse_context_usage(val: &Value) -> Option<ContextUsage> {
+    let used = val
+        .get("context_used")
+        .or_else(|| val.get("context_tokens"))
+        .or_else(|| val.get("total"))
+        .and_then(|v| v.as_u64())?;
+    let max = val
+        .get("context_max")
+        .or_else(|| val.get("context_length"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(128_000);
+    let pct = val
+        .get("context_percent")
+        .and_then(|v| v.as_u64())
+        .unwrap_or_else(|| {
+            if max > 0 {
+                ((used as f64 / max as f64) * 100.0).round() as u64
+            } else {
+                0
+            }
+        });
+    Some(ContextUsage {
+        used_tokens: used,
+        max_tokens: max,
+        percent: pct.min(100) as u8,
+    })
+}
+
+pub fn parse_skills_list(val: &Value) -> Vec<SkillCategory> {
+    let mut out = Vec::new();
+    if let Some(obj) = val.get("skills").and_then(|v| v.as_object()) {
+        for (cat, arr) in obj {
+            let skills = arr
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if !skills.is_empty() {
+                out.push(SkillCategory {
+                    category: cat.clone(),
+                    skills,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| a.category.cmp(&b.category));
+    out
+}
+
+pub fn parse_skills_search(val: &Value) -> Vec<SkillSearchHit> {
+    val.get("results")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|row| {
+                    Some(SkillSearchHit {
+                        name: row.get("name")?.as_str()?.to_string(),
+                        description: row
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn build_session_active_list(id: &str) -> JsonRpcRequest {
+    JsonRpcRequest::new(id, "session.active_list", json!({}))
+}
+
+pub fn build_skills_manage(id: &str, action: &str, query: Option<&str>) -> JsonRpcRequest {
+    let mut params = json!({ "action": action });
+    if let Some(q) = query {
+        params["query"] = json!(q);
+    }
+    JsonRpcRequest::new(id, "skills.manage", params)
+}
+
+pub fn build_skills_reload(id: &str) -> JsonRpcRequest {
+    JsonRpcRequest::new(id, "skills.reload", json!({}))
+}
+
+pub fn build_config_get(id: &str, key: &str) -> JsonRpcRequest {
+    JsonRpcRequest::new(id, "config.get", json!({ "key": key }))
+}
+
+pub fn build_config_set(id: &str, key: &str, value: Value) -> JsonRpcRequest {
+    JsonRpcRequest::new(id, "config.set", json!({ "key": key, "value": value }))
 }
 
 pub fn build_server_request_reply(srq_id: &str, result: Value) -> String {
