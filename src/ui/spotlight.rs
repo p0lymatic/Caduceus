@@ -548,6 +548,7 @@ impl SpotlightWindow {
             let md_box = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Vertical)
                 .spacing(6)
+                .css_classes(["assistant-text-body"])
                 .build();
             render_markdown_into(&md_box, &last_assistant.text);
             box_ref.append(&md_box);

@@ -6,7 +6,7 @@ pub mod state;
 pub mod ui;
 pub mod ws;
 
-use crate::config::Config;
+use crate::config::{AppearanceConfig, Config};
 use crate::state::{AppState, BackendEvent, UiCommand};
 use clap::Parser;
 use gtk4::gio;
@@ -16,6 +16,141 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 const APP_ID: &str = "poly.caduceus.app";
+
+thread_local! {
+    static APPEARANCE_PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
+}
+
+pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
+    let Some(display) = gtk4::gdk::Display::default() else {
+        return;
+    };
+    let radius = app_cfg.card_radius;
+    let font_sz = app_cfg.font_size;
+    let code_sz = app_cfg.code_font_size;
+    let mono = if app_cfg.mono_font.trim().is_empty() {
+        "monospace"
+    } else {
+        app_cfg.mono_font.trim()
+    };
+    let anim = if app_cfg.animations_enabled {
+        "180ms"
+    } else {
+        "0ms"
+    };
+
+    let (bubble_bg, bubble_border) = match app_cfg.bubble_style.as_str() {
+        "outlined" => (
+            "transparent".to_string(),
+            "1px solid @borders".to_string(),
+        ),
+        "minimal" => (
+            "transparent".to_string(),
+            "1px solid transparent".to_string(),
+        ),
+        _ => (
+            "alpha(@card_bg_color, 0.88)".to_string(),
+            "1px solid alpha(@borders, 0.9)".to_string(),
+        ),
+    };
+
+    let accent_css = match app_cfg.accent_preset.as_str() {
+        "amber" => "@define-color accent_bg_color #d97706;\n@define-color accent_color #f59e0b;\n",
+        "blue" => "@define-color accent_bg_color #2563eb;\n@define-color accent_color #60a5fa;\n",
+        "green" => "@define-color accent_bg_color #16a34a;\n@define-color accent_color #4ade80;\n",
+        "purple" => "@define-color accent_bg_color #7c3aed;\n@define-color accent_color #a78bfa;\n",
+        "rose" => "@define-color accent_bg_color #e11d48;\n@define-color accent_color #fb7185;\n",
+        "teal" => "@define-color accent_bg_color #0d9488;\n@define-color accent_color #2dd4bf;\n",
+        _ => "",
+    };
+
+    let css = format!(
+        r#"{accent_css}
+.chat-messages-box {{
+    font-size: {font_sz}px;
+}}
+
+.user-bubble {{
+    background-color: alpha(@accent_bg_color, 0.16);
+    border: 1px solid alpha(@accent_bg_color, 0.30);
+    border-radius: {radius}px;
+    padding: 10px 14px;
+    transition: background-color {anim} ease, border-color {anim} ease;
+}}
+
+.assistant-bubble {{
+    background-color: {bubble_bg};
+    border: {bubble_border};
+    border-radius: {radius}px;
+    padding: 12px 14px;
+    transition: background-color {anim} ease, border-color {anim} ease;
+}}
+
+.assistant-text-body {{
+    margin-left: 10px;
+    margin-right: 10px;
+}}
+
+.code-block {{
+    background-color: alpha(@view_bg_color, 0.72);
+    border: 1px solid @borders;
+    border-radius: {radius}px;
+}}
+
+.code-content {{
+    font-family: "{mono}", "Fira Code", "Adwaita Mono", monospace;
+    font-size: {code_sz}px;
+    padding: 10px 12px;
+}}
+
+.tool-card {{
+    border-radius: {radius}px;
+    transition: border-color {anim} ease, background-color {anim} ease;
+}}
+
+.composer-box {{
+    border-radius: {radius}px;
+    transition: border-color {anim} ease, box-shadow {anim} ease;
+}}
+
+.turn-timer-pill {{
+    font-family: "{mono}", monospace;
+    font-size: 0.82em;
+    opacity: 0.72;
+    padding: 2px 6px;
+    border-radius: 6px;
+    background-color: alpha(@view_bg_color, 0.5);
+}}
+
+.agent-choice-card {{
+    background-color: @card_bg_color;
+    border: 1px solid @borders;
+    border-radius: {radius}px;
+    padding: 12px 14px;
+    transition: border-color {anim} ease, background-color {anim} ease;
+}}
+
+.agent-choice-card.selected {{
+    border: 2px solid @accent_bg_color;
+    background-color: alpha(@accent_bg_color, 0.10);
+}}
+"#
+    );
+
+    APPEARANCE_PROVIDER.with(|cell| {
+        let mut opt = cell.borrow_mut();
+        let provider = opt.get_or_insert_with(|| {
+            let p = gtk4::CssProvider::new();
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &p,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+            p
+        });
+        provider.load_from_string(&css);
+    });
+}
 
 const BASE_CSS: &str = r#"
 .sidebar-status-bar {
@@ -219,7 +354,7 @@ pub struct Cli {
     pub debug_ws: bool,
 }
 
-fn load_css() {
+fn load_css(app_cfg: &AppearanceConfig) {
     let Some(display) = gtk4::gdk::Display::default() else {
         return;
     };
@@ -230,6 +365,8 @@ fn load_css() {
         &provider,
         gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
     );
+
+    apply_appearance_css(app_cfg);
 
     let user_css = Config::user_css_path();
     if user_css.exists() {
@@ -283,8 +420,8 @@ fn main() -> gtk4::glib::ExitCode {
     let overlay_startup = overlay_cell.clone();
 
     app.connect_startup(move |app| {
-        load_css();
         let config = Config::load_or_create();
+        load_css(&config.appearance);
 
         let (ui_tx, ui_rx) = async_channel::unbounded::<UiCommand>();
         let (ev_tx, ev_rx) = async_channel::unbounded::<BackendEvent>();

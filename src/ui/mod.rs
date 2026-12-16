@@ -3,7 +3,9 @@ pub mod main_window;
 pub mod markdown;
 pub mod overlay;
 pub mod preferences;
+pub mod skills;
 pub mod spotlight;
+pub mod welcome;
 pub mod widgets;
 
 use crate::state::{
@@ -152,6 +154,9 @@ pub fn handle_backend_event(
                 if let Some(sess) = st.live_sessions.get_mut(&session_id) {
                     sess.is_generating = true;
                     sess.agent_status = AgentStatus::Thinking;
+                    if sess.turn_started_at.is_none() {
+                        sess.turn_started_at = Some(std::time::Instant::now());
+                    }
                     let needs_msg = !matches!(
                         sess.messages.last(),
                         Some(m) if m.role == MessageRole::Assistant && m.is_streaming
@@ -210,6 +215,9 @@ pub fn handle_backend_event(
                 if let Some(sess) = st.live_sessions.get_mut(&session_id) {
                     sess.is_generating = true;
                     sess.agent_status = AgentStatus::Thinking;
+                    if sess.turn_started_at.is_none() {
+                        sess.turn_started_at = Some(std::time::Instant::now());
+                    }
                     let msg = ensure_streaming_assistant(sess);
                     msg.thinking.push_str(&text);
                 }
@@ -422,6 +430,9 @@ pub fn handle_backend_event(
                 if let Some(sess) = st.live_sessions.get_mut(&session_id) {
                     sess.is_generating = false;
                     sess.agent_status = AgentStatus::Idle;
+                    if let Some(t0) = sess.turn_started_at.take() {
+                        sess.last_turn_duration_s = Some(t0.elapsed().as_secs_f64());
+                    }
                     let msg = ensure_streaming_assistant(sess);
                     if msg.text.trim().is_empty() && !text.trim().is_empty() {
                         msg.text = text;
@@ -502,7 +513,35 @@ pub fn handle_backend_event(
         BackendEvent::ClearPointer => {
             overlay.clear_pointer();
         }
-        _ => {}
+        BackendEvent::UsageUpdated { session_id, usage } => {
+            let is_main = {
+                let mut st = state.borrow_mut();
+                let is_main = st.main_session_id.as_deref() == Some(&session_id);
+                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    sess.context_usage = usage;
+                }
+                is_main
+            };
+            if is_main {
+                main_win.refresh_usage();
+            }
+        }
+        BackendEvent::SkillsLoaded(cats) => {
+            state.borrow_mut().skills = cats;
+            skills::notify_skills_updated();
+        }
+        BackendEvent::SkillsSearchResults(hits) => {
+            state.borrow_mut().skill_search_results = hits;
+            skills::notify_search_updated();
+        }
+        BackendEvent::SkillInstalled { name: _, ok: _ } => {
+            skills::notify_skills_updated();
+        }
+        BackendEvent::HermesConfigLoaded(cfg) => {
+            state.borrow_mut().hermes_remote_config = cfg;
+            preferences::notify_hermes_config_loaded();
+        }
+        BackendEvent::HermesConfigSaved { key: _, ok: _, message: _ } => {}
     }
 }
 

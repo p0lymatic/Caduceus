@@ -1,10 +1,13 @@
-use crate::config::{normalize_ws_url, HermesInstance};
+use crate::config::{normalize_ws_url, AgentKind, HermesInstance};
 use crate::state::{
     AgentStatus, AppState, Attachment, CaptureTarget, ChatMessage, ConnectionStatus, MessageRole,
     UiCommand,
 };
+use crate::ui::icons::agent_icon;
 use crate::ui::markdown::render_markdown_into;
 use crate::ui::preferences;
+use crate::ui::skills;
+use crate::ui::welcome;
 use crate::ui::widgets::{build_thinking_card, build_tool_card};
 use base64::Engine;
 use chrono::{DateTime, Local, TimeZone};
@@ -30,21 +33,27 @@ struct MainWindowInner {
     session_list: gtk4::ListBox,
     search_entry: gtk4::SearchEntry,
     status_dot: gtk4::Box,
+    status_icon_slot: gtk4::Box,
     status_host_lbl: gtk4::Label,
     chat_title_lbl: gtk4::Label,
     agent_activity_box: gtk4::Box,
     agent_spinner: gtk4::Spinner,
     agent_status_lbl: gtk4::Label,
     messages_box: gtk4::Box,
+    messages_clamp: adw::Clamp,
     messages_scroll: gtk4::ScrolledWindow,
     auto_scroll: RefCell<bool>,
     attachments_strip: gtk4::Box,
     pending_attachments: RefCell<Vec<Attachment>>,
     input_view: gtk4::TextView,
     input_placeholder: gtk4::Label,
+    turn_timer_lbl: gtk4::Label,
+    context_ring: gtk4::DrawingArea,
     send_btn: gtk4::Button,
     last_rendered_session: RefCell<Option<String>>,
     streaming_body_box: RefCell<Option<gtk4::Box>>,
+    timer_source: RefCell<Option<glib::SourceId>>,
+    welcome_shown: RefCell<bool>,
 }
 
 impl MainWindow {
@@ -71,12 +80,17 @@ impl MainWindow {
             .icon_name("list-add-symbolic")
             .tooltip_text("Новая сессия")
             .build();
+        let skills_btn = gtk4::Button::builder()
+            .icon_name("starred-symbolic")
+            .tooltip_text("Скиллы")
+            .build();
         let search_toggle_btn = gtk4::ToggleButton::builder()
             .icon_name("system-search-symbolic")
             .tooltip_text("Поиск")
             .build();
         sidebar_header.pack_start(&new_session_btn);
         sidebar_header.pack_end(&search_toggle_btn);
+        sidebar_header.pack_end(&skills_btn);
         sidebar_toolbar.add_top_bar(&sidebar_header);
 
         let sidebar_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
@@ -118,9 +132,15 @@ impl MainWindow {
             .valign(gtk4::Align::Center)
             .css_classes(["status-dot", "status-disconnected"])
             .build();
-        let active_name = state.borrow().config.active_instance().name;
+        let active_inst = state.borrow().config.active_instance();
+        let status_icon_slot = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .valign(gtk4::Align::Center)
+            .build();
+        status_icon_slot.append(&agent_icon(active_inst.kind, 18));
+
         let status_host_lbl = gtk4::Label::builder()
-            .label(&active_name)
+            .label(&active_inst.name)
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
@@ -128,9 +148,10 @@ impl MainWindow {
         let instance_chevron = gtk4::Image::from_icon_name("pan-down-symbolic");
         let instance_btn_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(8)
+            .spacing(6)
             .build();
         instance_btn_box.append(&status_dot);
+        instance_btn_box.append(&status_icon_slot);
         instance_btn_box.append(&status_host_lbl);
         instance_btn_box.append(&instance_chevron);
 
@@ -191,17 +212,28 @@ impl MainWindow {
             .spacing(0)
             .build();
 
+        let (msg_spacing, max_w) = {
+            let st = state.borrow();
+            let sp = match st.config.appearance.message_spacing.as_str() {
+                "compact" => 8,
+                "spacious" => 18,
+                _ => 12,
+            };
+            (sp, st.config.appearance.chat_max_width)
+        };
+
         let messages_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(12)
+            .spacing(msg_spacing)
             .margin_start(18)
             .margin_end(18)
             .margin_top(14)
             .margin_bottom(14)
+            .css_classes(["chat-messages-box"])
             .build();
 
         let messages_clamp = adw::Clamp::builder()
-            .maximum_size(860)
+            .maximum_size(max_w)
             .child(&messages_box)
             .build();
 
@@ -241,15 +273,9 @@ impl MainWindow {
             .css_classes(["composer-box"])
             .build();
 
-        let attach_btn = gtk4::Button::builder()
-            .icon_name("mail-attachment-symbolic")
-            .tooltip_text("Прикрепить")
-            .valign(gtk4::Align::Center)
-            .css_classes(["flat", "circular"])
-            .build();
-        let screenshot_btn = gtk4::Button::builder()
-            .icon_name("camera-photo-symbolic")
-            .tooltip_text("Скриншот")
+        let add_menu_btn = gtk4::Button::builder()
+            .icon_name("list-add-symbolic")
+            .tooltip_text("Добавить")
             .valign(gtk4::Align::Center)
             .css_classes(["flat", "circular"])
             .build();
@@ -287,6 +313,21 @@ impl MainWindow {
             .child(&input_overlay)
             .build();
 
+        let turn_timer_lbl = gtk4::Label::builder()
+            .label("")
+            .valign(gtk4::Align::Center)
+            .visible(false)
+            .css_classes(["turn-timer-pill"])
+            .build();
+
+        let context_ring = gtk4::DrawingArea::builder()
+            .content_width(24)
+            .content_height(24)
+            .valign(gtk4::Align::Center)
+            .margin_end(4)
+            .tooltip_text("Контекст: 0%")
+            .build();
+
         let send_btn = gtk4::Button::builder()
             .icon_name("mail-send-symbolic")
             .tooltip_text("Отправить")
@@ -294,14 +335,15 @@ impl MainWindow {
             .css_classes(["suggested-action", "circular"])
             .build();
 
-        composer_box.append(&attach_btn);
-        composer_box.append(&screenshot_btn);
+        composer_box.append(&add_menu_btn);
         composer_box.append(&input_scroll);
+        composer_box.append(&turn_timer_lbl);
+        composer_box.append(&context_ring);
         composer_box.append(&send_btn);
         composer_outer.append(&composer_box);
 
         let composer_clamp = adw::Clamp::builder()
-            .maximum_size(860)
+            .maximum_size(max_w)
             .child(&composer_outer)
             .build();
         content_vbox.append(&composer_clamp);
@@ -317,27 +359,46 @@ impl MainWindow {
         window.set_content(Some(&split_view));
 
         let inner = Rc::new(MainWindowInner {
-            state,
+            state: state.clone(),
             ui_tx,
             split_view: split_view.clone(),
             session_list,
             search_entry,
             status_dot,
+            status_icon_slot,
             status_host_lbl,
             chat_title_lbl,
             agent_activity_box,
             agent_spinner,
             agent_status_lbl,
             messages_box,
+            messages_clamp,
             messages_scroll,
             auto_scroll: RefCell::new(true),
             attachments_strip,
             pending_attachments: RefCell::new(Vec::new()),
             input_view,
             input_placeholder,
+            turn_timer_lbl,
+            context_ring: context_ring.clone(),
             send_btn,
             last_rendered_session: RefCell::new(None),
             streaming_body_box: RefCell::new(None),
+            timer_source: RefCell::new(None),
+            welcome_shown: RefCell::new(false),
+        });
+
+        let st_ring = state.clone();
+        context_ring.set_draw_func(move |_, cr, w, h| {
+            let pct = {
+                let st = st_ring.borrow();
+                st.main_session_id
+                    .as_ref()
+                    .and_then(|sid| st.live_sessions.get(sid))
+                    .map(|s| s.context_usage.percent)
+                    .unwrap_or(0)
+            };
+            draw_context_ring(cr, w as f64, h as f64, pct);
         });
 
         let mw = Self {
@@ -347,11 +408,11 @@ impl MainWindow {
 
         mw.connect_signals(
             &new_session_btn,
+            &skills_btn,
             &toggle_sidebar_btn,
             &instance_btn,
             &prefs_btn,
-            &attach_btn,
-            &screenshot_btn,
+            &add_menu_btn,
         );
         mw
     }
@@ -359,6 +420,21 @@ impl MainWindow {
     pub fn present(&self) {
         self.window.present();
         self.inner.input_view.grab_focus();
+        let should_welcome = !self.inner.state.borrow().config.onboarding_completed
+            && !*self.inner.welcome_shown.borrow();
+        if should_welcome {
+            *self.inner.welcome_shown.borrow_mut() = true;
+            let mw_w = self.clone();
+            welcome::open_welcome(
+                &self.window,
+                self.inner.state.clone(),
+                self.inner.ui_tx.clone(),
+                Rc::new(move || {
+                    mw_w.refresh_connection();
+                    mw_w.refresh_appearance();
+                }),
+            );
+        }
     }
 
     pub fn set_visible(&self, visible: bool) {
@@ -376,15 +452,24 @@ impl MainWindow {
     fn connect_signals(
         &self,
         new_session_btn: &gtk4::Button,
+        skills_btn: &gtk4::Button,
         toggle_sidebar_btn: &gtk4::Button,
         instance_btn: &gtk4::Button,
         prefs_btn: &gtk4::Button,
-        attach_btn: &gtk4::Button,
-        screenshot_btn: &gtk4::Button,
+        add_menu_btn: &gtk4::Button,
     ) {
         let split = self.inner.split_view.clone();
         toggle_sidebar_btn.connect_clicked(move |_| {
             split.set_collapsed(!split.is_collapsed());
+        });
+
+        let mw_sk = self.clone();
+        skills_btn.connect_clicked(move |_| {
+            skills::open_skills_manager(
+                &mw_sk.window,
+                mw_sk.inner.state.clone(),
+                mw_sk.inner.ui_tx.clone(),
+            );
         });
 
         let mw_inst = self.clone();
@@ -530,48 +615,93 @@ impl MainWindow {
             mw_send.send_or_stop();
         });
 
-        // Attach file dialog
-        let mw_attach = self.clone();
-        attach_btn.connect_clicked(move |_| {
-            let dialog = gtk4::FileDialog::builder().title("Прикрепить файл").build();
-            let mw_cb = mw_attach.clone();
-            dialog.open(Some(&mw_attach.window), None::<&gio::Cancellable>, move |res| {
-                if let Ok(file) = res {
-                    if let Some(path) = file.path() {
-                        mw_cb.attach_path(&path);
-                    }
-                }
-            });
-        });
+        // + Attach / Screenshot menu popover
+        let mw_menu = self.clone();
+        add_menu_btn.connect_clicked(move |btn| {
+            let pop = gtk4::Popover::new();
+            pop.set_parent(btn);
 
-        // Screenshot button
-        let mw_shot = self.clone();
-        screenshot_btn.connect_clicked(move |_| {
-            let (max_w, quality, hide) = {
-                let st = mw_shot.inner.state.borrow();
-                (
-                    st.config.screenshot.max_width,
-                    st.config.screenshot.jpeg_quality,
-                    st.config.screenshot.hide_window_during_capture,
-                )
-            };
-            if hide {
-                mw_shot.window.set_visible(false);
-                let tx = mw_shot.inner.ui_tx.clone();
-                glib::timeout_add_local_once(std::time::Duration::from_millis(140), move || {
-                    let _ = tx.send_blocking(UiCommand::CaptureScreenshot {
+            let menu_box = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(4)
+                .margin_start(6)
+                .margin_end(6)
+                .margin_top(6)
+                .margin_bottom(6)
+                .build();
+
+            let shot_row = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(8)
+                .build();
+            shot_row.append(&gtk4::Image::from_icon_name("camera-photo-symbolic"));
+            shot_row.append(&gtk4::Label::new(Some("Скриншот")));
+            let shot_btn = gtk4::Button::builder()
+                .child(&shot_row)
+                .css_classes(["flat"])
+                .build();
+
+            let file_row = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(8)
+                .build();
+            file_row.append(&gtk4::Image::from_icon_name("document-open-symbolic"));
+            file_row.append(&gtk4::Label::new(Some("Файл")));
+            let file_btn = gtk4::Button::builder()
+                .child(&file_row)
+                .css_classes(["flat"])
+                .build();
+
+            let pop_s = pop.clone();
+            let mw_shot = mw_menu.clone();
+            shot_btn.connect_clicked(move |_| {
+                pop_s.popdown();
+                let (max_w, quality, hide) = {
+                    let st = mw_shot.inner.state.borrow();
+                    (
+                        st.config.screenshot.max_width,
+                        st.config.screenshot.jpeg_quality,
+                        st.config.screenshot.hide_window_during_capture,
+                    )
+                };
+                if hide {
+                    mw_shot.window.set_visible(false);
+                    let tx = mw_shot.inner.ui_tx.clone();
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(140), move || {
+                        let _ = tx.send_blocking(UiCommand::CaptureScreenshot {
+                            target: CaptureTarget::MainWindow,
+                            max_width: max_w,
+                            jpeg_quality: quality,
+                        });
+                    });
+                } else {
+                    let _ = mw_shot.inner.ui_tx.send_blocking(UiCommand::CaptureScreenshot {
                         target: CaptureTarget::MainWindow,
                         max_width: max_w,
                         jpeg_quality: quality,
                     });
+                }
+            });
+
+            let pop_f = pop.clone();
+            let mw_attach = mw_menu.clone();
+            file_btn.connect_clicked(move |_| {
+                pop_f.popdown();
+                let dialog = gtk4::FileDialog::builder().title("Прикрепить файл").build();
+                let mw_cb = mw_attach.clone();
+                dialog.open(Some(&mw_attach.window), None::<&gio::Cancellable>, move |res| {
+                    if let Ok(file) = res {
+                        if let Some(path) = file.path() {
+                            mw_cb.attach_path(&path);
+                        }
+                    }
                 });
-            } else {
-                let _ = mw_shot.inner.ui_tx.send_blocking(UiCommand::CaptureScreenshot {
-                    target: CaptureTarget::MainWindow,
-                    max_width: max_w,
-                    jpeg_quality: quality,
-                });
-            }
+            });
+
+            menu_box.append(&shot_btn);
+            menu_box.append(&file_btn);
+            pop.set_child(Some(&menu_box));
+            pop.popup();
         });
     }
 
@@ -726,6 +856,7 @@ impl MainWindow {
                     });
                     sess.is_generating = true;
                     sess.agent_status = AgentStatus::Thinking;
+                    sess.turn_started_at = Some(std::time::Instant::now());
                 }
             }
             lid
@@ -747,6 +878,13 @@ impl MainWindow {
         let st = self.inner.state.borrow();
         let active = st.config.active_instance();
         self.inner.status_host_lbl.set_label(&active.name);
+
+        while let Some(c) = self.inner.status_icon_slot.first_child() {
+            self.inner.status_icon_slot.remove(&c);
+        }
+        self.inner
+            .status_icon_slot
+            .append(&agent_icon(active.kind, 18));
 
         let dot = &self.inner.status_dot;
         dot.remove_css_class("status-connected");
@@ -944,29 +1082,79 @@ impl MainWindow {
         dialog.present();
     }
 
-    pub fn refresh_status_only(&self) {
+    pub fn refresh_appearance(&self) {
         let st = self.inner.state.borrow();
-        let Some(sid) = &st.main_session_id else {
-            self.inner.agent_activity_box.set_visible(false);
-            self.inner.agent_spinner.stop();
-            self.update_send_button(false);
-            return;
+        let sp = match st.config.appearance.message_spacing.as_str() {
+            "compact" => 8,
+            "spacious" => 18,
+            _ => 12,
         };
-        let Some(sess) = st.live_sessions.get(sid) else {
-            self.inner.agent_activity_box.set_visible(false);
-            self.inner.agent_spinner.stop();
-            self.update_send_button(false);
-            return;
+        self.inner.messages_box.set_spacing(sp);
+        self.inner
+            .messages_clamp
+            .set_maximum_size(st.config.appearance.chat_max_width);
+    }
+
+    pub fn refresh_usage(&self) {
+        let st = self.inner.state.borrow();
+        let tip = st
+            .main_session_id
+            .as_ref()
+            .and_then(|sid| st.live_sessions.get(sid))
+            .map(|s| {
+                let u = &s.context_usage;
+                if u.max_tokens > 0 {
+                    format!(
+                        "Контекст: {:.1}k / {:.0}k ({}%)",
+                        u.used_tokens as f64 / 1000.0,
+                        u.max_tokens as f64 / 1000.0,
+                        u.percent
+                    )
+                } else {
+                    "Контекст: 0%".to_string()
+                }
+            })
+            .unwrap_or_else(|| "Контекст: 0%".to_string());
+        self.inner.context_ring.set_tooltip_text(Some(&tip));
+        self.inner.context_ring.queue_draw();
+    }
+
+    pub fn refresh_status_only(&self) {
+        self.refresh_usage();
+
+        let (title, is_gen, status, started_at, last_dur) = {
+            let st = self.inner.state.borrow();
+            let Some(sid) = &st.main_session_id else {
+                self.inner.agent_activity_box.set_visible(false);
+                self.inner.agent_spinner.stop();
+                self.inner.turn_timer_lbl.set_visible(false);
+                self.update_send_button(false);
+                return;
+            };
+            let Some(sess) = st.live_sessions.get(sid) else {
+                self.inner.agent_activity_box.set_visible(false);
+                self.inner.agent_spinner.stop();
+                self.inner.turn_timer_lbl.set_visible(false);
+                self.update_send_button(false);
+                return;
+            };
+            (
+                sess.title.clone(),
+                sess.is_generating,
+                sess.agent_status.clone(),
+                sess.turn_started_at,
+                sess.last_turn_duration_s,
+            )
         };
 
-        self.inner.chat_title_lbl.set_label(if sess.title.is_empty() {
+        self.inner.chat_title_lbl.set_label(if title.is_empty() {
             "Caduceus"
         } else {
-            &sess.title
+            &title
         });
 
-        self.update_send_button(sess.is_generating);
-        match &sess.agent_status {
+        self.update_send_button(is_gen);
+        match &status {
             AgentStatus::Idle => {
                 self.inner.agent_activity_box.set_visible(false);
                 self.inner.agent_spinner.stop();
@@ -983,6 +1171,44 @@ impl MainWindow {
                 self.inner.agent_activity_box.set_visible(true);
                 self.inner.agent_spinner.start();
             }
+        }
+
+        if is_gen {
+            if let Some(t0) = started_at {
+                self.inner
+                    .turn_timer_lbl
+                    .set_label(&format!("{:.1} с", t0.elapsed().as_secs_f64()));
+                self.inner.turn_timer_lbl.set_visible(true);
+            }
+            if self.inner.timer_source.borrow().is_none() {
+                let mw_t = self.clone();
+                let id = glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+                    let st = mw_t.inner.state.borrow();
+                    let active = st
+                        .main_session_id
+                        .as_ref()
+                        .and_then(|sid| st.live_sessions.get(sid));
+                    if let Some(sess) = active {
+                        if sess.is_generating {
+                            if let Some(t0) = sess.turn_started_at {
+                                mw_t.inner
+                                    .turn_timer_lbl
+                                    .set_label(&format!("{:.1} с", t0.elapsed().as_secs_f64()));
+                                mw_t.inner.turn_timer_lbl.set_visible(true);
+                            }
+                            return glib::ControlFlow::Continue;
+                        }
+                    }
+                    *mw_t.inner.timer_source.borrow_mut() = None;
+                    glib::ControlFlow::Break
+                });
+                *self.inner.timer_source.borrow_mut() = Some(id);
+            }
+        } else if let Some(d) = last_dur {
+            self.inner.turn_timer_lbl.set_label(&format!("{d:.1} с"));
+            self.inner.turn_timer_lbl.set_visible(true);
+        } else {
+            self.inner.turn_timer_lbl.set_visible(false);
         }
     }
 
@@ -1187,6 +1413,7 @@ impl MainWindow {
                     let body_box = gtk4::Box::builder()
                         .orientation(gtk4::Orientation::Vertical)
                         .spacing(8)
+                        .css_classes(["assistant-text-body"])
                         .build();
                     render_markdown_into(&body_box, &msg.text);
                     if is_last && msg.is_streaming {
@@ -1234,19 +1461,17 @@ impl MainWindow {
                 .orientation(gtk4::Orientation::Horizontal)
                 .spacing(8)
                 .build();
-            let check = gtk4::Image::from_icon_name(if inst.id == active_id {
-                "object-select-symbolic"
-            } else {
-                "network-server-symbolic"
-            });
+            sel_box.append(&agent_icon(inst.kind, 18));
             let name_lbl = gtk4::Label::builder()
                 .label(&inst.name)
                 .xalign(0.0)
                 .hexpand(true)
                 .ellipsize(gtk4::pango::EllipsizeMode::End)
                 .build();
-            sel_box.append(&check);
             sel_box.append(&name_lbl);
+            if inst.id == active_id {
+                sel_box.append(&gtk4::Image::from_icon_name("object-select-symbolic"));
+            }
 
             let sel_btn = gtk4::Button::builder()
                 .child(&sel_box)
@@ -1357,18 +1582,49 @@ impl MainWindow {
             .transient_for(&self.window)
             .modal(true)
             .title("Новый инстанс")
-            .default_width(380)
+            .default_width(420)
             .resizable(false)
             .build();
 
         let vbox = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(10)
+            .spacing(12)
             .margin_start(16)
             .margin_end(16)
             .margin_top(16)
             .margin_bottom(16)
             .build();
+
+        let selected_kind = Rc::new(RefCell::new(AgentKind::Hermes));
+        let kind_row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .homogeneous(true)
+            .build();
+
+        let make_kind_btn = |kind: AgentKind| {
+            let b_box = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(6)
+                .halign(gtk4::Align::Center)
+                .build();
+            b_box.append(&agent_icon(kind, 28));
+            b_box.append(&gtk4::Label::new(Some(kind.label())));
+            gtk4::ToggleButton::builder()
+                .child(&b_box)
+                .css_classes(["agent-choice-card"])
+                .build()
+        };
+
+        let btn_hermes = make_kind_btn(AgentKind::Hermes);
+        let btn_openclaw = make_kind_btn(AgentKind::OpenClaw);
+        let btn_acp = make_kind_btn(AgentKind::Acp);
+        btn_hermes.set_active(true);
+        btn_openclaw.set_group(Some(&btn_hermes));
+        btn_acp.set_group(Some(&btn_hermes));
+        kind_row.append(&btn_hermes);
+        kind_row.append(&btn_openclaw);
+        kind_row.append(&btn_acp);
 
         let name_entry = gtk4::Entry::builder().placeholder_text("Название").build();
         let url_entry = gtk4::Entry::builder()
@@ -1378,6 +1634,54 @@ impl MainWindow {
             .placeholder_text("Токен авторизации")
             .show_peek_icon(true)
             .build();
+        let acp_cmd_entry = gtk4::Entry::builder()
+            .placeholder_text("Команда ACP, например claude-code-acp")
+            .visible(false)
+            .build();
+        let acp_args_entry = gtk4::Entry::builder()
+            .placeholder_text("Аргументы через пробел")
+            .visible(false)
+            .build();
+
+        let sync_fields = {
+            let u = url_entry.clone();
+            let t = token_entry.clone();
+            let ac = acp_cmd_entry.clone();
+            let aa = acp_args_entry.clone();
+            let sk = selected_kind.clone();
+            move |kind: AgentKind| {
+                *sk.borrow_mut() = kind;
+                let is_acp = kind == AgentKind::Acp;
+                u.set_visible(!is_acp);
+                t.set_visible(!is_acp);
+                ac.set_visible(is_acp);
+                aa.set_visible(is_acp);
+                match kind {
+                    AgentKind::Hermes => u.set_placeholder_text(Some("ws://host:9119/api/ws")),
+                    AgentKind::OpenClaw => u.set_placeholder_text(Some("ws://127.0.0.1:18789")),
+                    AgentKind::Acp => {}
+                }
+            }
+        };
+
+        let sf1 = sync_fields.clone();
+        btn_hermes.connect_toggled(move |b| {
+            if b.is_active() {
+                sf1(AgentKind::Hermes);
+            }
+        });
+        let sf2 = sync_fields.clone();
+        btn_openclaw.connect_toggled(move |b| {
+            if b.is_active() {
+                sf2(AgentKind::OpenClaw);
+            }
+        });
+        let sf3 = sync_fields.clone();
+        btn_acp.connect_toggled(move |b| {
+            if b.is_active() {
+                sf3(AgentKind::Acp);
+            }
+        });
 
         let hbox = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -1399,21 +1703,56 @@ impl MainWindow {
         let n_e = name_entry.clone();
         let u_e = url_entry.clone();
         let t_e = token_entry.clone();
+        let ac_e = acp_cmd_entry.clone();
+        let aa_e = acp_args_entry.clone();
+        let sk_s = selected_kind.clone();
         save_btn.connect_clicked(move |_| {
+            let kind = *sk_s.borrow();
             let name = n_e.text().trim().to_string();
-            let raw_url = u_e.text().trim().to_string();
-            let token = t_e.text().to_string();
-            if name.is_empty() || raw_url.is_empty() {
+            if name.is_empty() {
                 return;
             }
             let id = uuid::Uuid::new_v4().to_string();
-            let inst = HermesInstance {
-                id: id.clone(),
-                name,
-                ws_url: normalize_ws_url(&raw_url),
-                auth_token: token,
-                is_local: false,
-                ..Default::default()
+            let inst = if kind == AgentKind::Acp {
+                let cmd = ac_e.text().trim().to_string();
+                if cmd.is_empty() {
+                    return;
+                }
+                let args: Vec<String> = aa_e
+                    .text()
+                    .split_whitespace()
+                    .map(|s| s.to_string())
+                    .collect();
+                HermesInstance {
+                    id: id.clone(),
+                    name,
+                    kind,
+                    ws_url: String::new(),
+                    auth_token: String::new(),
+                    acp_command: cmd,
+                    acp_args: args,
+                    is_local: false,
+                }
+            } else {
+                let raw_url = u_e.text().trim().to_string();
+                if raw_url.is_empty() {
+                    return;
+                }
+                let ws_url = if kind == AgentKind::Hermes {
+                    normalize_ws_url(&raw_url)
+                } else {
+                    raw_url
+                };
+                HermesInstance {
+                    id: id.clone(),
+                    name,
+                    kind,
+                    ws_url,
+                    auth_token: t_e.text().to_string(),
+                    acp_command: String::new(),
+                    acp_args: Vec::new(),
+                    is_local: false,
+                }
             };
             {
                 let mut st = mw_s.inner.state.borrow_mut();
@@ -1426,9 +1765,12 @@ impl MainWindow {
 
         hbox.append(&cancel_btn);
         hbox.append(&save_btn);
+        vbox.append(&kind_row);
         vbox.append(&name_entry);
         vbox.append(&url_entry);
         vbox.append(&token_entry);
+        vbox.append(&acp_cmd_entry);
+        vbox.append(&acp_args_entry);
         vbox.append(&hbox);
         dialog.set_child(Some(&vbox));
         dialog.present();
@@ -1443,6 +1785,33 @@ impl MainWindow {
             let vadj = scroll.vadjustment();
             vadj.set_value((vadj.upper() - vadj.page_size()).max(0.0));
         });
+    }
+}
+
+fn draw_context_ring(cr: &gtk4::cairo::Context, width: f64, height: f64, percent: u8) {
+    let cx = width / 2.0;
+    let cy = height / 2.0;
+    let r = (width.min(height) / 2.0) - 3.0;
+    let lw = 2.6;
+
+    cr.set_line_width(lw);
+    cr.set_source_rgba(0.6, 0.6, 0.65, 0.25);
+    cr.arc(cx, cy, r, 0.0, std::f64::consts::TAU);
+    let _ = cr.stroke();
+
+    if percent > 0 {
+        let frac = (percent as f64 / 100.0).clamp(0.0, 1.0);
+        let start = -std::f64::consts::FRAC_PI_2;
+        let end = start + frac * std::f64::consts::TAU;
+        if percent >= 85 {
+            cr.set_source_rgba(0.94, 0.27, 0.27, 0.95);
+        } else if percent >= 60 {
+            cr.set_source_rgba(0.96, 0.62, 0.04, 0.95);
+        } else {
+            cr.set_source_rgba(0.22, 0.74, 0.52, 0.95);
+        }
+        cr.arc(cx, cy, r, start, end);
+        let _ = cr.stroke();
     }
 }
 
