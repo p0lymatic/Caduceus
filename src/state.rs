@@ -1,0 +1,268 @@
+use crate::config::Config;
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectionStatus {
+    Disconnected,
+    Connecting,
+    Connected,
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentStatus {
+    Idle,
+    Thinking,
+    Tool(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureTarget {
+    MainWindow,
+    Spotlight,
+}
+
+#[derive(Debug, Clone)]
+pub struct Attachment {
+    pub id: String,
+    pub name: String,
+    pub is_image: bool,
+    pub mime: String,
+    pub base64_data: String,
+    pub raw_bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionSummary {
+    pub stored_id: String,
+    pub title: String,
+    pub preview: String,
+    pub started_at: f64,
+    pub message_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MessageRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolStatus {
+    Running,
+    Done,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct ToolCallItem {
+    pub tool_id: String,
+    pub name: String,
+    pub args_text: String,
+    pub result_text: Option<String>,
+    pub status: ToolStatus,
+    pub duration_s: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ApprovalItem {
+    pub server_rpc_id: Option<String>,
+    pub request_id: String,
+    pub session_id: String,
+    pub command: String,
+    pub description: String,
+    pub tool_name: Option<String>,
+    pub resolved: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatMessage {
+    pub id: String,
+    pub role: MessageRole,
+    pub text: String,
+    pub thinking: String,
+    pub thinking_duration_s: Option<f64>,
+    pub tools: Vec<ToolCallItem>,
+    pub attachments: Vec<Attachment>,
+    pub approvals: Vec<ApprovalItem>,
+    pub is_streaming: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum UiCommand {
+    FetchSessions,
+    CreateSession {
+        for_spotlight: bool,
+    },
+    ResumeSession {
+        stored_id: String,
+        for_spotlight: bool,
+    },
+    RenameSession {
+        session_id: String,
+        title: String,
+    },
+    DeleteSession {
+        stored_id: String,
+        live_id: Option<String>,
+    },
+    SubmitPrompt {
+        live_session_id: Option<String>,
+        for_spotlight: bool,
+        text: String,
+        attachments: Vec<Attachment>,
+    },
+    Interrupt {
+        live_session_id: String,
+    },
+    RespondApproval {
+        live_session_id: String,
+        server_rpc_id: Option<String>,
+        request_id: String,
+        allow: bool,
+    },
+    CaptureScreenshot {
+        target: CaptureTarget,
+        max_width: u32,
+        jpeg_quality: u8,
+    },
+    Reconnect(Config),
+    UpdateConfig(Config),
+}
+
+#[derive(Debug, Clone)]
+pub enum BackendEvent {
+    ConnectionChanged(ConnectionStatus),
+    SessionsLoaded(Vec<SessionSummary>),
+    SessionCreated {
+        live_id: String,
+        stored_id: String,
+        title: String,
+        for_spotlight: bool,
+    },
+    SessionResumed {
+        live_id: String,
+        stored_id: String,
+        title: String,
+        messages: Vec<ChatMessage>,
+        running: bool,
+        for_spotlight: bool,
+    },
+    SessionTitleUpdated {
+        session_id: String,
+        title: String,
+    },
+    SessionDeleted {
+        stored_id: String,
+    },
+    MessageStart {
+        session_id: String,
+    },
+    MessageDelta {
+        session_id: String,
+        text: Option<String>,
+    },
+    ReasoningDelta {
+        session_id: String,
+        text: String,
+    },
+    MessageInterim {
+        session_id: String,
+        text: String,
+        already_streamed: bool,
+    },
+    ToolGenerating {
+        session_id: String,
+        name: String,
+    },
+    ToolStart {
+        session_id: String,
+        tool_id: String,
+        name: String,
+        args_text: String,
+    },
+    ToolComplete {
+        session_id: String,
+        tool_id: String,
+        name: String,
+        result_text: String,
+        is_error: bool,
+        duration_s: Option<f64>,
+    },
+    StatusUpdate {
+        session_id: String,
+        kind: String,
+        text: String,
+    },
+    ApprovalRequested {
+        session_id: String,
+        approval: ApprovalItem,
+    },
+    RequestCancelled {
+        session_id: String,
+        request_id: String,
+    },
+    MessageComplete {
+        session_id: String,
+        text: String,
+        status: String,
+        error: Option<String>,
+    },
+    BackendError {
+        session_id: Option<String>,
+        message: String,
+    },
+    ScreenshotCaptured {
+        target: CaptureTarget,
+        attachment: Attachment,
+    },
+    ScreenshotFailed {
+        target: CaptureTarget,
+        error: String,
+    },
+    ShowPointer {
+        x: f64,
+        y: f64,
+        label: Option<String>,
+        duration_sec: Option<u64>,
+    },
+    ClearPointer,
+}
+
+#[derive(Debug, Default)]
+pub struct SessionState {
+    pub live_id: String,
+    pub stored_id: String,
+    pub title: String,
+    pub messages: Vec<ChatMessage>,
+    pub agent_status: AgentStatus,
+    pub is_generating: bool,
+}
+
+impl Default for AgentStatus {
+    fn default() -> Self {
+        Self::Idle
+    }
+}
+
+pub struct AppState {
+    pub config: Config,
+    pub connection: ConnectionStatus,
+    pub sessions: Vec<SessionSummary>,
+    pub live_sessions: HashMap<String, SessionState>,
+    pub main_session_id: Option<String>,
+    pub spotlight_session_id: Option<String>,
+}
+
+impl AppState {
+    pub fn new(config: Config) -> Self {
+        Self {
+            config,
+            connection: ConnectionStatus::Disconnected,
+            sessions: Vec::new(),
+            live_sessions: HashMap::new(),
+            main_session_id: None,
+            spotlight_session_id: None,
+        }
+    }
+}
