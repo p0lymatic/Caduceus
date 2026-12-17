@@ -3,17 +3,42 @@ use gtk4::prelude::*;
 
 pub fn tool_icon_name(name: &str) -> &'static str {
     let n = name.to_lowercase();
-    if n.contains("bash") || n.contains("terminal") || n.contains("shell") || n.contains("exec") || n.contains("command") {
+    if n.contains("bash")
+        || n.contains("terminal")
+        || n.contains("shell")
+        || n.contains("exec")
+        || n.contains("command")
+    {
         "utilities-terminal-symbolic"
-    } else if n.contains("read") || n.contains("write") || n.contains("edit") || n.contains("file") || n.contains("patch") {
+    } else if n.contains("read")
+        || n.contains("write")
+        || n.contains("edit")
+        || n.contains("file")
+        || n.contains("patch")
+    {
         "document-edit-symbolic"
-    } else if n.contains("search") || n.contains("grep") || n.contains("find") || n.contains("glob") {
+    } else if n.contains("search") || n.contains("grep") || n.contains("find") || n.contains("glob")
+    {
         "system-search-symbolic"
-    } else if n.contains("web") || n.contains("http") || n.contains("fetch") || n.contains("browser") || n.contains("url") {
+    } else if n.contains("web")
+        || n.contains("http")
+        || n.contains("fetch")
+        || n.contains("browser")
+        || n.contains("url")
+    {
         "web-browser-symbolic"
-    } else if n.contains("screen") || n.contains("image") || n.contains("vision") || n.contains("photo") {
+    } else if n.contains("screen")
+        || n.contains("image")
+        || n.contains("vision")
+        || n.contains("photo")
+    {
         "camera-photo-symbolic"
-    } else if n.contains("click") || n.contains("mouse") || n.contains("type") || n.contains("cua") || n.contains("window") {
+    } else if n.contains("click")
+        || n.contains("mouse")
+        || n.contains("type")
+        || n.contains("cua")
+        || n.contains("window")
+    {
         "input-mouse-symbolic"
     } else if n.contains("mcp") || n.contains("network") || n.contains("socket") {
         "network-server-symbolic"
@@ -63,7 +88,7 @@ pub fn build_tool_card(tool: &ToolCallItem) -> gtk4::Box {
 
     if let Some(d) = tool.duration_s {
         let dur_lbl = gtk4::Label::builder()
-            .label(&format!("{d:.1} с"))
+            .label(format!("{d:.1} с"))
             .css_classes(["dim-label", "caption"])
             .build();
         hbox.append(&dur_lbl);

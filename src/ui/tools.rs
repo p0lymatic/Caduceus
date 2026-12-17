@@ -74,7 +74,11 @@ pub fn open_tools_manager(parent: &adw::ApplicationWindow, state: Rc<RefCell<App
             for (cat, items) in tools {
                 let filtered: Vec<String> = items
                     .into_iter()
-                    .filter(|t| q.is_empty() || t.to_lowercase().contains(&q) || cat.to_lowercase().contains(&q))
+                    .filter(|t| {
+                        q.is_empty()
+                            || t.to_lowercase().contains(&q)
+                            || cat.to_lowercase().contains(&q)
+                    })
                     .collect();
                 if filtered.is_empty() {
                     continue;

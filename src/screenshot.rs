@@ -21,9 +21,10 @@ pub async fn capture_screenshot(max_width: u32, jpeg_quality: u8) -> Result<Atta
         .await
         .map_err(|e| format!("Failed to read screenshot {}: {e}", path.display()))?;
 
-    let encoded = tokio::task::spawn_blocking(move || encode_jpeg(&raw_file, max_width, jpeg_quality))
-        .await
-        .map_err(|e| format!("Screenshot encode task failed: {e}"))??;
+    let encoded =
+        tokio::task::spawn_blocking(move || encode_jpeg(&raw_file, max_width, jpeg_quality))
+            .await
+            .map_err(|e| format!("Screenshot encode task failed: {e}"))??;
 
     let b64 = base64::engine::general_purpose::STANDARD.encode(&encoded);
     Ok(Attachment {
@@ -65,9 +66,11 @@ fn percent_decode(s: &str) -> String {
 }
 
 pub fn encode_jpeg(raw_bytes: &[u8], max_width: u32, jpeg_quality: u8) -> Result<Vec<u8>, String> {
-    let img = image::load_from_memory(raw_bytes).map_err(|e| format!("Image decode failed: {e}"))?;
+    let img =
+        image::load_from_memory(raw_bytes).map_err(|e| format!("Image decode failed: {e}"))?;
     let resized = if max_width > 0 && img.width() > max_width {
-        let new_h = ((img.height() as f64) * (max_width as f64 / img.width() as f64)).round() as u32;
+        let new_h =
+            ((img.height() as f64) * (max_width as f64 / img.width() as f64)).round() as u32;
         img.resize(max_width, new_h.max(1), FilterType::Lanczos3)
     } else {
         img

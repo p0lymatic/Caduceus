@@ -10,8 +10,9 @@ pub enum ConnectionStatus {
     Error(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum AgentStatus {
+    #[default]
     Idle,
     Thinking,
     Tool(String),
@@ -378,12 +379,6 @@ pub struct SessionState {
     pub context_usage: ContextUsage,
     pub turn_started_at: Option<Instant>,
     pub last_turn_duration_s: Option<f64>,
-}
-
-impl Default for AgentStatus {
-    fn default() -> Self {
-        Self::Idle
-    }
 }
 
 pub struct AppState {

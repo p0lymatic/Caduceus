@@ -258,7 +258,13 @@ impl SpotlightWindow {
         let sp_focus = self.clone();
         self.window.connect_is_active_notify(move |win| {
             if !win.is_active() {
-                let hide = sp_focus.inner.state.borrow().config.spotlight.hide_on_focus_lost;
+                let hide = sp_focus
+                    .inner
+                    .state
+                    .borrow()
+                    .config
+                    .spotlight
+                    .hide_on_focus_lost;
                 let capturing = *sp_focus.inner.capturing_screenshot.borrow();
                 if hide && !capturing && !sp_focus.is_generating() {
                     win.set_visible(false);
@@ -280,10 +286,9 @@ impl SpotlightWindow {
     fn interrupt(&self) {
         let sid = self.inner.state.borrow().spotlight_session_id.clone();
         if let Some(live_id) = sid {
-            let _ = self
-                .inner
-                .ui_tx
-                .send_blocking(UiCommand::Interrupt { live_session_id: live_id });
+            let _ = self.inner.ui_tx.send_blocking(UiCommand::Interrupt {
+                live_session_id: live_id,
+            });
         }
     }
 
@@ -335,11 +340,14 @@ impl SpotlightWindow {
                     });
                 });
             } else {
-                let _ = self.inner.ui_tx.send_blocking(UiCommand::CaptureScreenshot {
-                    target: CaptureTarget::Spotlight,
-                    max_width: max_w,
-                    jpeg_quality: quality,
-                });
+                let _ = self
+                    .inner
+                    .ui_tx
+                    .send_blocking(UiCommand::CaptureScreenshot {
+                        target: CaptureTarget::Spotlight,
+                        max_width: max_w,
+                        jpeg_quality: quality,
+                    });
             }
             return;
         }

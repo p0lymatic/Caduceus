@@ -160,7 +160,15 @@ mcp_servers:
     url: http://127.0.0.1:9741/mcp
 ```
 
-To access the server from another machine, change `[overlay].mcp_bind` in Caduceus's config to a reachable interface, then use that host in the MCP URL. Only expose it on a network you trust.
+To access the server from another machine, change `[overlay].mcp_bind` in Caduceus's config to a reachable interface and set a non-empty `[overlay].mcp_auth_token`. Requests must then include `Authorization: Bearer <token>`; Caduceus refuses to bind to a non-loopback address without a token. Only expose it on a network you trust.
+
+```toml
+[overlay]
+mcp_bind = "0.0.0.0:9741"
+mcp_auth_token = "choose-a-long-random-token"
+```
+
+Caduceus stores `config.toml` with owner-only permissions (`0600`) and writes it atomically.
 
 For desktop control, connect your own `cua-driver` MCP server to the agent; Caduceus does not emulate mouse or keyboard input.
 

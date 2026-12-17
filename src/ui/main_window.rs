@@ -545,6 +545,7 @@ impl MainWindow {
         &self.window
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn connect_signals(
         &self,
         new_session_btn: &gtk4::Button,
@@ -609,28 +610,30 @@ impl MainWindow {
 
         // Session list selection
         let mw_sel = self.clone();
-        self.inner.session_list.connect_row_activated(move |_, row| {
-            let stored_id = row.widget_name().to_string();
-            if stored_id.is_empty() {
-                return;
-            }
-            let already_loaded = {
-                let st = mw_sel.inner.state.borrow();
-                st.live_sessions
-                    .values()
-                    .find(|s| s.stored_id == stored_id)
-                    .map(|s| s.live_id.clone())
-            };
-            if let Some(lid) = already_loaded {
-                mw_sel.inner.state.borrow_mut().main_session_id = Some(lid);
-                mw_sel.refresh_chat();
-            } else {
-                let _ = mw_sel.inner.ui_tx.send_blocking(UiCommand::ResumeSession {
-                    stored_id,
-                    for_spotlight: false,
-                });
-            }
-        });
+        self.inner
+            .session_list
+            .connect_row_activated(move |_, row| {
+                let stored_id = row.widget_name().to_string();
+                if stored_id.is_empty() {
+                    return;
+                }
+                let already_loaded = {
+                    let st = mw_sel.inner.state.borrow();
+                    st.live_sessions
+                        .values()
+                        .find(|s| s.stored_id == stored_id)
+                        .map(|s| s.live_id.clone())
+                };
+                if let Some(lid) = already_loaded {
+                    mw_sel.inner.state.borrow_mut().main_session_id = Some(lid);
+                    mw_sel.refresh_chat();
+                } else {
+                    let _ = mw_sel.inner.ui_tx.send_blocking(UiCommand::ResumeSession {
+                        stored_id,
+                        for_spotlight: false,
+                    });
+                }
+            });
 
         // Track manual scroll to pause auto-scroll
         let vadj = self.inner.messages_scroll.vadjustment();
@@ -676,26 +679,22 @@ impl MainWindow {
                     || formats.contain_mime_type("image/jpeg")
                     || formats.contain_mime_type("image/webp")
                 {
-                    clipboard.read_texture_async(
-                        None::<&gio::Cancellable>,
-                        move |res| {
-                            if let Ok(Some(tex)) = res {
-                                let png_bytes = tex.save_to_png_bytes();
-                                let slice = png_bytes.as_ref();
-                                let b64 =
-                                    base64::engine::general_purpose::STANDARD.encode(slice);
-                                let att = Attachment {
-                                    id: uuid::Uuid::new_v4().to_string(),
-                                    name: "clipboard.png".to_string(),
-                                    is_image: true,
-                                    mime: "image/png".to_string(),
-                                    base64_data: b64,
-                                    raw_bytes: slice.to_vec(),
-                                };
-                                mw_paste.add_attachment(att);
-                            }
-                        },
-                    );
+                    clipboard.read_texture_async(None::<&gio::Cancellable>, move |res| {
+                        if let Ok(Some(tex)) = res {
+                            let png_bytes = tex.save_to_png_bytes();
+                            let slice = png_bytes.as_ref();
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(slice);
+                            let att = Attachment {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                name: "clipboard.png".to_string(),
+                                is_image: true,
+                                mime: "image/png".to_string(),
+                                base64_data: b64,
+                                raw_bytes: slice.to_vec(),
+                            };
+                            mw_paste.add_attachment(att);
+                        }
+                    });
                     return glib::Propagation::Stop;
                 }
             }
@@ -775,19 +774,25 @@ impl MainWindow {
                 if hide {
                     mw_shot.window.set_visible(false);
                     let tx = mw_shot.inner.ui_tx.clone();
-                    glib::timeout_add_local_once(std::time::Duration::from_millis(140), move || {
-                        let _ = tx.send_blocking(UiCommand::CaptureScreenshot {
+                    glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(140),
+                        move || {
+                            let _ = tx.send_blocking(UiCommand::CaptureScreenshot {
+                                target: CaptureTarget::MainWindow,
+                                max_width: max_w,
+                                jpeg_quality: quality,
+                            });
+                        },
+                    );
+                } else {
+                    let _ = mw_shot
+                        .inner
+                        .ui_tx
+                        .send_blocking(UiCommand::CaptureScreenshot {
                             target: CaptureTarget::MainWindow,
                             max_width: max_w,
                             jpeg_quality: quality,
                         });
-                    });
-                } else {
-                    let _ = mw_shot.inner.ui_tx.send_blocking(UiCommand::CaptureScreenshot {
-                        target: CaptureTarget::MainWindow,
-                        max_width: max_w,
-                        jpeg_quality: quality,
-                    });
                 }
             });
 
@@ -797,13 +802,17 @@ impl MainWindow {
                 pop_f.popdown();
                 let dialog = gtk4::FileDialog::builder().title("Прикрепить файл").build();
                 let mw_cb = mw_attach.clone();
-                dialog.open(Some(&mw_attach.window), None::<&gio::Cancellable>, move |res| {
-                    if let Ok(file) = res {
-                        if let Some(path) = file.path() {
-                            mw_cb.attach_path(&path);
+                dialog.open(
+                    Some(&mw_attach.window),
+                    None::<&gio::Cancellable>,
+                    move |res| {
+                        if let Ok(file) = res {
+                            if let Some(path) = file.path() {
+                                mw_cb.attach_path(&path);
+                            }
                         }
-                    }
-                });
+                    },
+                );
             });
 
             menu_box.append(&shot_btn);
@@ -919,10 +928,9 @@ impl MainWindow {
     fn interrupt_current(&self) {
         let live_id = self.inner.state.borrow().main_session_id.clone();
         if let Some(lid) = live_id {
-            let _ = self
-                .inner
-                .ui_tx
-                .send_blocking(UiCommand::Interrupt { live_session_id: lid });
+            let _ = self.inner.ui_tx.send_blocking(UiCommand::Interrupt {
+                live_session_id: lid,
+            });
         }
     }
 
@@ -1267,11 +1275,9 @@ impl MainWindow {
             )
         };
 
-        self.inner.chat_title_lbl.set_label(if title.is_empty() {
-            "Caduceus"
-        } else {
-            &title
-        });
+        self.inner
+            .chat_title_lbl
+            .set_label(if title.is_empty() { "Caduceus" } else { &title });
 
         self.update_send_button(is_gen);
         match &status {
@@ -1293,7 +1299,13 @@ impl MainWindow {
             }
         }
 
-        let show_timer = self.inner.state.borrow().config.appearance.composer_show_timer;
+        let show_timer = self
+            .inner
+            .state
+            .borrow()
+            .config
+            .appearance
+            .composer_show_timer;
         if !show_timer {
             self.inner.turn_timer_lbl.set_visible(false);
         } else if is_gen {
@@ -1305,26 +1317,27 @@ impl MainWindow {
             }
             if self.inner.timer_source.borrow().is_none() {
                 let mw_t = self.clone();
-                let id = glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
-                    let st = mw_t.inner.state.borrow();
-                    let active = st
-                        .main_session_id
-                        .as_ref()
-                        .and_then(|sid| st.live_sessions.get(sid));
-                    if let Some(sess) = active {
-                        if sess.is_generating {
-                            if let Some(t0) = sess.turn_started_at {
-                                mw_t.inner
-                                    .turn_timer_lbl
-                                    .set_label(&format!("{:.1} с", t0.elapsed().as_secs_f64()));
-                                mw_t.inner.turn_timer_lbl.set_visible(true);
+                let id =
+                    glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+                        let st = mw_t.inner.state.borrow();
+                        let active = st
+                            .main_session_id
+                            .as_ref()
+                            .and_then(|sid| st.live_sessions.get(sid));
+                        if let Some(sess) = active {
+                            if sess.is_generating {
+                                if let Some(t0) = sess.turn_started_at {
+                                    mw_t.inner
+                                        .turn_timer_lbl
+                                        .set_label(&format!("{:.1} с", t0.elapsed().as_secs_f64()));
+                                    mw_t.inner.turn_timer_lbl.set_visible(true);
+                                }
+                                return glib::ControlFlow::Continue;
                             }
-                            return glib::ControlFlow::Continue;
                         }
-                    }
-                    *mw_t.inner.timer_source.borrow_mut() = None;
-                    glib::ControlFlow::Break
-                });
+                        *mw_t.inner.timer_source.borrow_mut() = None;
+                        glib::ControlFlow::Break
+                    });
                 *self.inner.timer_source.borrow_mut() = Some(id);
             }
         } else if let Some(d) = last_dur {
@@ -1606,7 +1619,10 @@ impl MainWindow {
                     let st = state.borrow();
                     (st.current_model.clone(), st.available_models.clone())
                 };
-                for m in models.into_iter().filter(|m| q.is_empty() || m.to_lowercase().contains(&q)) {
+                for m in models
+                    .into_iter()
+                    .filter(|m| q.is_empty() || m.to_lowercase().contains(&q))
+                {
                     let row_box = gtk4::Box::builder()
                         .orientation(gtk4::Orientation::Horizontal)
                         .spacing(8)

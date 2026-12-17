@@ -209,7 +209,10 @@ fn parse_approval_item(server_rpc_id: Option<String>, params: &Value) -> Approva
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
-    let kind = params.get("kind").and_then(|v| v.as_str()).unwrap_or("command");
+    let kind = params
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("command");
     let command = match kind {
         "access" => params
             .get("path")
@@ -395,8 +398,7 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
-            let result_text = if let Some(s) = payload.get("result_text").and_then(|v| v.as_str())
-            {
+            let result_text = if let Some(s) = payload.get("result_text").and_then(|v| v.as_str()) {
                 s.to_string()
             } else if let Some(s) = payload.get("summary").and_then(|v| v.as_str()) {
                 s.to_string()
@@ -509,7 +511,10 @@ pub fn parse_session_list(result: &Value) -> Vec<SessionSummary> {
             } else {
                 id.chars().take(12).collect()
             };
-            let started_at = row.get("started_at").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let started_at = row
+                .get("started_at")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
             let message_count = row
                 .get("message_count")
                 .and_then(|v| v.as_u64())
@@ -535,7 +540,10 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
         if display_kind == Some("hidden") {
             continue;
         }
-        let role_str = row.get("role").and_then(|v| v.as_str()).unwrap_or("assistant");
+        let role_str = row
+            .get("role")
+            .and_then(|v| v.as_str())
+            .unwrap_or("assistant");
         let text = row
             .get("text")
             .or_else(|| row.get("content"))
@@ -704,12 +712,7 @@ pub fn build_image_attach_bytes(
     )
 }
 
-pub fn build_file_attach(
-    id: &str,
-    live_id: &str,
-    data_url: &str,
-    name: &str,
-) -> JsonRpcRequest {
+pub fn build_file_attach(id: &str, live_id: &str, data_url: &str, name: &str) -> JsonRpcRequest {
     JsonRpcRequest::new(
         id,
         "file.attach",
@@ -1068,7 +1071,11 @@ pub fn build_mcp_servers_test(id: &str, name: &str) -> JsonRpcRequest {
 }
 
 pub fn build_mcp_servers_add(id: &str, name: &str, config: Value) -> JsonRpcRequest {
-    JsonRpcRequest::new(id, "mcp.servers.add", json!({ "name": name, "config": config }))
+    JsonRpcRequest::new(
+        id,
+        "mcp.servers.add",
+        json!({ "name": name, "config": config }),
+    )
 }
 
 pub fn build_mcp_servers_remove(id: &str, name: &str) -> JsonRpcRequest {
@@ -1246,7 +1253,10 @@ mod tests {
         );
         let frames = parse_coalesced_frames(batch);
         assert_eq!(frames.len(), 6);
-        assert!(matches!(frames[0], IncomingFrame::Event(GatewayEvent::GatewayReady)));
+        assert!(matches!(
+            frames[0],
+            IncomingFrame::Event(GatewayEvent::GatewayReady)
+        ));
         assert!(matches!(
             &frames[1],
             IncomingFrame::Event(GatewayEvent::MessageDelta { session_id, text: Some(t) })

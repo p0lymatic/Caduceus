@@ -169,6 +169,11 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::En => "Overlay MCP bind",
             ResolvedLang::De => "Overlay-MCP-Adresse",
         },
+        "overlay_mcp_token" => match lang {
+            ResolvedLang::Ru => "MCP-токен оверлея",
+            ResolvedLang::En => "Overlay MCP token",
+            ResolvedLang::De => "Overlay-MCP-Token",
+        },
         "composer_two_row" => match lang {
             ResolvedLang::Ru => "Двухстрочная панель ввода",
             ResolvedLang::En => "Two-row composer",
@@ -242,6 +247,7 @@ mod tests {
             "language",
             "priority_inference",
             "overlay_mcp_bind",
+            "overlay_mcp_token",
             "composer_two_row",
             "start_working",
         ];

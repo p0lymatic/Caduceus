@@ -364,7 +364,13 @@ pub fn build_welcome_view(
             let active_id = st.config.hermes.active_instance_id.clone();
             let mut synced_url = None;
             let mut synced_tok = None;
-            if let Some(inst) = st.config.hermes.instances.iter_mut().find(|i| i.id == active_id) {
+            if let Some(inst) = st
+                .config
+                .hermes
+                .instances
+                .iter_mut()
+                .find(|i| i.id == active_id)
+            {
                 inst.kind = kind;
                 if kind == AgentKind::Acp {
                     inst.acp_command = acp_cmd_row.text().trim().to_string();

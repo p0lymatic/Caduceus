@@ -41,10 +41,7 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
     };
 
     let (bubble_bg, bubble_border) = match app_cfg.bubble_style.as_str() {
-        "outlined" => (
-            "transparent".to_string(),
-            "1px solid @borders".to_string(),
-        ),
+        "outlined" => ("transparent".to_string(), "1px solid @borders".to_string()),
         "minimal" => (
             "transparent".to_string(),
             "1px solid transparent".to_string(),
@@ -363,7 +360,11 @@ window.background.transparent-window,
 "#;
 
 #[derive(Debug, Parser, Clone)]
-#[command(name = "caduceus", version, about = "Native GTK4 client for Hermes Agent")]
+#[command(
+    name = "caduceus",
+    version,
+    about = "Native GTK4 client for Hermes Agent"
+)]
 pub struct Cli {
     #[arg(long)]
     pub daemon: bool,
@@ -462,8 +463,9 @@ fn main() -> gtk4::glib::ExitCode {
                     .expect("failed to build tokio runtime");
                 rt.block_on(async move {
                     let mcp_bind = ws_cfg.overlay.mcp_bind.clone();
+                    let mcp_auth_token = ws_cfg.overlay.mcp_auth_token.clone();
                     tokio::spawn(async move {
-                        mcp_overlay::run_server(mcp_bind, mcp_ev_tx).await;
+                        mcp_overlay::run_server(mcp_bind, mcp_auth_token, mcp_ev_tx).await;
                     });
                     tokio::spawn(async move {
                         ui::icons::ensure_brand_icons_cached(icon_ev_tx).await;

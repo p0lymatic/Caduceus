@@ -1,21 +1,46 @@
 use crate::state::BackendEvent;
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::header::AUTHORIZATION;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use std::net::IpAddr;
 
 #[derive(Clone)]
 struct McpState {
     ev_tx: async_channel::Sender<BackendEvent>,
+    auth_token: Option<String>,
 }
 
-pub async fn run_server(bind: String, ev_tx: async_channel::Sender<BackendEvent>) {
-    let app = build_router(ev_tx);
+pub async fn run_server(
+    bind: String,
+    auth_token: String,
+    ev_tx: async_channel::Sender<BackendEvent>,
+) {
+    let token = auth_token.trim().to_string();
+    if token.is_empty() && !bind_is_loopback(&bind) {
+        tracing::error!(
+            "Refusing to bind MCP overlay on non-loopback address {bind} without \
+             [overlay].mcp_auth_token configured"
+        );
+        return;
+    }
+
+    let auth_required = !token.is_empty();
+    let app = build_router(ev_tx, if auth_required { Some(token) } else { None });
     match tokio::net::TcpListener::bind(&bind).await {
         Ok(listener) => {
-            tracing::info!("MCP overlay server listening on http://{bind}/mcp");
+            if !auth_required {
+                tracing::info!(
+                    "MCP overlay server listening on http://{bind}/mcp (loopback, no auth)"
+                );
+            } else {
+                tracing::info!(
+                    "MCP overlay server listening on http://{bind}/mcp (Bearer auth required)"
+                );
+            }
             if let Err(err) = axum::serve(listener, app).await {
                 tracing::error!("MCP overlay server error: {err}");
             }
@@ -26,12 +51,37 @@ pub async fn run_server(bind: String, ev_tx: async_channel::Sender<BackendEvent>
     }
 }
 
-fn build_router(ev_tx: async_channel::Sender<BackendEvent>) -> Router {
-    let st = McpState { ev_tx };
+fn build_router(ev_tx: async_channel::Sender<BackendEvent>, auth_token: Option<String>) -> Router {
+    let st = McpState { ev_tx, auth_token };
     Router::new()
         .route("/health", get(health_handler))
         .route("/mcp", post(mcp_handler))
         .with_state(st)
+}
+
+fn bind_is_loopback(bind: &str) -> bool {
+    let host = if let Some(rest) = bind.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else if let Some((h, _port)) = bind.rsplit_once(':') {
+        h
+    } else {
+        bind
+    };
+    let host = host.trim();
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+}
+
+fn is_authorized(configured_token: Option<&str>, auth_header: Option<&str>) -> bool {
+    let Some(token) = configured_token else {
+        return true;
+    };
+    auth_header
+        .map(|h| h.trim() == format!("Bearer {token}"))
+        .unwrap_or(false)
 }
 
 async fn health_handler() -> impl IntoResponse {
@@ -40,8 +90,18 @@ async fn health_handler() -> impl IntoResponse {
 
 async fn mcp_handler(
     State(state): State<McpState>,
+    headers: HeaderMap,
     Json(req): Json<Value>,
 ) -> impl IntoResponse {
+    let auth_header = headers.get(AUTHORIZATION).and_then(|v| v.to_str().ok());
+    if !is_authorized(state.auth_token.as_deref(), auth_header) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized: expected Authorization: Bearer <overlay.mcp_auth_token>" })),
+        )
+            .into_response();
+    }
+
     let (status, body) = handle_mcp_json(&state.ev_tx, req).await;
     match body {
         Some(val) => (status, Json(val)).into_response(),
@@ -202,11 +262,22 @@ mod tests {
     async fn test_mcp_initialize_list_and_call() {
         let (tx, rx) = async_channel::unbounded::<BackendEvent>();
 
-        let (st, resp) = handle_mcp_json(&tx, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+        let (st, resp) = handle_mcp_json(
+            &tx,
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
-        assert_eq!(resp.unwrap()["result"]["serverInfo"]["name"], "caduceus-overlay");
+        assert_eq!(
+            resp.unwrap()["result"]["serverInfo"]["name"],
+            "caduceus-overlay"
+        );
 
-        let (st, resp) = handle_mcp_json(&tx, json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})).await;
+        let (st, resp) = handle_mcp_json(
+            &tx,
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
+        )
+        .await;
         assert_eq!(st, StatusCode::OK);
         let tools = resp.unwrap()["result"]["tools"].as_array().unwrap().clone();
         assert_eq!(tools.len(), 2);
@@ -245,5 +316,24 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         let ev2 = rx.recv().await.unwrap();
         assert!(matches!(ev2, BackendEvent::ClearPointer));
+    }
+
+    #[test]
+    fn test_bind_is_loopback() {
+        assert!(bind_is_loopback("127.0.0.1:9741"));
+        assert!(bind_is_loopback("localhost:9741"));
+        assert!(bind_is_loopback("[::1]:9741"));
+        assert!(!bind_is_loopback("0.0.0.0:9741"));
+        assert!(!bind_is_loopback("192.168.1.10:9741"));
+        assert!(!bind_is_loopback("[::]:9741"));
+    }
+
+    #[test]
+    fn test_overlay_auth() {
+        assert!(is_authorized(None, None));
+        assert!(is_authorized(Some("s3cret"), Some("Bearer s3cret")));
+        assert!(!is_authorized(Some("s3cret"), Some("Bearer wrong")));
+        assert!(!is_authorized(Some("s3cret"), None));
+        assert!(!is_authorized(Some("s3cret"), Some("Basic s3cret")));
     }
 }

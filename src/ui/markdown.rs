@@ -146,10 +146,8 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
                 TagEnd::Emphasis => markup.push_str("</i>"),
                 TagEnd::Strong => markup.push_str("</b>"),
                 TagEnd::Strikethrough => markup.push_str("</s>"),
-                TagEnd::Link => {
-                    if link_url.take().is_some() {
-                        markup.push_str("</a>");
-                    }
+                TagEnd::Link if link_url.take().is_some() => {
+                    markup.push_str("</a>");
                 }
                 _ => {}
             },
@@ -295,7 +293,8 @@ mod tests {
 
     #[test]
     fn test_markdown_blocks_split() {
-        let md = "# Title\n\nHello **world** `x < 1`.\n\n```rust\nfn main() {}\n```\n\n- one\n- two\n";
+        let md =
+            "# Title\n\nHello **world** `x < 1`.\n\n```rust\nfn main() {}\n```\n\n- one\n- two\n";
         let blocks = parse_markdown_blocks(md);
         assert_eq!(blocks.len(), 3);
         match &blocks[0] {

@@ -1,4 +1,4 @@
-use crate::config::{normalize_ws_url, AgentKind, Config, HermesInstance};
+use crate::config::{normalize_ws_url, redact_url, AgentKind, Config, HermesInstance};
 use crate::protocol::{
     apply_mcp_servers_status, build_approval_respond, build_client_capabilities,
     build_commands_catalog, build_config_get, build_config_set, build_file_attach,
@@ -73,9 +73,7 @@ enum PendingRpc {
     SessionCompress {
         session_id: String,
     },
-    SessionSteer {
-        session_id: String,
-    },
+    SessionSteer,
     SlashExec {
         session_id: String,
     },
@@ -138,7 +136,8 @@ async fn probe_hermes_session_token(host_port: &str) -> Option<String> {
     let mut buf = vec![0u8; 32 * 1024];
     let mut total = 0usize;
     while total < buf.len() {
-        match tokio::time::timeout(Duration::from_millis(800), stream.read(&mut buf[total..])).await {
+        match tokio::time::timeout(Duration::from_millis(800), stream.read(&mut buf[total..])).await
+        {
             Ok(Ok(0)) | Err(_) => break,
             Ok(Ok(n)) => {
                 total += n;
@@ -258,7 +257,9 @@ pub async fn run_backend(
 
     loop {
         let _ = ev_tx
-            .send(BackendEvent::ConnectionChanged(ConnectionStatus::Connecting))
+            .send(BackendEvent::ConnectionChanged(
+                ConnectionStatus::Connecting,
+            ))
             .await;
 
         let active = config.active_instance();
@@ -298,7 +299,7 @@ pub async fn run_backend(
         let target = resolve_connection_target(&active).await;
 
         if debug_ws {
-            eprintln!("[WS] Connecting to {}", target.url);
+            eprintln!("[WS] Connecting to {}", redact_url(&target.url));
         }
 
         let mut req = match target.url.as_str().into_client_request() {
@@ -307,7 +308,9 @@ pub async fn run_backend(
                 let msg = format!("Invalid WebSocket URL: {err}");
                 tracing::error!("{msg}");
                 let _ = ev_tx
-                    .send(BackendEvent::ConnectionChanged(ConnectionStatus::Error(msg)))
+                    .send(BackendEvent::ConnectionChanged(ConnectionStatus::Error(
+                        msg,
+                    )))
                     .await;
                 if !wait_reconnect_or_command(&ui_rx, &ev_tx, &mut config, backoff_secs).await {
                     break;
@@ -361,7 +364,9 @@ pub async fn run_backend(
                 }
                 tracing::warn!("WebSocket connect failed: {msg}");
                 let _ = ev_tx
-                    .send(BackendEvent::ConnectionChanged(ConnectionStatus::Error(msg)))
+                    .send(BackendEvent::ConnectionChanged(ConnectionStatus::Error(
+                        msg,
+                    )))
                     .await;
             }
         }
@@ -723,9 +728,7 @@ where
                             } => {
                                 send_rpc(
                                     build_session_steer(&next_id("steer"), &live_session_id, &text),
-                                    PendingRpc::SessionSteer {
-                                        session_id: live_session_id,
-                                    },
+                                    PendingRpc::SessionSteer,
                                     &mut pending,
                                     &out_tx,
                                 );
@@ -975,12 +978,7 @@ async fn handle_incoming_frame(
                         .await;
                     if let Some((text, atts)) = pending_prompt {
                         queue_attachments_and_prompt(
-                            &live_id,
-                            &text,
-                            &atts,
-                            pending,
-                            out_tx,
-                            debug_ws,
+                            &live_id, &text, &atts, pending, out_tx, debug_ws,
                         );
                     }
                     let list_req = build_session_list(&next_id("list"), 100);
@@ -1005,13 +1003,19 @@ async fn handle_incoming_frame(
                         .and_then(|v| v.as_str())
                         .unwrap_or("Сессия")
                         .to_string();
-                    let running = val.get("running").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let running = val
+                        .get("running")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
                     let messages = parse_transcript_messages(&val);
                     let tools = parse_tools_map(val.get("info").and_then(|i| i.get("tools")));
                     if !tools.is_empty() {
                         let _ = ev_tx.send(BackendEvent::ToolsLoaded(tools)).await;
                     }
-                    let usage = val.get("info").and_then(|i| i.get("usage")).and_then(parse_context_usage);
+                    let usage = val
+                        .get("info")
+                        .and_then(|i| i.get("usage"))
+                        .and_then(parse_context_usage);
                     let _ = ev_tx
                         .send(BackendEvent::SessionResumed {
                             live_id: live_id.clone(),
@@ -1041,10 +1045,13 @@ async fn handle_incoming_frame(
                         .map(|arr| {
                             arr.iter()
                                 .filter(|s| {
-                                    s.get("session_key").and_then(|v| v.as_str()) == Some(&stored_id)
+                                    s.get("session_key").and_then(|v| v.as_str())
+                                        == Some(&stored_id)
                                         || s.get("id").and_then(|v| v.as_str()) == Some(&stored_id)
                                 })
-                                .filter_map(|s| s.get("id").and_then(|v| v.as_str()).map(|x| x.to_string()))
+                                .filter_map(|s| {
+                                    s.get("id").and_then(|v| v.as_str()).map(|x| x.to_string())
+                                })
                                 .collect()
                         })
                         .unwrap_or_default();
@@ -1097,10 +1104,11 @@ async fn handle_incoming_frame(
                     let _ = ev_tx.send(BackendEvent::SkillsSearchResults(hits)).await;
                 }
                 PendingRpc::SkillsInstall { name } => {
-                    let ok = val.get("installed").and_then(|v| v.as_bool()).unwrap_or(true);
-                    let _ = ev_tx
-                        .send(BackendEvent::SkillInstalled { name, ok })
-                        .await;
+                    let ok = val
+                        .get("installed")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let _ = ev_tx.send(BackendEvent::SkillInstalled { name, ok }).await;
                     let list_req = build_skills_manage(&next_id("sklist"), "list", None);
                     let line = list_req.to_json_line();
                     pending.insert(list_req.id, PendingRpc::SkillsList);
@@ -1160,7 +1168,7 @@ async fn handle_incoming_frame(
                         })
                         .await;
                 }
-                PendingRpc::SessionSteer { .. } => {}
+                PendingRpc::SessionSteer => {}
                 PendingRpc::SlashExec { session_id } => {
                     let output = val
                         .get("output")

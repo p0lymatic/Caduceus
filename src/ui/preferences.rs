@@ -94,9 +94,7 @@ pub fn open_preferences(
     conn_group.add(&status_row);
     conn_page.add(&conn_group);
 
-    let shot_group = adw::PreferencesGroup::builder()
-        .title("Скриншоты")
-        .build();
+    let shot_group = adw::PreferencesGroup::builder().title("Скриншоты").build();
     let max_w_row = adw::SpinRow::with_range(320.0, 3840.0, 64.0);
     max_w_row.set_title("Макс. ширина");
     max_w_row.set_value(cfg.screenshot.max_width as f64);
@@ -114,9 +112,7 @@ pub fn open_preferences(
     shot_group.add(&hide_shot_row);
     conn_page.add(&shot_group);
 
-    let spot_group = adw::PreferencesGroup::builder()
-        .title("Spotlight")
-        .build();
+    let spot_group = adw::PreferencesGroup::builder().title("Spotlight").build();
     let hide_focus_row = adw::SwitchRow::builder()
         .title("Скрывать при потере фокуса")
         .active(cfg.spotlight.hide_on_focus_lost)
@@ -133,6 +129,10 @@ pub fn open_preferences(
         .title(tr(lang, "overlay_mcp_bind"))
         .text(&cfg.overlay.mcp_bind)
         .build();
+    let mcp_token_row = adw::PasswordEntryRow::builder()
+        .title(tr(lang, "overlay_mcp_token"))
+        .text(&cfg.overlay.mcp_auth_token)
+        .build();
     let top_off_row = adw::SpinRow::with_range(0.0, 128.0, 2.0);
     top_off_row.set_title("Отступ верхней панели, px");
     top_off_row.set_value(cfg.overlay.top_bar_offset_px as f64);
@@ -140,6 +140,7 @@ pub fn open_preferences(
     dur_row.set_title("Таймаут показа, с");
     dur_row.set_value(cfg.overlay.default_duration_sec as f64);
     ov_group.add(&mcp_bind_row);
+    ov_group.add(&mcp_token_row);
     ov_group.add(&top_off_row);
     ov_group.add(&dur_row);
     conn_page.add(&ov_group);
@@ -153,10 +154,7 @@ pub fn open_preferences(
     let lang_group = adw::PreferencesGroup::new();
     let langs = ["auto", "ru", "en", "de"];
     let lang_model = gtk4::StringList::new(&["Auto", "Русский", "English", "Deutsch"]);
-    let lang_idx = langs
-        .iter()
-        .position(|&s| s == cfg.language)
-        .unwrap_or(0) as u32;
+    let lang_idx = langs.iter().position(|&s| s == cfg.language).unwrap_or(0) as u32;
     let lang_row = adw::ComboRow::builder()
         .title(tr(lang, "language"))
         .model(&lang_model)
@@ -185,9 +183,7 @@ pub fn open_preferences(
     typo_group.add(&code_sz_row);
     app_page.add(&typo_group);
 
-    let style_group = adw::PreferencesGroup::builder()
-        .title("Стиль")
-        .build();
+    let style_group = adw::PreferencesGroup::builder().title("Стиль").build();
 
     let accents = ["system", "amber", "blue", "green", "purple", "rose", "teal"];
     let accent_model = gtk4::StringList::new(&[
@@ -502,6 +498,7 @@ pub fn open_preferences(
         let hide_focus_row = hide_focus_row.clone();
         let spot_w_row = spot_w_row.clone();
         let mcp_bind_row = mcp_bind_row.clone();
+        let mcp_token_row = mcp_token_row.clone();
         let top_off_row = top_off_row.clone();
         let dur_row = dur_row.clone();
         let font_sz_row = font_sz_row.clone();
@@ -529,7 +526,13 @@ pub fn open_preferences(
                 let new_acp = acp_cmd_row.text().trim().to_string();
                 st.config.hermes.ws_url = new_url.clone();
                 st.config.hermes.auth_token = new_tok.clone();
-                if let Some(inst) = st.config.hermes.instances.iter_mut().find(|i| i.id == active_id) {
+                if let Some(inst) = st
+                    .config
+                    .hermes
+                    .instances
+                    .iter_mut()
+                    .find(|i| i.id == active_id)
+                {
                     if inst.kind == AgentKind::Hermes {
                         inst.ws_url = new_url;
                     } else if inst.kind == AgentKind::OpenClaw {
@@ -544,6 +547,7 @@ pub fn open_preferences(
                 st.config.spotlight.hide_on_focus_lost = hide_focus_row.is_active();
                 st.config.spotlight.width = spot_w_row.value().round() as i32;
                 st.config.overlay.mcp_bind = mcp_bind_row.text().trim().to_string();
+                st.config.overlay.mcp_auth_token = mcp_token_row.text().trim().to_string();
                 st.config.overlay.top_bar_offset_px = top_off_row.value().round() as i32;
                 st.config.overlay.default_duration_sec = dur_row.value().round() as u64;
 
@@ -609,6 +613,7 @@ pub fn open_preferences(
     wire_change!(hide_focus_row, connect_active_notify);
     wire_change!(spot_w_row, connect_value_notify);
     wire_change!(mcp_bind_row, connect_changed);
+    wire_change!(mcp_token_row, connect_changed);
     wire_change!(top_off_row, connect_value_notify);
     wire_change!(dur_row, connect_value_notify);
     wire_change!(font_sz_row, connect_value_notify);

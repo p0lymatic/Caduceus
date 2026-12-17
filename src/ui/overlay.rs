@@ -117,13 +117,21 @@ impl PointerOverlay {
         });
         self.inner.drawing_area.queue_draw();
 
-        let secs = duration_sec.unwrap_or_else(|| self.inner.state.borrow().config.overlay.default_duration_sec);
+        let secs = duration_sec.unwrap_or_else(|| {
+            self.inner
+                .state
+                .borrow()
+                .config
+                .overlay
+                .default_duration_sec
+        });
         let secs = secs.max(1);
         let ov = self.clone();
-        let source_id = glib::timeout_add_local_once(std::time::Duration::from_secs(secs), move || {
-            *ov.inner.hide_timer.borrow_mut() = None;
-            ov.clear_pointer();
-        });
+        let source_id =
+            glib::timeout_add_local_once(std::time::Duration::from_secs(secs), move || {
+                *ov.inner.hide_timer.borrow_mut() = None;
+                ov.clear_pointer();
+            });
         *self.inner.hide_timer.borrow_mut() = Some(source_id);
     }
 
@@ -206,9 +214,27 @@ fn draw_pointer(
                 let r = 8.0;
                 cr.new_sub_path();
                 cr.arc(bx + box_w - r, by + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
-                cr.arc(bx + box_w - r, by + box_h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
-                cr.arc(bx + r, by + box_h - r, r, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
-                cr.arc(bx + r, by + r, r, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2);
+                cr.arc(
+                    bx + box_w - r,
+                    by + box_h - r,
+                    r,
+                    0.0,
+                    std::f64::consts::FRAC_PI_2,
+                );
+                cr.arc(
+                    bx + r,
+                    by + box_h - r,
+                    r,
+                    std::f64::consts::FRAC_PI_2,
+                    std::f64::consts::PI,
+                );
+                cr.arc(
+                    bx + r,
+                    by + r,
+                    r,
+                    std::f64::consts::PI,
+                    3.0 * std::f64::consts::FRAC_PI_2,
+                );
                 cr.close_path();
 
                 cr.set_source_rgba(0.11, 0.12, 0.15, 0.92);

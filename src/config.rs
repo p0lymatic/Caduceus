@@ -131,6 +131,7 @@ pub struct SpotlightConfig {
 #[serde(default)]
 pub struct OverlayConfig {
     pub mcp_bind: String,
+    pub mcp_auth_token: String,
     pub top_bar_offset_px: i32,
     pub default_duration_sec: u64,
 }
@@ -170,6 +171,7 @@ impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
             mcp_bind: "127.0.0.1:9741".to_string(),
+            mcp_auth_token: String::new(),
             top_bar_offset_px: 32,
             default_duration_sec: 8,
         }
@@ -228,6 +230,33 @@ pub fn normalize_ws_url(raw: &str) -> String {
         Some(q) if !q.is_empty() => format!("{normalized_base}?{q}"),
         _ => normalized_base,
     }
+}
+
+/// Replace secret-bearing query parameter values before a URL is logged.
+pub fn redact_url(raw: &str) -> String {
+    let Some((base, query)) = raw.split_once('?') else {
+        return raw.to_string();
+    };
+    let redacted = query
+        .split('&')
+        .map(|pair| {
+            let Some((key, value)) = pair.split_once('=') else {
+                return pair.to_string();
+            };
+            let lower = key.to_ascii_lowercase();
+            let is_secret = lower.contains("token")
+                || lower.contains("ticket")
+                || lower.contains("secret")
+                || lower.contains("key");
+            if is_secret && !value.is_empty() {
+                format!("{key}=***")
+            } else {
+                pair.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{base}?{redacted}")
 }
 
 impl Config {
@@ -310,27 +339,42 @@ impl Config {
     }
 
     pub fn load_or_create() -> Self {
-        let path = Self::config_path();
+        Self::load_or_create_at(&Self::config_path())
+    }
+
+    pub fn load_or_create_at(path: &std::path::Path) -> Self {
         if path.exists() {
-            match fs::read_to_string(&path) {
+            match fs::read_to_string(path) {
                 Ok(content) => match toml::from_str::<Config>(&content) {
                     Ok(mut cfg) => {
+                        tighten_permissions(path);
                         if cfg.migrate() {
-                            let _ = cfg.save();
+                            let _ = cfg.save_to(path);
                         }
                         return cfg;
                     }
                     Err(err) => {
-                        tracing::warn!("Failed to parse config at {}: {}", path.display(), err);
+                        // Preserve the broken file so the user can recover or fix it.
+                        tracing::warn!(
+                            "Failed to parse config at {} (leaving file untouched): {}",
+                            path.display(),
+                            err
+                        );
+                        return Config::default();
                     }
                 },
                 Err(err) => {
-                    tracing::warn!("Failed to read config at {}: {}", path.display(), err);
+                    tracing::warn!(
+                        "Failed to read config at {} (leaving file untouched): {}",
+                        path.display(),
+                        err
+                    );
+                    return Config::default();
                 }
             }
         }
         let cfg = Config::default();
-        if let Err(err) = cfg.save() {
+        if let Err(err) = cfg.save_to(path) {
             tracing::warn!("Failed to write default config: {}", err);
         }
         cfg
@@ -338,13 +382,64 @@ impl Config {
 
     pub fn save(&self) -> Result<(), String> {
         let path = Self::config_path();
+        self.save_to(&path)
+    }
+
+    pub fn save_to(&self, path: &std::path::Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
         }
         let content = toml::to_string_pretty(self).map_err(|e| format!("toml serialize: {e}"))?;
-        fs::write(&path, content).map_err(|e| format!("write {}: {e}", path.display()))?;
-        Ok(())
+        write_atomic_private(path, content.as_bytes())
     }
+}
+
+fn write_atomic_private(path: &std::path::Path, content: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+
+    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.toml");
+    let tmp_path = parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let result = (|| -> Result<(), String> {
+        let mut file = options
+            .open(&tmp_path)
+            .map_err(|e| format!("create {}: {e}", tmp_path.display()))?;
+        file.write_all(content)
+            .map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("sync {}: {e}", tmp_path.display()))?;
+        drop(file);
+        fs::rename(&tmp_path, path).map_err(|e| format!("rename {}: {e}", path.display()))?;
+        tighten_permissions(path);
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    result
+}
+
+pub fn tighten_permissions(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 #[cfg(test)]
@@ -363,6 +458,82 @@ mod tests {
         assert_eq!(parsed.appearance.font_size, 14);
         assert_eq!(parsed.appearance.mono_font, "JetBrains Mono");
         assert!(!parsed.onboarding_completed);
+        assert!(parsed.overlay.mcp_auth_token.is_empty());
+    }
+
+    #[test]
+    fn test_redact_url() {
+        assert_eq!(
+            redact_url("ws://127.0.0.1:9119/api/ws?token=secret&foo=bar"),
+            "ws://127.0.0.1:9119/api/ws?token=***&foo=bar"
+        );
+        assert_eq!(
+            redact_url("wss://example.com/ws?ticket=abc&api_key=xyz"),
+            "wss://example.com/ws?ticket=***&api_key=***"
+        );
+        assert_eq!(
+            redact_url("ws://127.0.0.1:9119/api/ws"),
+            "ws://127.0.0.1:9119/api/ws"
+        );
+    }
+
+    #[test]
+    fn test_save_atomic_private() {
+        let dir = std::env::temp_dir().join(format!("caduceus-test-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("config.toml");
+        let mut cfg = Config::default();
+        cfg.hermes.auth_token = "super-secret".to_string();
+        cfg.overlay.mcp_auth_token = "overlay-secret".to_string();
+
+        cfg.save_to(&path).expect("save config");
+        let loaded = toml::from_str::<Config>(&fs::read_to_string(&path).expect("read config"))
+            .expect("parse config");
+        assert_eq!(loaded, cfg);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .expect("read temp dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_corrupt_config_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("caduceus-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        let broken = "this is = [not valid toml";
+        fs::write(&path, broken).expect("write broken config");
+
+        let loaded = Config::load_or_create_at(&path);
+        assert_eq!(loaded, Config::default());
+        assert_eq!(fs::read_to_string(&path).expect("read config"), broken);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_load_existing_config_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("caduceus-test-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("config.toml");
+        let cfg = Config {
+            language: "en".to_string(),
+            ..Config::default()
+        };
+        cfg.save_to(&path).expect("save config");
+
+        let loaded = Config::load_or_create_at(&path);
+        assert_eq!(loaded.language, "en");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
