@@ -5,6 +5,6 @@ Comment=Native desktop companion for AI agents
 Exec=caduceus
 Icon=poly.caduceus.app
 Terminal=false
-Categories=Network;Utility;
+Categories=Utility;
 StartupNotify=true
 StartupWMClass=poly.caduceus.app
