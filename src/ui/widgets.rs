@@ -176,6 +176,16 @@ pub fn build_tool_card(tool: &ToolCallItem) -> gtk4::Box {
 }
 
 pub fn build_thinking_card(text: &str, duration_s: Option<f64>) -> gtk4::Box {
+    build_thinking_card_with_label(text, duration_s).0
+}
+
+/// Like `build_thinking_card`, but also returns the thinking text label so
+/// streaming reasoning deltas can update it in place instead of rebuilding
+/// the whole chat (which caused scroll lag on long conversations).
+pub fn build_thinking_card_with_label(
+    text: &str,
+    duration_s: Option<f64>,
+) -> (gtk4::Box, gtk4::Label) {
     let card = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .css_classes(["tool-card"])
@@ -252,5 +262,5 @@ pub fn build_thinking_card(text: &str, duration_s: Option<f64>) -> gtk4::Box {
         }
     });
 
-    card
+    (card, t_lbl)
 }

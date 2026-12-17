@@ -287,6 +287,7 @@ pub fn open_preferences(
 
     let h_group = adw::PreferencesGroup::builder().title("Агент").build();
 
+    let h_provider_row = adw::EntryRow::builder().title("Провайдер").build();
     let h_model_row = adw::EntryRow::builder().title("Модель").build();
 
     let efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
@@ -316,6 +317,7 @@ pub fn open_preferences(
 
     let h_cwd_row = adw::EntryRow::builder().title("Рабочая директория").build();
 
+    h_group.add(&h_provider_row);
     h_group.add(&h_model_row);
     h_group.add(&h_effort_row);
     h_group.add(&h_approval_row);
@@ -323,6 +325,14 @@ pub fn open_preferences(
     h_group.add(&h_thinking_row);
     h_group.add(&h_cwd_row);
     hermes_page.add(&h_group);
+
+    // Dynamic group: every other scalar key Hermes reports in config.get
+    // ("full") gets an editable row, so new Hermes options are reachable
+    // from the GUI without editing config files by hand.
+    let h_extra_group = adw::PreferencesGroup::builder()
+        .title("Прочее (Hermes)")
+        .build();
+    hermes_page.add(&h_extra_group);
 
     win.add(&conn_page);
     win.add(&app_page);
@@ -333,6 +343,9 @@ pub fn open_preferences(
         let state = state.clone();
         let hl = hermes_loading.clone();
         let hm = h_model_row.clone();
+        let hp = h_provider_row.clone();
+        let h_extra = h_extra_group.clone();
+        let tx_extra = ui_tx.clone();
         let he = h_effort_row.clone();
         let ha = h_approval_row.clone();
         let hf = h_fast_row.clone();
@@ -344,6 +357,18 @@ pub fn open_preferences(
                 return;
             }
             *hl.borrow_mut() = true;
+            if let Some(pr) = cfg_val
+                .get("provider")
+                .and_then(|v| v.as_str())
+                .or_else(|| {
+                    cfg_val
+                        .get("model")
+                        .and_then(|m| m.get("provider"))
+                        .and_then(|v| v.as_str())
+                })
+            {
+                hp.set_text(pr);
+            }
             if let Some(m) = cfg_val.get("model").and_then(|v| v.as_str()).or_else(|| {
                 cfg_val
                     .get("model")
@@ -393,6 +418,7 @@ pub fn open_preferences(
             {
                 hc.set_text(cwd);
             }
+            rebuild_extra_hermes_rows(&h_extra, &cfg_val, tx_extra.clone());
             *hl.borrow_mut() = false;
         })
     };
@@ -402,6 +428,22 @@ pub fn open_preferences(
     let _ = ui_tx.send_blocking(UiCommand::FetchHermesConfig);
 
     // Wire Hermes remote setters
+    let tx_hp = ui_tx.clone();
+    let hl_hp = hermes_loading.clone();
+    h_provider_row.connect_apply(move |r| {
+        if *hl_hp.borrow() {
+            return;
+        }
+        let val = r.text().trim().to_string();
+        if !val.is_empty() {
+            let _ = tx_hp.send_blocking(UiCommand::SetHermesConfig {
+                key: "provider".to_string(),
+                value: serde_json::json!(val),
+            });
+            let _ = tx_hp.send_blocking(UiCommand::FetchModels);
+        }
+    });
+
     let tx_hm = ui_tx.clone();
     let hl_hm = hermes_loading.clone();
     h_model_row.connect_apply(move |r| {
@@ -638,4 +680,122 @@ pub fn open_preferences(
     });
 
     win.present();
+}
+
+/// Flatten scalar leaves of the Hermes "full" config into editable rows.
+/// Keys already covered by dedicated rows above are skipped. Applying a
+/// row sends `config.set` with the dotted path Hermes reported.
+fn rebuild_extra_hermes_rows(
+    group: &adw::PreferencesGroup,
+    cfg: &serde_json::Value,
+    ui_tx: async_channel::Sender<UiCommand>,
+) {
+    use gtk4::prelude::*;
+
+    const SKIP: &[&str] = &[
+        "model",
+        "model.default",
+        "model.provider",
+        "provider",
+        "agent.reasoning_effort",
+        "approvals.mode",
+        "agent.fast",
+        "display.thinking_mode",
+        "terminal.cwd",
+    ];
+
+    fn collect(
+        path: &str,
+        val: &serde_json::Value,
+        depth: usize,
+        out: &mut Vec<(String, serde_json::Value)>,
+    ) {
+        if out.len() >= 40 || depth > 3 {
+            return;
+        }
+        match val {
+            serde_json::Value::Object(map) => {
+                for (k, v) in map {
+                    let p = if path.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{path}.{k}")
+                    };
+                    collect(&p, v, depth + 1, out);
+                }
+            }
+            serde_json::Value::String(_)
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+                if !SKIP.contains(&path) =>
+            {
+                out.push((path.to_string(), val.clone()));
+            }
+            _ => {}
+        }
+    }
+
+    while let Some(c) = group.first_child() {
+        group.remove(&c);
+    }
+
+    let mut leaves = Vec::new();
+    collect("", cfg, 0, &mut leaves);
+
+    for (path_key, value) in leaves {
+        match &value {
+            serde_json::Value::Bool(b) => {
+                let row = adw::SwitchRow::builder()
+                    .title(&path_key)
+                    .active(*b)
+                    .build();
+                let tx = ui_tx.clone();
+                let key = path_key.clone();
+                row.connect_active_notify(move |r| {
+                    let _ = tx.send_blocking(UiCommand::SetHermesConfig {
+                        key: key.clone(),
+                        value: serde_json::json!(r.is_active()),
+                    });
+                });
+                group.add(&row);
+            }
+            serde_json::Value::Number(n) => {
+                let row = adw::EntryRow::builder()
+                    .title(&path_key)
+                    .text(n.to_string())
+                    .build();
+                let tx = ui_tx.clone();
+                let key = path_key.clone();
+                row.connect_apply(move |r| {
+                    let raw = r.text().trim().to_string();
+                    let parsed = raw
+                        .parse::<i64>()
+                        .map(|v| serde_json::json!(v))
+                        .unwrap_or_else(|_| {
+                            raw.parse::<f64>()
+                                .map(|f| serde_json::json!(f))
+                                .unwrap_or_else(|_| serde_json::json!(raw))
+                        });
+                    let _ = tx.send_blocking(UiCommand::SetHermesConfig {
+                        key: key.clone(),
+                        value: parsed,
+                    });
+                });
+                group.add(&row);
+            }
+            serde_json::Value::String(text) => {
+                let row = adw::EntryRow::builder().title(&path_key).text(text).build();
+                let tx = ui_tx.clone();
+                let key = path_key.clone();
+                row.connect_apply(move |r| {
+                    let _ = tx.send_blocking(UiCommand::SetHermesConfig {
+                        key: key.clone(),
+                        value: serde_json::json!(r.text().trim()),
+                    });
+                });
+                group.add(&row);
+            }
+            _ => {}
+        }
+    }
 }

@@ -10,8 +10,8 @@ pub mod welcome;
 pub mod widgets;
 
 use crate::state::{
-    AgentStatus, AppState, BackendEvent, CaptureTarget, ChatMessage, MessageRole, SessionState,
-    ToolCallItem, ToolStatus, UiCommand,
+    AgentStatus, AppState, BackendEvent, CaptureTarget, ChatMessage, ConnectionStatus, MessageRole,
+    SessionState, ToolCallItem, ToolStatus, UiCommand,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,13 +22,19 @@ pub fn handle_backend_event(
     main_win: &main_window::MainWindow,
     spotlight: &spotlight::SpotlightWindow,
     overlay: &overlay::PointerOverlay,
-    _ui_tx: &async_channel::Sender<UiCommand>,
+    ui_tx: &async_channel::Sender<UiCommand>,
 ) {
     match event {
         BackendEvent::ConnectionChanged(status) => {
+            let connected = matches!(status, ConnectionStatus::Connected);
             state.borrow_mut().connection = status;
             main_win.refresh_connection();
             spotlight.refresh_connection();
+            if connected {
+                // Slash popup + model/provider menus are fed by Hermes.
+                let _ = ui_tx.send_blocking(UiCommand::FetchCommandsCatalog);
+                let _ = ui_tx.send_blocking(UiCommand::FetchModels);
+            }
         }
         BackendEvent::SessionsLoaded(sessions) => {
             state.borrow_mut().sessions = sessions;
@@ -600,6 +606,7 @@ pub fn handle_backend_event(
         }
         BackendEvent::CommandsCatalogLoaded(cmds) => {
             state.borrow_mut().slash_commands = cmds;
+            main_win.refresh_slash_popover();
         }
         BackendEvent::SlashOutput { session_id, output } => {
             let is_main = {

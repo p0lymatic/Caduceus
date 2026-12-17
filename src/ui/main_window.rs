@@ -10,7 +10,7 @@ use crate::ui::preferences;
 use crate::ui::skills;
 use crate::ui::tools;
 use crate::ui::welcome;
-use crate::ui::widgets::{build_thinking_card, build_tool_card};
+use crate::ui::widgets::{build_thinking_card_with_label, build_tool_card};
 use base64::Engine;
 use chrono::{DateTime, Local, TimeZone};
 use gtk4::gdk;
@@ -56,10 +56,19 @@ struct MainWindowInner {
     model_lbl: gtk4::Label,
     turn_timer_lbl: gtk4::Label,
     context_ring: gtk4::DrawingArea,
+    context_btn: gtk4::Button,
     send_btn: gtk4::Button,
+    sidebar_page: adw::NavigationPage,
+    sidebar_visible: RefCell<bool>,
     last_rendered_session: RefCell<Option<String>>,
     streaming_body_box: RefCell<Option<gtk4::Box>>,
+    streaming_thinking_label: RefCell<Option<gtk4::Label>>,
+    stream_render_at: RefCell<Option<std::time::Instant>>,
     timer_source: RefCell<Option<glib::SourceId>>,
+    slash_popover: RefCell<Option<gtk4::Popover>>,
+    slash_list: RefCell<Option<gtk4::ListBox>>,
+    last_chat_sig: RefCell<String>,
+    last_sessions_sig: RefCell<String>,
 }
 
 impl MainWindow {
@@ -357,6 +366,9 @@ impl MainWindow {
             .label("")
             .valign(gtk4::Align::Center)
             .visible(false)
+            .width_chars(6)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .xalign(0.5)
             .css_classes(["turn-timer-pill"])
             .build();
         let _ = show_timer;
@@ -377,6 +389,17 @@ impl MainWindow {
             .css_classes(["suggested-action", "circular"])
             .build();
 
+        // Context ring lives in its own flat button next to the model
+        // selector (plus, model, context ring, timer, send). Clicking it
+        // opens a popover above with usage details and a Compact action.
+        let context_btn = gtk4::Button::builder()
+            .child(&context_ring)
+            .valign(gtk4::Align::Center)
+            .visible(show_ctx)
+            .css_classes(["flat", "circular"])
+            .tooltip_text("0%")
+            .build();
+
         let composer_toolbar = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(4)
@@ -384,9 +407,9 @@ impl MainWindow {
             .build();
         composer_toolbar.append(&add_menu_btn);
         composer_toolbar.append(&model_btn);
-        composer_toolbar.append(&toolbar_spacer);
+        composer_toolbar.append(&context_btn);
         composer_toolbar.append(&turn_timer_lbl);
-        composer_toolbar.append(&context_ring);
+        composer_toolbar.append(&toolbar_spacer);
         composer_toolbar.append(&send_btn);
 
         composer_box.append(&input_scroll);
@@ -462,10 +485,19 @@ impl MainWindow {
             model_lbl,
             turn_timer_lbl,
             context_ring: context_ring.clone(),
+            context_btn,
             send_btn,
+            sidebar_page: sidebar_page.clone(),
+            sidebar_visible: RefCell::new(true),
             last_rendered_session: RefCell::new(None),
             streaming_body_box: RefCell::new(None),
+            streaming_thinking_label: RefCell::new(None),
+            stream_render_at: RefCell::new(None),
             timer_source: RefCell::new(None),
+            slash_popover: RefCell::new(None),
+            slash_list: RefCell::new(None),
+            last_chat_sig: RefCell::new(String::new()),
+            last_sessions_sig: RefCell::new(String::new()),
         });
 
         let st_ring = state.clone();
@@ -557,9 +589,21 @@ impl MainWindow {
         add_menu_btn: &gtk4::Button,
         model_btn: &gtk4::Button,
     ) {
-        let split = self.inner.split_view.clone();
+        let mw_side = self.clone();
         toggle_sidebar_btn.connect_clicked(move |_| {
-            split.set_collapsed(!split.is_collapsed());
+            let mut visible = mw_side.inner.sidebar_visible.borrow_mut();
+            *visible = !*visible;
+            if *visible {
+                mw_side
+                    .inner
+                    .split_view
+                    .set_sidebar(Some(&mw_side.inner.sidebar_page));
+            } else {
+                mw_side
+                    .inner
+                    .split_view
+                    .set_sidebar(None::<&adw::NavigationPage>);
+            }
         });
 
         let mw_sk = self.clone();
@@ -571,14 +615,21 @@ impl MainWindow {
             );
         });
 
+        // Tools button opens a "+"-style menu: MCP manager, skills,
+        // agent tools, plugins, context compact, screenshot.
         let mw_tl = self.clone();
-        tools_btn.connect_clicked(move |_| {
-            tools::open_tools_manager(&mw_tl.window, mw_tl.inner.state.clone());
+        tools_btn.connect_clicked(move |btn| {
+            mw_tl.open_tools_menu(btn);
         });
 
         let mw_mod = self.clone();
         model_btn.connect_clicked(move |btn| {
             mw_mod.open_model_popover(btn);
+        });
+
+        let mw_ctx = self.clone();
+        self.inner.context_btn.connect_clicked(move |btn| {
+            mw_ctx.open_context_popover(btn);
         });
 
         let mw_inst = self.clone();
@@ -643,11 +694,17 @@ impl MainWindow {
             *inner_scroll.auto_scroll.borrow_mut() = at_bottom;
         });
 
-        // Placeholder visibility
+        // Placeholder visibility, send-button state (steer vs stop), slash popup
         let buf = self.inner.input_view.buffer();
         let ph = self.inner.input_placeholder.clone();
         buf.connect_changed(move |b| {
             ph.set_visible(b.char_count() == 0);
+        });
+        let mw_buf = self.clone();
+        buf.connect_changed(move |_| {
+            let generating = mw_buf.is_current_generating();
+            mw_buf.update_send_button(generating);
+            mw_buf.refresh_slash_popover();
         });
 
         // Keyboard controller for composer (Enter send, Shift+Enter newline, Esc interrupt, Ctrl+V image)
@@ -655,6 +712,24 @@ impl MainWindow {
         key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let mw_key = self.clone();
         key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            // Slash-command popup navigation takes priority over send.
+            if mw_key.slash_popover_visible() {
+                match key {
+                    gdk::Key::Down | gdk::Key::Up => {
+                        mw_key.move_slash_selection(key == gdk::Key::Down);
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab => {
+                        mw_key.activate_selected_slash();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::Escape => {
+                        mw_key.hide_slash_popover();
+                        return glib::Propagation::Stop;
+                    }
+                    _ => {}
+                }
+            }
             if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
                 if mods.contains(gdk::ModifierType::SHIFT_MASK) {
                     return glib::Propagation::Proceed;
@@ -663,8 +738,10 @@ impl MainWindow {
                 return glib::Propagation::Stop;
             }
             if key == gdk::Key::Escape {
+                let buf = mw_key.inner.input_view.buffer();
+                let empty = buf.char_count() == 0;
                 let is_gen = mw_key.is_current_generating();
-                if is_gen {
+                if is_gen && empty {
                     mw_key.interrupt_current();
                     return glib::Propagation::Stop;
                 }
@@ -935,17 +1012,54 @@ impl MainWindow {
     }
 
     fn send_or_stop(&self) {
-        if self.is_current_generating() {
-            self.interrupt_current();
-            return;
-        }
-
         let buf = self.inner.input_view.buffer();
         let text = buf
             .text(&buf.start_iter(), &buf.end_iter(), false)
             .to_string();
+        let trimmed = text.trim().to_string();
         let atts = self.inner.pending_attachments.borrow().clone();
-        if text.trim().is_empty() && atts.is_empty() {
+        let has_input = !trimmed.is_empty() || !atts.is_empty();
+
+        // Mid-turn steer: while the agent is generating, Enter / the send
+        // button injects the text into the running turn (Hermes
+        // `session.steer`) instead of interrupting it. Stop stays
+        // available with an empty composer (button) or Esc.
+        if self.is_current_generating() {
+            if trimmed.is_empty() {
+                self.interrupt_current();
+                return;
+            }
+            buf.set_text("");
+            self.inner.pending_attachments.borrow_mut().clear();
+            self.refresh_attachments_strip();
+            *self.inner.auto_scroll.borrow_mut() = true;
+            if let Some(lid) = self.inner.state.borrow().main_session_id.clone() {
+                {
+                    let mut st = self.inner.state.borrow_mut();
+                    if let Some(sess) = st.live_sessions.get_mut(&lid) {
+                        sess.messages.push(ChatMessage {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            role: MessageRole::User,
+                            text: trimmed.clone(),
+                            thinking: String::new(),
+                            thinking_duration_s: None,
+                            tools: Vec::new(),
+                            attachments: Vec::new(),
+                            approvals: Vec::new(),
+                            is_streaming: false,
+                        });
+                    }
+                }
+                self.refresh_chat();
+                let _ = self.inner.ui_tx.send_blocking(UiCommand::SteerSession {
+                    live_session_id: lid,
+                    text: trimmed,
+                });
+            }
+            return;
+        }
+
+        if !has_input {
             return;
         }
 
@@ -953,26 +1067,37 @@ impl MainWindow {
         self.inner.pending_attachments.borrow_mut().clear();
         self.refresh_attachments_strip();
         *self.inner.auto_scroll.borrow_mut() = true;
+        self.hide_slash_popover();
+
+        let user_msg = ChatMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            role: MessageRole::User,
+            text: trimmed.clone(),
+            thinking: String::new(),
+            thinking_duration_s: None,
+            tools: Vec::new(),
+            attachments: atts.clone(),
+            approvals: Vec::new(),
+            is_streaming: false,
+        };
 
         let live_id = {
             let mut st = self.inner.state.borrow_mut();
             let lid = st.main_session_id.clone();
-            if let Some(ref id) = lid {
-                if let Some(sess) = st.live_sessions.get_mut(id) {
-                    sess.messages.push(ChatMessage {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        role: MessageRole::User,
-                        text: text.clone(),
-                        thinking: String::new(),
-                        thinking_duration_s: None,
-                        tools: Vec::new(),
-                        attachments: atts.clone(),
-                        approvals: Vec::new(),
-                        is_streaming: false,
-                    });
-                    sess.is_generating = true;
-                    sess.agent_status = AgentStatus::Thinking;
-                    sess.turn_started_at = Some(std::time::Instant::now());
+            match &lid {
+                Some(id) => {
+                    if let Some(sess) = st.live_sessions.get_mut(id) {
+                        sess.messages.push(user_msg);
+                        sess.is_generating = true;
+                        sess.agent_status = AgentStatus::Thinking;
+                        sess.turn_started_at = Some(std::time::Instant::now());
+                    }
+                }
+                None => {
+                    // No session yet: stash the bubble so SessionCreated
+                    // can prepend it (previously never set -> first user
+                    // message of a new chat never rendered).
+                    st.pending_main_user_msg = Some(user_msg);
                 }
             }
             lid
@@ -982,12 +1107,19 @@ impl MainWindow {
             self.refresh_chat();
         }
 
-        let _ = self.inner.ui_tx.send_blocking(UiCommand::SubmitPrompt {
-            live_session_id: live_id,
-            for_spotlight: false,
-            text,
-            attachments: atts,
-        });
+        if trimmed.starts_with('/') {
+            let _ = self.inner.ui_tx.send_blocking(UiCommand::ExecuteSlash {
+                live_session_id: live_id,
+                command: trimmed,
+            });
+        } else {
+            let _ = self.inner.ui_tx.send_blocking(UiCommand::SubmitPrompt {
+                live_session_id: live_id,
+                for_spotlight: false,
+                text: trimmed,
+                attachments: atts,
+            });
+        }
     }
 
     pub fn refresh_connection(&self) {
@@ -1016,6 +1148,24 @@ impl MainWindow {
     }
 
     pub fn refresh_sessions(&self) {
+        {
+            let st = self.inner.state.borrow();
+            let mut sig = format!(
+                "{}|{}",
+                self.inner.search_entry.text(),
+                st.main_session_id.clone().unwrap_or_default()
+            );
+            for s in &st.sessions {
+                sig.push_str(&format!(
+                    "|{}{}{}",
+                    s.stored_id, s.title, s.started_at as i64
+                ));
+            }
+            if *self.inner.last_sessions_sig.borrow() == sig {
+                return;
+            }
+            *self.inner.last_sessions_sig.borrow_mut() = sig;
+        }
         let list = &self.inner.session_list;
         while let Some(c) = list.first_child() {
             list.remove(&c);
@@ -1216,7 +1366,7 @@ impl MainWindow {
             .model_btn
             .set_visible(st.config.appearance.composer_show_model);
         self.inner
-            .context_ring
+            .context_btn
             .set_visible(st.config.appearance.composer_show_context);
         if !st.config.appearance.composer_show_timer {
             self.inner.turn_timer_lbl.set_visible(false);
@@ -1244,6 +1394,7 @@ impl MainWindow {
             })
             .unwrap_or_else(|| "Контекст: 0%".to_string());
         self.inner.context_ring.set_tooltip_text(Some(&tip));
+        self.inner.context_btn.set_tooltip_text(Some(&tip));
         self.inner.context_ring.queue_draw();
     }
 
@@ -1310,9 +1461,7 @@ impl MainWindow {
             self.inner.turn_timer_lbl.set_visible(false);
         } else if is_gen {
             if let Some(t0) = started_at {
-                self.inner
-                    .turn_timer_lbl
-                    .set_label(&format!("{:.1} с", t0.elapsed().as_secs_f64()));
+                self.set_timer_text(&format!("{:.1} с", t0.elapsed().as_secs_f64()));
                 self.inner.turn_timer_lbl.set_visible(true);
             }
             if self.inner.timer_source.borrow().is_none() {
@@ -1327,9 +1476,10 @@ impl MainWindow {
                         if let Some(sess) = active {
                             if sess.is_generating {
                                 if let Some(t0) = sess.turn_started_at {
-                                    mw_t.inner
-                                        .turn_timer_lbl
-                                        .set_label(&format!("{:.1} с", t0.elapsed().as_secs_f64()));
+                                    mw_t.set_timer_text(&format!(
+                                        "{:.1} с",
+                                        t0.elapsed().as_secs_f64()
+                                    ));
                                     mw_t.inner.turn_timer_lbl.set_visible(true);
                                 }
                                 return glib::ControlFlow::Continue;
@@ -1341,7 +1491,7 @@ impl MainWindow {
                 *self.inner.timer_source.borrow_mut() = Some(id);
             }
         } else if let Some(d) = last_dur {
-            self.inner.turn_timer_lbl.set_label(&format!("{d:.1} с"));
+            self.set_timer_text(&format!("{d:.1} с"));
             self.inner.turn_timer_lbl.set_visible(true);
         } else {
             self.inner.turn_timer_lbl.set_visible(false);
@@ -1350,7 +1500,17 @@ impl MainWindow {
 
     fn update_send_button(&self, generating: bool) {
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
-        if generating {
+        let buf = self.inner.input_view.buffer();
+        let has_text = buf.char_count() > 0;
+        if generating && has_text {
+            // Typing during a turn => button sends a mid-turn steer.
+            self.inner.send_btn.set_icon_name("go-next-symbolic");
+            self.inner
+                .send_btn
+                .set_tooltip_text(Some("Отправить без прерывания"));
+            self.inner.send_btn.remove_css_class("destructive-action");
+            self.inner.send_btn.add_css_class("suggested-action");
+        } else if generating {
             self.inner
                 .send_btn
                 .set_icon_name("media-playback-stop-symbolic");
@@ -1362,6 +1522,12 @@ impl MainWindow {
             self.inner.send_btn.set_tooltip_text(Some(tr(lang, "send")));
             self.inner.send_btn.remove_css_class("destructive-action");
             self.inner.send_btn.add_css_class("suggested-action");
+        }
+    }
+
+    fn set_timer_text(&self, text: &str) {
+        if self.inner.turn_timer_lbl.label() != text {
+            self.inner.turn_timer_lbl.set_label(text);
         }
     }
 
@@ -1378,7 +1544,20 @@ impl MainWindow {
         if let (Some(text), Some(body_box)) =
             (text_opt, self.inner.streaming_body_box.borrow().as_ref())
         {
-            render_markdown_into(body_box, &text);
+            // Throttle markdown re-renders: re-parsing the whole growing
+            // message on every token is O(n^2) and lags the UI. The final
+            // full refresh on MessageComplete renders the exact text.
+            let now = std::time::Instant::now();
+            let due = self
+                .inner
+                .stream_render_at
+                .borrow()
+                .map(|t| now.duration_since(t) >= std::time::Duration::from_millis(90))
+                .unwrap_or(true);
+            if due {
+                *self.inner.stream_render_at.borrow_mut() = Some(now);
+                render_markdown_into(body_box, &text);
+            }
             self.scroll_to_bottom_if_enabled();
             return;
         }
@@ -1386,6 +1565,29 @@ impl MainWindow {
     }
 
     pub fn update_streaming_reasoning(&self) {
+        // Hot path during thinking: update the existing label in place.
+        // A full refresh_chat() here rebuilt every message widget on each
+        // delta, which is what made scrolling/streaming lag.
+        let thinking_opt = {
+            let st = self.inner.state.borrow();
+            st.main_session_id
+                .as_ref()
+                .and_then(|sid| st.live_sessions.get(sid))
+                .and_then(|s| s.messages.last())
+                .filter(|m| m.role == MessageRole::Assistant)
+                .map(|m| m.thinking.clone())
+        };
+        if let (Some(text), Some(lbl)) = (
+            thinking_opt,
+            self.inner.streaming_thinking_label.borrow().clone(),
+        ) {
+            let trimmed = text.trim();
+            if lbl.label() != trimmed {
+                lbl.set_label(trimmed);
+            }
+            self.scroll_to_bottom_if_enabled();
+            return;
+        }
         self.refresh_chat();
     }
 
@@ -1397,6 +1599,7 @@ impl MainWindow {
             container.remove(&c);
         }
         *self.inner.streaming_body_box.borrow_mut() = None;
+        *self.inner.streaming_thinking_label.borrow_mut() = None;
 
         let st = self.inner.state.borrow();
         let Some(sid) = st.main_session_id.clone() else {
@@ -1408,6 +1611,42 @@ impl MainWindow {
         let Some(sess) = st.live_sessions.get(&sid) else {
             return;
         };
+
+        // Skip the expensive full rebuild when nothing visible changed
+        // (status/usage events also funnel through refresh_chat).
+        let sig = {
+            let mut h = format!(
+                "{sid}|{}|{}|{}",
+                sess.messages.len(),
+                sess.is_generating,
+                sess.title
+            );
+            for m in &sess.messages {
+                h.push_str(&format!(
+                    "|{}:{:?}:{}:{}:{}:{}/{}:{:?}",
+                    m.id,
+                    m.role,
+                    m.text.len(),
+                    m.thinking.len(),
+                    m.tools.len(),
+                    m.approvals.len(),
+                    m.attachments.len(),
+                    m.is_streaming
+                ));
+                for a in &m.approvals {
+                    h.push_str(&format!("{:?}", a.resolved));
+                }
+                for t in &m.tools {
+                    h.push_str(&format!("{:?}{}", t.status, t.duration_s.unwrap_or(-1.0)));
+                }
+            }
+            h
+        };
+        if *self.inner.last_chat_sig.borrow() == sig {
+            drop(st);
+            return;
+        }
+        *self.inner.last_chat_sig.borrow_mut() = sig;
 
         let msg_count = sess.messages.len();
         for (idx, msg) in sess.messages.iter().enumerate() {
@@ -1464,7 +1703,12 @@ impl MainWindow {
                         .build();
 
                     if !msg.thinking.trim().is_empty() {
-                        row.append(&build_thinking_card(&msg.thinking, msg.thinking_duration_s));
+                        let (card, t_lbl) =
+                            build_thinking_card_with_label(&msg.thinking, msg.thinking_duration_s);
+                        if is_last && msg.is_streaming {
+                            *self.inner.streaming_thinking_label.borrow_mut() = Some(t_lbl);
+                        }
+                        row.append(&card);
                     }
 
                     for tool in &msg.tools {
@@ -1570,6 +1814,428 @@ impl MainWindow {
         self.scroll_to_bottom_if_enabled();
     }
 
+    // ── Context popover (ring click) ────────────────────────────────────
+    fn open_context_popover(&self, anchor: &gtk4::Button) {
+        let pop = gtk4::Popover::new();
+        pop.set_parent(anchor);
+        pop.set_position(gtk4::PositionType::Top);
+
+        let vbox = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(8)
+            .margin_start(10)
+            .margin_end(10)
+            .margin_top(10)
+            .margin_bottom(10)
+            .width_request(260)
+            .build();
+
+        let (usage_line, model_line, live_id) = {
+            let st = self.inner.state.borrow();
+            let usage = st
+                .main_session_id
+                .as_ref()
+                .and_then(|sid| st.live_sessions.get(sid))
+                .map(|s| {
+                    let u = &s.context_usage;
+                    if u.max_tokens > 0 {
+                        format!(
+                            "Контекст: {:.1}k / {:.0}k ({}%)",
+                            u.used_tokens as f64 / 1000.0,
+                            u.max_tokens as f64 / 1000.0,
+                            u.percent
+                        )
+                    } else {
+                        "Контекст: 0%".to_string()
+                    }
+                })
+                .unwrap_or_else(|| "Контекст: 0%".to_string());
+            let model = if st.current_provider.is_empty() {
+                st.current_model.clone()
+            } else if st.current_model.is_empty() {
+                st.current_provider.clone()
+            } else {
+                format!("{} / {}", st.current_provider, st.current_model)
+            };
+            (usage, model, st.main_session_id.clone())
+        };
+
+        vbox.append(
+            &gtk4::Label::builder()
+                .label(&usage_line)
+                .xalign(0.0)
+                .build(),
+        );
+        if !model_line.trim().is_empty() {
+            vbox.append(
+                &gtk4::Label::builder()
+                    .label(&model_line)
+                    .xalign(0.0)
+                    .ellipsize(gtk4::pango::EllipsizeMode::End)
+                    .css_classes(["dim-label"])
+                    .build(),
+            );
+        }
+
+        let compact_btn = gtk4::Button::builder()
+            .label("Компакт")
+            .tooltip_text("Компактировать контекст (session.compress)")
+            .sensitive(live_id.is_some())
+            .css_classes(["suggested-action"])
+            .build();
+        let pop_c = pop.clone();
+        let tx_c = self.inner.ui_tx.clone();
+        compact_btn.connect_clicked(move |_| {
+            pop_c.popdown();
+            if let Some(lid) = &live_id {
+                let _ = tx_c.send_blocking(UiCommand::CompressSession {
+                    live_session_id: lid.clone(),
+                });
+            }
+        });
+        vbox.append(&compact_btn);
+
+        pop.set_child(Some(&vbox));
+        pop.popup();
+    }
+
+    // ── Slash-command popup ─────────────────────────────────────────────
+    fn slash_popover_visible(&self) -> bool {
+        self.inner
+            .slash_popover
+            .borrow()
+            .as_ref()
+            .map(|p| p.is_visible())
+            .unwrap_or(false)
+    }
+
+    fn hide_slash_popover(&self) {
+        if let Some(pop) = self.inner.slash_popover.borrow().as_ref() {
+            pop.popdown();
+        }
+    }
+
+    fn ensure_slash_popover(&self) {
+        if self.inner.slash_popover.borrow().is_some() {
+            return;
+        }
+        let pop = gtk4::Popover::new();
+        pop.set_parent(&self.inner.input_view);
+        pop.set_position(gtk4::PositionType::Top);
+        pop.set_autohide(true);
+
+        let list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::Single)
+            .css_classes(["slash-command-list"])
+            .build();
+        let scroll = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .vscrollbar_policy(gtk4::PolicyType::Automatic)
+            .max_content_height(300)
+            .propagate_natural_height(true)
+            .child(&list)
+            .width_request(520)
+            .build();
+        pop.set_child(Some(&scroll));
+
+        let mw = self.clone();
+        list.connect_row_activated(move |_, row| {
+            let name = row.widget_name().to_string();
+            if !name.is_empty() {
+                mw.complete_slash(&name);
+            }
+        });
+
+        *self.inner.slash_popover.borrow_mut() = Some(pop);
+        *self.inner.slash_list.borrow_mut() = Some(list);
+    }
+
+    pub fn refresh_slash_popover(&self) {
+        let buf = self.inner.input_view.buffer();
+        let text = buf
+            .text(&buf.start_iter(), &buf.end_iter(), false)
+            .to_string();
+        let Some(query) = text.strip_prefix('/') else {
+            self.hide_slash_popover();
+            return;
+        };
+        if text.contains('\n') || query.contains(' ') || query.contains('\t') {
+            self.hide_slash_popover();
+            return;
+        }
+
+        self.ensure_slash_popover();
+
+        let q = query.trim().to_lowercase();
+        let cmds: Vec<crate::state::SlashCommand> = {
+            let st = self.inner.state.borrow();
+            st.slash_commands.clone()
+        };
+        if cmds.is_empty() {
+            // Ask Hermes for its catalog; the popup fills in on arrival
+            // (CommandsCatalogLoaded re-triggers this refresh).
+            let _ = self
+                .inner
+                .ui_tx
+                .send_blocking(UiCommand::FetchCommandsCatalog);
+            self.hide_slash_popover();
+            return;
+        }
+
+        let Some(list) = self.inner.slash_list.borrow().clone() else {
+            return;
+        };
+        while let Some(c) = list.first_child() {
+            list.remove(&c);
+        }
+
+        let mut first_row: Option<gtk4::ListBoxRow> = None;
+        for cmd in cmds.iter().filter(|c| {
+            q.is_empty()
+                || c.name.to_lowercase().starts_with(&q)
+                || c.name.to_lowercase().contains(&q)
+        }) {
+            let row = gtk4::ListBoxRow::new();
+            row.set_widget_name(&cmd.name);
+            let hbox = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(10)
+                .margin_start(8)
+                .margin_end(8)
+                .margin_top(5)
+                .margin_bottom(5)
+                .build();
+            let name_lbl = gtk4::Label::builder()
+                .label(format!("/{}", cmd.name))
+                .xalign(0.0)
+                .css_classes(["heading"])
+                .build();
+            let desc_lbl = gtk4::Label::builder()
+                .label(&cmd.description)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .css_classes(["dim-label"])
+                .build();
+            hbox.append(&name_lbl);
+            hbox.append(&desc_lbl);
+            row.set_child(Some(&hbox));
+            if first_row.is_none() {
+                first_row = Some(row.clone());
+            }
+            list.append(&row);
+        }
+        if let Some(row) = first_row {
+            list.select_row(Some(&row));
+        }
+
+        let pop = self.inner.slash_popover.borrow().clone();
+        if let Some(pop) = pop {
+            if !pop.is_visible() {
+                pop.popup();
+            }
+        }
+    }
+
+    fn move_slash_selection(&self, down: bool) {
+        let Some(list) = self.inner.slash_list.borrow().clone() else {
+            return;
+        };
+        let mut child = list.first_child();
+        let mut rows: Vec<gtk4::ListBoxRow> = Vec::new();
+        while let Some(c) = child {
+            if let Ok(row) = c.clone().downcast::<gtk4::ListBoxRow>() {
+                rows.push(row.clone());
+                child = row.next_sibling();
+            } else {
+                child = c.next_sibling();
+            }
+        }
+        if rows.is_empty() {
+            return;
+        }
+        let cur = list
+            .selected_row()
+            .and_then(|r| rows.iter().position(|x| x == &r))
+            .unwrap_or(0);
+        let next = if down {
+            (cur + 1).min(rows.len() - 1)
+        } else {
+            cur.saturating_sub(1)
+        };
+        list.select_row(Some(&rows[next]));
+    }
+
+    fn activate_selected_slash(&self) {
+        let name = {
+            let list = self.inner.slash_list.borrow();
+            list.as_ref()
+                .and_then(|l| l.selected_row())
+                .map(|r| r.widget_name().to_string())
+                .filter(|n| !n.is_empty())
+        };
+        if let Some(name) = name {
+            self.complete_slash(&name);
+        } else {
+            self.refresh_slash_popover();
+            if let Some(list) = self.inner.slash_list.borrow().clone() {
+                if let Some(row) = list.row_at_index(0) {
+                    let name = row.widget_name().to_string();
+                    self.complete_slash(&name);
+                }
+            }
+        }
+    }
+
+    fn complete_slash(&self, name: &str) {
+        let clean = name.trim().trim_start_matches('/');
+        let buf = self.inner.input_view.buffer();
+        buf.set_text(&format!("/{clean} "));
+        let end = buf.end_iter();
+        buf.select_range(&end, &end);
+        self.hide_slash_popover();
+        self.inner.input_view.grab_focus();
+    }
+
+    fn open_tools_menu(&self, anchor: &gtk4::Button) {
+        let pop = gtk4::Popover::new();
+        pop.set_parent(anchor);
+        pop.set_position(gtk4::PositionType::Bottom);
+
+        let vbox = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(2)
+            .margin_start(6)
+            .margin_end(6)
+            .margin_top(6)
+            .margin_bottom(6)
+            .width_request(260)
+            .build();
+
+        fn menu_row(icon: &str, label: &str, on_click: Rc<dyn Fn()>) -> gtk4::Button {
+            let hbox = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(10)
+                .build();
+            hbox.append(&gtk4::Image::from_icon_name(icon));
+            hbox.append(
+                &gtk4::Label::builder()
+                    .label(label)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .build(),
+            );
+            let btn = gtk4::Button::builder()
+                .child(&hbox)
+                .css_classes(["flat"])
+                .build();
+            btn.connect_clicked(move |_| on_click());
+            btn
+        }
+
+        let pop_sk = pop.clone();
+        let mw_sk = self.clone();
+        vbox.append(&menu_row(
+            "accessories-dictionary-symbolic",
+            "Скиллы",
+            Rc::new(move || {
+                pop_sk.popdown();
+                skills::open_skills_manager(
+                    &mw_sk.window,
+                    mw_sk.inner.state.clone(),
+                    mw_sk.inner.ui_tx.clone(),
+                );
+            }),
+        ));
+
+        let pop_mcp = pop.clone();
+        let mw_mcp = self.clone();
+        vbox.append(&menu_row(
+            "network-server-symbolic",
+            "MCP-серверы",
+            Rc::new(move || {
+                pop_mcp.popdown();
+                tools::open_mcp_manager(
+                    &mw_mcp.window,
+                    mw_mcp.inner.state.clone(),
+                    mw_mcp.inner.ui_tx.clone(),
+                );
+            }),
+        ));
+
+        let pop_tl = pop.clone();
+        let mw_tl2 = self.clone();
+        vbox.append(&menu_row(
+            "preferences-system-symbolic",
+            "Инструменты агента",
+            Rc::new(move || {
+                pop_tl.popdown();
+                tools::open_tools_manager(&mw_tl2.window, mw_tl2.inner.state.clone());
+            }),
+        ));
+
+        let pop_pl = pop.clone();
+        let mw_pl = self.clone();
+        vbox.append(&menu_row(
+            "application-x-executable-symbolic",
+            "Плагины",
+            Rc::new(move || {
+                pop_pl.popdown();
+                tools::open_plugins_manager(
+                    &mw_pl.window,
+                    mw_pl.inner.state.clone(),
+                    mw_pl.inner.ui_tx.clone(),
+                );
+            }),
+        ));
+
+        vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+        let pop_cp = pop.clone();
+        let mw_cp = self.clone();
+        vbox.append(&menu_row(
+            "object-concatenate-symbolic",
+            "Компактировать контекст",
+            Rc::new(move || {
+                pop_cp.popdown();
+                let live_id = mw_cp.inner.state.borrow().main_session_id.clone();
+                if let Some(lid) = live_id {
+                    let _ = mw_cp.inner.ui_tx.send_blocking(UiCommand::CompressSession {
+                        live_session_id: lid,
+                    });
+                }
+            }),
+        ));
+
+        let pop_sh = pop.clone();
+        let mw_sh = self.clone();
+        vbox.append(&menu_row(
+            "camera-photo-symbolic",
+            "Скриншот экрана",
+            Rc::new(move || {
+                pop_sh.popdown();
+                let (max_w, quality) = {
+                    let st = mw_sh.inner.state.borrow();
+                    (
+                        st.config.screenshot.max_width,
+                        st.config.screenshot.jpeg_quality,
+                    )
+                };
+                let _ = mw_sh
+                    .inner
+                    .ui_tx
+                    .send_blocking(UiCommand::CaptureScreenshot {
+                        target: CaptureTarget::MainWindow,
+                        max_width: max_w,
+                        jpeg_quality: quality,
+                    });
+            }),
+        ));
+
+        pop.set_child(Some(&vbox));
+        pop.popup();
+    }
+
     fn open_model_popover(&self, anchor: &gtk4::Button) {
         let pop = gtk4::Popover::new();
         pop.set_parent(anchor);
@@ -1615,47 +2281,187 @@ impl MainWindow {
                     list_box.remove(&c);
                 }
                 let q = search.text().trim().to_lowercase();
-                let (cur, models) = {
+                let (cur, models, cur_provider, providers) = {
                     let st = state.borrow();
-                    (st.current_model.clone(), st.available_models.clone())
+                    (
+                        st.current_model.clone(),
+                        st.available_models.clone(),
+                        st.current_provider.clone(),
+                        st.available_providers.clone(),
+                    )
                 };
-                for m in models
-                    .into_iter()
-                    .filter(|m| q.is_empty() || m.to_lowercase().contains(&q))
-                {
+
+                let make_row = |label_text: &str,
+                                sub: Option<&str>,
+                                selected: bool,
+                                dim: bool,
+                                on_click: Rc<dyn Fn()>|
+                 -> gtk4::Button {
                     let row_box = gtk4::Box::builder()
                         .orientation(gtk4::Orientation::Horizontal)
                         .spacing(8)
                         .build();
-                    let lbl = gtk4::Label::builder()
-                        .label(&m)
+                    let mut lbl_b = gtk4::Label::builder()
+                        .label(label_text)
                         .xalign(0.0)
                         .hexpand(true)
-                        .ellipsize(gtk4::pango::EllipsizeMode::Middle)
-                        .build();
+                        .ellipsize(gtk4::pango::EllipsizeMode::End);
+                    if dim {
+                        lbl_b = lbl_b.css_classes(["dim-label"]);
+                    }
+                    let lbl = lbl_b.build();
                     row_box.append(&lbl);
-                    if m == cur {
+                    if let Some(sub) = sub {
+                        if !sub.is_empty() {
+                            row_box.append(
+                                &gtk4::Label::builder()
+                                    .label(sub)
+                                    .css_classes(["dim-label", "caption"])
+                                    .build(),
+                            );
+                        }
+                    }
+                    if selected {
                         row_box.append(&gtk4::Image::from_icon_name("object-select-symbolic"));
                     }
                     let btn = gtk4::Button::builder()
                         .child(&row_box)
                         .css_classes(["flat"])
                         .build();
-                    let pop_c = pop_r.clone();
-                    let tx_c = ui_tx.clone();
-                    let st_c = state.clone();
-                    let mw_c = mw.clone();
-                    let m_c = m.clone();
-                    btn.connect_clicked(move |_| {
-                        pop_c.popdown();
-                        st_c.borrow_mut().current_model = m_c.clone();
-                        mw_c.refresh_model_selector();
-                        let _ = tx_c.send_blocking(UiCommand::SetHermesConfig {
-                            key: "model".to_string(),
-                            value: serde_json::json!(m_c),
-                        });
-                    });
-                    list_box.append(&btn);
+                    btn.connect_clicked(move |_| on_click());
+                    btn
+                };
+
+                // Provider section (from Hermes model.options providers).
+                if !providers.is_empty() {
+                    list_box.append(
+                        &gtk4::Label::builder()
+                            .label("Провайдер")
+                            .xalign(0.0)
+                            .margin_top(4)
+                            .margin_bottom(2)
+                            .css_classes(["dim-label", "caption"])
+                            .build(),
+                    );
+                    for prov in &providers {
+                        if !q.is_empty()
+                            && !prov.name.to_lowercase().contains(&q)
+                            && !prov.slug.to_lowercase().contains(&q)
+                        {
+                            continue;
+                        }
+                        let slug = prov.slug.clone();
+                        let name = prov.name.clone();
+                        let is_cur = slug == cur_provider;
+                        let sub = if prov.authenticated {
+                            String::new()
+                        } else {
+                            "нет ключа".to_string()
+                        };
+                        let pop_c = pop_r.clone();
+                        let tx_c = ui_tx.clone();
+                        let st_c = state.clone();
+                        let mw_c = mw.clone();
+                        let slug_c = slug.clone();
+                        list_box.append(&make_row(
+                            &name,
+                            Some(&sub),
+                            is_cur,
+                            !prov.authenticated,
+                            Rc::new(move || {
+                                pop_c.popdown();
+                                st_c.borrow_mut().current_provider = slug_c.clone();
+                                mw_c.refresh_model_selector();
+                                let _ = tx_c.send_blocking(UiCommand::SetHermesConfig {
+                                    key: "provider".to_string(),
+                                    value: serde_json::json!(slug_c),
+                                });
+                                let _ = tx_c.send_blocking(UiCommand::FetchModels);
+                            }),
+                        ));
+                    }
+                    list_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+                }
+
+                // Models, grouped by provider when Hermes provided groups.
+                let group_models = |models_in: &[String],
+                                    provider_slug: &str,
+                                    provider_name: &str,
+                                    list_box: &gtk4::Box| {
+                    let mut any = false;
+                    for m in models_in {
+                        if !q.is_empty()
+                            && !m.to_lowercase().contains(&q)
+                            && !provider_name.to_lowercase().contains(&q)
+                        {
+                            continue;
+                        }
+                        if !any {
+                            list_box.append(
+                                &gtk4::Label::builder()
+                                    .label(provider_name)
+                                    .xalign(0.0)
+                                    .margin_top(6)
+                                    .margin_bottom(2)
+                                    .css_classes(["dim-label", "caption"])
+                                    .build(),
+                            );
+                            any = true;
+                        }
+                        let pop_c = pop_r.clone();
+                        let tx_c = ui_tx.clone();
+                        let st_c = state.clone();
+                        let mw_c = mw.clone();
+                        let m_c = m.clone();
+                        let slug_c = provider_slug.to_string();
+                        list_box.append(&make_row(
+                            m,
+                            None,
+                            *m == cur,
+                            false,
+                            Rc::new(move || {
+                                pop_c.popdown();
+                                {
+                                    let mut st = st_c.borrow_mut();
+                                    st.current_model = m_c.clone();
+                                    if !slug_c.is_empty() {
+                                        st.current_provider = slug_c.clone();
+                                    }
+                                }
+                                mw_c.refresh_model_selector();
+                                if !slug_c.is_empty() {
+                                    let _ = tx_c.send_blocking(UiCommand::SetHermesConfig {
+                                        key: "provider".to_string(),
+                                        value: serde_json::json!(slug_c),
+                                    });
+                                }
+                                let _ = tx_c.send_blocking(UiCommand::SetHermesConfig {
+                                    key: "model".to_string(),
+                                    value: serde_json::json!(m_c),
+                                });
+                            }),
+                        ));
+                    }
+                };
+
+                if !providers.is_empty() && providers.iter().any(|pr| !pr.models.is_empty()) {
+                    for prov in &providers {
+                        group_models(&prov.models, &prov.slug, &prov.name, &list_box);
+                    }
+                    // Models outside any provider group (defensive merge).
+                    let grouped: std::collections::HashSet<&str> = providers
+                        .iter()
+                        .flat_map(|pr| pr.models.iter().map(|m| m.as_str()))
+                        .collect();
+                    let rest: Vec<String> = models
+                        .into_iter()
+                        .filter(|m| !grouped.contains(m.as_str()))
+                        .collect();
+                    if !rest.is_empty() {
+                        group_models(&rest, "", "Модели", &list_box);
+                    }
+                } else {
+                    group_models(&models, "", "Модели", &list_box);
                 }
             })
         };

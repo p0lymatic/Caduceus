@@ -530,6 +530,47 @@ pub fn parse_session_list(result: &Value) -> Vec<SessionSummary> {
         .collect()
 }
 
+/// Extract plain text from a transcript row. Hermes may store message
+/// content either as a plain string or as an array of content parts
+/// (`[{"type":"text","text":"..."}]`); the latter used to parse to an
+/// empty string, which made user messages render as empty bubbles.
+pub fn extract_content_text(row: &Value) -> String {
+    fn value_text(v: &Value) -> String {
+        match v {
+            Value::String(s) => s.clone(),
+            Value::Array(parts) => {
+                let mut out = String::new();
+                for part in parts {
+                    out.push_str(&value_text(part));
+                }
+                out
+            }
+            Value::Object(_) => {
+                for key in ["text", "content", "value"] {
+                    if let Some(inner) = v.get(key) {
+                        let t = value_text(inner);
+                        if !t.is_empty() {
+                            return t;
+                        }
+                    }
+                }
+                String::new()
+            }
+            _ => String::new(),
+        }
+    }
+
+    for key in ["text", "content", "message"] {
+        if let Some(v) = row.get(key) {
+            let t = value_text(v);
+            if !t.is_empty() {
+                return t;
+            }
+        }
+    }
+    String::new()
+}
+
 pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
     let Some(arr) = result.get("messages").and_then(|v| v.as_array()) else {
         return Vec::new();
@@ -544,12 +585,7 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
             .get("role")
             .and_then(|v| v.as_str())
             .unwrap_or("assistant");
-        let text = row
-            .get("text")
-            .or_else(|| row.get("content"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let text = extract_content_text(row);
         let reasoning = row
             .get("reasoning")
             .and_then(|v| v.as_str())
@@ -557,7 +593,10 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
             .to_string();
 
         match role_str {
-            "user" => {
+            "user" | "human" => {
+                if text.is_empty() {
+                    continue;
+                }
                 out.push(ChatMessage {
                     id: format!("hist-{idx}"),
                     role: MessageRole::User,
@@ -1282,5 +1321,25 @@ mod tests {
             IncomingFrame::ServerRequest { id, request: ServerRequest::Approval(a) }
             if id == "srq-1" && a.request_id == "r1" && a.command == "rm -rf /tmp/x"
         ));
+    }
+
+    #[test]
+    fn test_transcript_user_content_parts() {
+        let val = json!({
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "привет"}]},
+                {"role": "human", "text": "ещё"},
+                {"role": "user", "content": ""},
+                {"role": "assistant", "content": [{"type": "text", "text": "ответ"}]}
+            ]
+        });
+        let msgs = parse_transcript_messages(&val);
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[0].role, MessageRole::User);
+        assert_eq!(msgs[0].text, "привет");
+        assert_eq!(msgs[1].role, MessageRole::User);
+        assert_eq!(msgs[1].text, "ещё");
+        assert_eq!(msgs[2].role, MessageRole::Assistant);
+        assert_eq!(msgs[2].text, "ответ");
     }
 }
