@@ -109,6 +109,43 @@ pub struct ChatMessage {
 }
 
 #[derive(Debug, Clone)]
+pub struct ProviderOption {
+    pub slug: String,
+    pub name: String,
+    pub models: Vec<String>,
+    pub is_current: bool,
+    pub authenticated: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SlashCommand {
+    pub name: String,
+    pub description: String,
+    pub category: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpServerRow {
+    pub name: String,
+    pub transport: String,
+    pub url: Option<String>,
+    pub command: Option<String>,
+    pub enabled: bool,
+    pub status: String,
+    pub tools_count: usize,
+    pub source: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct PluginRow {
+    pub name: String,
+    pub key: String,
+    pub version: String,
+    pub enabled: bool,
+    pub description: String,
+}
+
+#[derive(Debug, Clone)]
 pub enum UiCommand {
     FetchSessions,
     CreateSession {
@@ -155,6 +192,35 @@ pub enum UiCommand {
     SetHermesConfig {
         key: String,
         value: serde_json::Value,
+    },
+    CompressSession {
+        live_session_id: String,
+    },
+    SteerSession {
+        live_session_id: String,
+        text: String,
+    },
+    ExecuteSlash {
+        live_session_id: Option<String>,
+        command: String,
+    },
+    FetchCommandsCatalog,
+    FetchMcpServers,
+    TestMcpServer {
+        name: String,
+    },
+    AddMcpServer {
+        name: String,
+        config: serde_json::Value,
+    },
+    RemoveMcpServer {
+        name: String,
+    },
+    ReloadMcp,
+    FetchPlugins,
+    TogglePlugin {
+        key: String,
+        enable: bool,
     },
     Reconnect(Config),
     UpdateConfig(Config),
@@ -270,6 +336,26 @@ pub enum BackendEvent {
         current_model: String,
         models: Vec<String>,
     },
+    ProvidersLoaded {
+        current_provider: String,
+        current_model: String,
+        providers: Vec<ProviderOption>,
+    },
+    CommandsCatalogLoaded(Vec<SlashCommand>),
+    SlashOutput {
+        session_id: String,
+        output: String,
+    },
+    SessionCompressed {
+        session_id: String,
+        message: String,
+    },
+    McpServersLoaded(Vec<McpServerRow>),
+    McpActionResult {
+        message: String,
+        ok: bool,
+    },
+    PluginsLoaded(Vec<PluginRow>),
     ToolsLoaded(Vec<(String, Vec<String>)>),
     BrandIconsReady,
     ShowPointer {
@@ -312,6 +398,12 @@ pub struct AppState {
     pub hermes_remote_config: serde_json::Value,
     pub current_model: String,
     pub available_models: Vec<String>,
+    pub current_provider: String,
+    pub available_providers: Vec<ProviderOption>,
+    pub slash_commands: Vec<SlashCommand>,
+    pub mcp_servers: Vec<McpServerRow>,
+    pub plugins: Vec<PluginRow>,
+    pub pending_main_user_msg: Option<ChatMessage>,
     pub agent_tools: Vec<(String, Vec<String>)>,
 }
 
@@ -329,6 +421,12 @@ impl AppState {
             hermes_remote_config: serde_json::Value::Null,
             current_model: String::new(),
             available_models: Vec::new(),
+            current_provider: String::new(),
+            available_providers: Vec::new(),
+            slash_commands: Vec::new(),
+            mcp_servers: Vec::new(),
+            plugins: Vec::new(),
+            pending_main_user_msg: None,
             agent_tools: Vec::new(),
         }
     }

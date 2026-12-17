@@ -1,13 +1,18 @@
 use crate::config::{normalize_ws_url, AgentKind, Config, HermesInstance};
 use crate::protocol::{
-    build_approval_respond, build_client_capabilities, build_config_get, build_config_set,
-    build_file_attach, build_image_attach_bytes, build_model_options, build_ping,
-    build_prompt_submit, build_server_request_reply, build_session_active_list,
-    build_session_close, build_session_create, build_session_delete, build_session_interrupt,
-    build_session_list, build_session_resume, build_session_title, build_skills_manage,
-    build_skills_reload, parse_coalesced_frames, parse_context_usage, parse_model_options,
-    parse_session_list, parse_skills_list, parse_skills_search, parse_tools_map,
-    parse_transcript_messages, GatewayEvent, IncomingFrame, JsonRpcRequest, ServerRequest,
+    apply_mcp_servers_status, build_approval_respond, build_client_capabilities,
+    build_commands_catalog, build_config_get, build_config_set, build_file_attach,
+    build_image_attach_bytes, build_mcp_servers_add, build_mcp_servers_list,
+    build_mcp_servers_remove, build_mcp_servers_status, build_mcp_servers_test,
+    build_model_options, build_ping, build_plugins_list, build_plugins_manage_toggle,
+    build_prompt_submit, build_reload_mcp, build_server_request_reply, build_session_active_list,
+    build_session_close, build_session_compress, build_session_create, build_session_delete,
+    build_session_interrupt, build_session_list, build_session_resume, build_session_steer,
+    build_session_title, build_skills_manage, build_skills_reload, build_slash_exec,
+    parse_coalesced_frames, parse_commands_catalog, parse_context_usage, parse_mcp_servers_list,
+    parse_model_options, parse_model_options_full, parse_plugins_list, parse_session_list,
+    parse_skills_list, parse_skills_search, parse_tools_map, parse_transcript_messages,
+    GatewayEvent, IncomingFrame, JsonRpcRequest, ServerRequest,
 };
 use crate::screenshot;
 use crate::state::{Attachment, BackendEvent, ConnectionStatus, UiCommand};
@@ -64,6 +69,23 @@ enum PendingRpc {
         key: String,
     },
     ModelOptions,
+    CommandsCatalog,
+    SessionCompress {
+        session_id: String,
+    },
+    SessionSteer {
+        session_id: String,
+    },
+    SlashExec {
+        session_id: String,
+    },
+    McpServersList,
+    McpServersStatus,
+    McpAction {
+        refresh_list: bool,
+    },
+    PluginsList,
+    PluginsToggle,
     AttachBeforePrompt,
     SimpleAck,
 }
@@ -452,6 +474,30 @@ where
         &mut pending,
         &out_tx,
     );
+    send_rpc(
+        build_commands_catalog(&next_id("cmds")),
+        PendingRpc::CommandsCatalog,
+        &mut pending,
+        &out_tx,
+    );
+    send_rpc(
+        build_mcp_servers_list(&next_id("mcplist")),
+        PendingRpc::McpServersList,
+        &mut pending,
+        &out_tx,
+    );
+    send_rpc(
+        build_mcp_servers_status(&next_id("mcpstat")),
+        PendingRpc::McpServersStatus,
+        &mut pending,
+        &out_tx,
+    );
+    send_rpc(
+        build_plugins_list(&next_id("pluglist")),
+        PendingRpc::PluginsList,
+        &mut pending,
+        &out_tx,
+    );
 
     let mut ping_interval = tokio::time::interval(Duration::from_secs(15));
     ping_interval.tick().await;
@@ -657,6 +703,126 @@ where
                                 send_rpc(
                                     build_config_set(&next_id("cfgset"), &key, value),
                                     PendingRpc::HermesConfigSet { key },
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::CompressSession { live_session_id } => {
+                                send_rpc(
+                                    build_session_compress(&next_id("compress"), &live_session_id),
+                                    PendingRpc::SessionCompress {
+                                        session_id: live_session_id,
+                                    },
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::SteerSession {
+                                live_session_id,
+                                text,
+                            } => {
+                                send_rpc(
+                                    build_session_steer(&next_id("steer"), &live_session_id, &text),
+                                    PendingRpc::SessionSteer {
+                                        session_id: live_session_id,
+                                    },
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::ExecuteSlash {
+                                live_session_id,
+                                command,
+                            } => {
+                                if let Some(lid) = live_session_id {
+                                    send_rpc(
+                                        build_slash_exec(&next_id("slash"), &lid, &command),
+                                        PendingRpc::SlashExec { session_id: lid },
+                                        &mut pending,
+                                        &out_tx,
+                                    );
+                                } else {
+                                    let req = build_session_create(&next_id("create"));
+                                    let line = req.to_json_line();
+                                    if debug_ws {
+                                        eprintln!("[WS ->] {line}");
+                                    }
+                                    pending.insert(
+                                        req.id,
+                                        PendingRpc::SessionCreate {
+                                            for_spotlight: false,
+                                            pending_prompt: Some((command, Vec::new())),
+                                        },
+                                    );
+                                    let _ = out_tx.send(line);
+                                }
+                            }
+                            UiCommand::FetchCommandsCatalog => {
+                                send_rpc(
+                                    build_commands_catalog(&next_id("cmds")),
+                                    PendingRpc::CommandsCatalog,
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::FetchMcpServers => {
+                                send_rpc(
+                                    build_mcp_servers_list(&next_id("mcplist")),
+                                    PendingRpc::McpServersList,
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                                send_rpc(
+                                    build_mcp_servers_status(&next_id("mcpstat")),
+                                    PendingRpc::McpServersStatus,
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::TestMcpServer { name } => {
+                                send_rpc(
+                                    build_mcp_servers_test(&next_id("mcptest"), &name),
+                                    PendingRpc::McpAction { refresh_list: true },
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::AddMcpServer { name, config } => {
+                                send_rpc(
+                                    build_mcp_servers_add(&next_id("mcpadd"), &name, config),
+                                    PendingRpc::McpAction { refresh_list: true },
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::RemoveMcpServer { name } => {
+                                send_rpc(
+                                    build_mcp_servers_remove(&next_id("mcprm"), &name),
+                                    PendingRpc::McpAction { refresh_list: true },
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::ReloadMcp => {
+                                send_rpc(
+                                    build_reload_mcp(&next_id("mcpreload")),
+                                    PendingRpc::McpAction { refresh_list: true },
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::FetchPlugins => {
+                                send_rpc(
+                                    build_plugins_list(&next_id("pluglist")),
+                                    PendingRpc::PluginsList,
+                                    &mut pending,
+                                    &out_tx,
+                                );
+                            }
+                            UiCommand::TogglePlugin { key, enable } => {
+                                send_rpc(
+                                    build_plugins_manage_toggle(&next_id("plugtog"), &key, enable),
+                                    PendingRpc::PluginsToggle,
                                     &mut pending,
                                     &out_tx,
                                 );
@@ -967,6 +1133,102 @@ async fn handle_incoming_frame(
                             models,
                         })
                         .await;
+                    let (current_provider, current_model_full, providers) =
+                        parse_model_options_full(&val);
+                    let _ = ev_tx
+                        .send(BackendEvent::ProvidersLoaded {
+                            current_provider,
+                            current_model: current_model_full,
+                            providers,
+                        })
+                        .await;
+                }
+                PendingRpc::CommandsCatalog => {
+                    let cmds = parse_commands_catalog(&val);
+                    let _ = ev_tx.send(BackendEvent::CommandsCatalogLoaded(cmds)).await;
+                }
+                PendingRpc::SessionCompress { session_id } => {
+                    let msg = val
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Context compacted")
+                        .to_string();
+                    let _ = ev_tx
+                        .send(BackendEvent::SessionCompressed {
+                            session_id,
+                            message: msg,
+                        })
+                        .await;
+                }
+                PendingRpc::SessionSteer { .. } => {}
+                PendingRpc::SlashExec { session_id } => {
+                    let output = val
+                        .get("output")
+                        .or_else(|| val.get("notice"))
+                        .or_else(|| val.get("warning"))
+                        .or_else(|| val.get("display"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if !output.is_empty() {
+                        let _ = ev_tx
+                            .send(BackendEvent::SlashOutput { session_id, output })
+                            .await;
+                    } else if let Some(msg) = val.get("message").and_then(|v| v.as_str()) {
+                        let req = build_prompt_submit(&next_id("prompt"), &session_id, msg);
+                        let line = req.to_json_line();
+                        pending.insert(req.id, PendingRpc::SimpleAck);
+                        let _ = out_tx.send(line);
+                    }
+                }
+                PendingRpc::McpServersList => {
+                    let rows = parse_mcp_servers_list(&val);
+                    let _ = ev_tx.send(BackendEvent::McpServersLoaded(rows)).await;
+                }
+                PendingRpc::McpServersStatus => {
+                    // Status is merged in UI or refreshed via list+status; trigger list if needed
+                    let rows = parse_mcp_servers_list(&val);
+                    if !rows.is_empty() {
+                        let _ = ev_tx.send(BackendEvent::McpServersLoaded(rows)).await;
+                    }
+                    let _ = apply_mcp_servers_status;
+                }
+                PendingRpc::McpAction { refresh_list } => {
+                    let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let message = val
+                        .get("error")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| {
+                            if let Some(tools) = val.get("tools").and_then(|v| v.as_array()) {
+                                format!("OK ({} tools)", tools.len())
+                            } else {
+                                "OK".to_string()
+                            }
+                        });
+                    let _ = ev_tx
+                        .send(BackendEvent::McpActionResult { message, ok })
+                        .await;
+                    if refresh_list {
+                        let req1 = build_mcp_servers_list(&next_id("mcplist"));
+                        let line1 = req1.to_json_line();
+                        pending.insert(req1.id, PendingRpc::McpServersList);
+                        let _ = out_tx.send(line1);
+                        let req2 = build_mcp_servers_status(&next_id("mcpstat"));
+                        let line2 = req2.to_json_line();
+                        pending.insert(req2.id, PendingRpc::McpServersStatus);
+                        let _ = out_tx.send(line2);
+                    }
+                }
+                PendingRpc::PluginsList => {
+                    let rows = parse_plugins_list(&val);
+                    let _ = ev_tx.send(BackendEvent::PluginsLoaded(rows)).await;
+                }
+                PendingRpc::PluginsToggle => {
+                    let req = build_plugins_list(&next_id("pluglist"));
+                    let line = req.to_json_line();
+                    pending.insert(req.id, PendingRpc::PluginsList);
+                    let _ = out_tx.send(line);
                 }
             }
         }

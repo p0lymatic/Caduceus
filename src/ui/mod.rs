@@ -42,15 +42,28 @@ pub fn handle_backend_event(
         } => {
             {
                 let mut st = state.borrow_mut();
+                let mut messages = Vec::new();
+                let mut is_generating = false;
+                let mut agent_status = AgentStatus::Idle;
+                let mut turn_started_at = None;
+                if !for_spotlight {
+                    if let Some(pending_msg) = st.pending_main_user_msg.take() {
+                        messages.push(pending_msg);
+                        is_generating = true;
+                        agent_status = AgentStatus::Thinking;
+                        turn_started_at = Some(std::time::Instant::now());
+                    }
+                }
                 st.live_sessions.insert(
                     live_id.clone(),
                     SessionState {
                         live_id: live_id.clone(),
                         stored_id,
                         title,
-                        messages: Vec::new(),
-                        agent_status: AgentStatus::Idle,
-                        is_generating: false,
+                        messages,
+                        agent_status,
+                        is_generating,
+                        turn_started_at,
                         ..Default::default()
                     },
                 );
@@ -225,7 +238,7 @@ pub fn handle_backend_event(
                 (is_main, is_spot)
             };
             if is_main {
-                main_win.refresh_chat();
+                main_win.update_streaming_reasoning();
             }
             if is_spot {
                 spotlight.refresh_status_only();
@@ -561,6 +574,85 @@ pub fn handle_backend_event(
                 }
             }
             main_win.refresh_model_selector();
+        }
+        BackendEvent::ProvidersLoaded {
+            current_provider,
+            current_model,
+            providers,
+        } => {
+            {
+                let mut st = state.borrow_mut();
+                if !current_provider.is_empty() {
+                    st.current_provider = current_provider;
+                }
+                if !current_model.is_empty() {
+                    st.current_model = current_model;
+                }
+                if !providers.is_empty() {
+                    st.available_providers = providers;
+                }
+            }
+            main_win.refresh_model_selector();
+        }
+        BackendEvent::CommandsCatalogLoaded(cmds) => {
+            state.borrow_mut().slash_commands = cmds;
+        }
+        BackendEvent::SlashOutput { session_id, output } => {
+            let is_main = {
+                let mut st = state.borrow_mut();
+                let is_main = st.main_session_id.as_deref() == Some(&session_id);
+                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    sess.messages.push(ChatMessage {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        role: MessageRole::Assistant,
+                        text: output,
+                        thinking: String::new(),
+                        thinking_duration_s: None,
+                        tools: Vec::new(),
+                        attachments: Vec::new(),
+                        approvals: Vec::new(),
+                        is_streaming: false,
+                    });
+                }
+                is_main
+            };
+            if is_main {
+                main_win.refresh_chat();
+            }
+        }
+        BackendEvent::SessionCompressed {
+            session_id,
+            message,
+        } => {
+            let is_main = {
+                let mut st = state.borrow_mut();
+                let is_main = st.main_session_id.as_deref() == Some(&session_id);
+                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    sess.messages.push(ChatMessage {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        role: MessageRole::Assistant,
+                        text: message,
+                        thinking: String::new(),
+                        thinking_duration_s: None,
+                        tools: Vec::new(),
+                        attachments: Vec::new(),
+                        approvals: Vec::new(),
+                        is_streaming: false,
+                    });
+                }
+                is_main
+            };
+            if is_main {
+                main_win.refresh_chat();
+                main_win.refresh_usage();
+            }
+        }
+        BackendEvent::McpServersLoaded(rows) => {
+            state.borrow_mut().mcp_servers = rows;
+        }
+        BackendEvent::McpActionResult { .. } => {}
+        BackendEvent::PluginsLoaded(rows) => {
+            state.borrow_mut().plugins = rows;
         }
         BackendEvent::ToolsLoaded(tools) => {
             state.borrow_mut().agent_tools = tools;
