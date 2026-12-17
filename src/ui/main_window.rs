@@ -1372,6 +1372,10 @@ impl MainWindow {
         self.refresh_chat();
     }
 
+    pub fn update_streaming_reasoning(&self) {
+        self.refresh_chat();
+    }
+
     pub fn refresh_chat(&self) {
         self.refresh_status_only();
 

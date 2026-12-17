@@ -1,6 +1,6 @@
 use crate::state::{
-    ApprovalItem, ChatMessage, ContextUsage, MessageRole, SessionSummary, SkillCategory,
-    SkillSearchHit, ToolCallItem, ToolStatus,
+    ApprovalItem, ChatMessage, ContextUsage, McpServerRow, MessageRole, PluginRow, ProviderOption,
+    SessionSummary, SkillCategory, SkillSearchHit, SlashCommand, ToolCallItem, ToolStatus,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -893,6 +893,308 @@ pub fn parse_model_options(val: &Value) -> (String, Vec<String>) {
 
 pub fn build_model_options(id: &str) -> JsonRpcRequest {
     JsonRpcRequest::new(id, "model.options", json!({}))
+}
+
+pub fn parse_model_options_full(val: &Value) -> (String, String, Vec<ProviderOption>) {
+    let current_model = val
+        .get("model")
+        .or_else(|| val.get("current_model"))
+        .or_else(|| val.get("current"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let current_provider = val
+        .get("provider")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let mut providers = Vec::new();
+    if let Some(arr) = val.get("providers").and_then(|v| v.as_array()) {
+        for p in arr {
+            let slug = p
+                .get("slug")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let name = p
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&slug)
+                .to_string();
+            if slug.is_empty() && name.is_empty() {
+                continue;
+            }
+            let is_current = p
+                .get("is_current")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let authenticated = p
+                .get("authenticated")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            let mut models = Vec::new();
+            let mut push_unique = |m: &str| {
+                let t = m.trim();
+                if !t.is_empty() && !models.iter().any(|x| x == t) {
+                    models.push(t.to_string());
+                }
+            };
+            if let Some(feat) = p.get("featured_models").and_then(|v| v.as_array()) {
+                for m in feat {
+                    if let Some(s) = m.as_str() {
+                        push_unique(s);
+                    }
+                }
+            }
+            if let Some(all) = p.get("models").and_then(|v| v.as_array()) {
+                for m in all {
+                    if let Some(s) = m.as_str() {
+                        push_unique(s);
+                    }
+                }
+            }
+            providers.push(ProviderOption {
+                slug,
+                name,
+                models,
+                is_current,
+                authenticated,
+            });
+        }
+    }
+    (current_provider, current_model, providers)
+}
+
+pub fn build_session_compress(id: &str, session_id: &str) -> JsonRpcRequest {
+    JsonRpcRequest::new(id, "session.compress", json!({ "session_id": session_id }))
+}
+
+pub fn build_session_steer(id: &str, session_id: &str, text: &str) -> JsonRpcRequest {
+    JsonRpcRequest::new(
+        id,
+        "session.steer",
+        json!({ "session_id": session_id, "text": text }),
+    )
+}
+
+pub fn build_commands_catalog(id: &str) -> JsonRpcRequest {
+    JsonRpcRequest::new(id, "commands.catalog", json!({}))
+}
+
+pub fn parse_commands_catalog(val: &Value) -> Vec<SlashCommand> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    if let Some(cats) = val.get("categories").and_then(|v| v.as_array()) {
+        for cat in cats {
+            let cat_name = cat
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("general")
+                .to_string();
+            if let Some(pairs) = cat.get("pairs").and_then(|v| v.as_array()) {
+                for pair in pairs {
+                    if let Some(arr) = pair.as_array() {
+                        let name = arr
+                            .first()
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim_start_matches('/')
+                            .to_string();
+                        let desc = arr
+                            .get(1)
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if !name.is_empty() && seen.insert(name.clone()) {
+                            out.push(SlashCommand {
+                                name,
+                                description: desc,
+                                category: cat_name.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(cmds) = val.get("commands").and_then(|v| v.as_object()) {
+        for (raw_name, meta) in cmds {
+            let name = raw_name.trim_start_matches('/').to_string();
+            if !name.is_empty() && seen.insert(name.clone()) {
+                let desc = meta
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let cat = meta
+                    .get("category")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("general")
+                    .to_string();
+                out.push(SlashCommand {
+                    name,
+                    description: desc,
+                    category: cat,
+                });
+            }
+        }
+    }
+
+    out
+}
+
+pub fn build_slash_exec(id: &str, session_id: &str, command: &str) -> JsonRpcRequest {
+    JsonRpcRequest::new(
+        id,
+        "slash.exec",
+        json!({ "session_id": session_id, "command": command }),
+    )
+}
+
+pub fn build_mcp_servers_list(id: &str) -> JsonRpcRequest {
+    JsonRpcRequest::new(id, "mcp.servers.list", json!({}))
+}
+
+pub fn build_mcp_servers_status(id: &str) -> JsonRpcRequest {
+    JsonRpcRequest::new(id, "mcp.servers.status", json!({}))
+}
+
+pub fn build_mcp_servers_test(id: &str, name: &str) -> JsonRpcRequest {
+    JsonRpcRequest::new(id, "mcp.servers.test", json!({ "name": name }))
+}
+
+pub fn build_mcp_servers_add(id: &str, name: &str, config: Value) -> JsonRpcRequest {
+    JsonRpcRequest::new(id, "mcp.servers.add", json!({ "name": name, "config": config }))
+}
+
+pub fn build_mcp_servers_remove(id: &str, name: &str) -> JsonRpcRequest {
+    JsonRpcRequest::new(id, "mcp.servers.remove", json!({ "name": name }))
+}
+
+pub fn build_reload_mcp(id: &str) -> JsonRpcRequest {
+    JsonRpcRequest::new(id, "reload.mcp", json!({}))
+}
+
+pub fn parse_mcp_servers_list(val: &Value) -> Vec<McpServerRow> {
+    val.get("servers")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| {
+                    let name = s.get("name")?.as_str()?.to_string();
+                    let transport = s
+                        .get("transport")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("stdio")
+                        .to_string();
+                    let url = s.get("url").and_then(|v| v.as_str()).map(|x| x.to_string());
+                    let command = s
+                        .get("command")
+                        .and_then(|v| v.as_str())
+                        .map(|x| x.to_string());
+                    let enabled = s.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let source = s
+                        .get("source")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("config")
+                        .to_string();
+                    let tools_count = s
+                        .get("tools")
+                        .and_then(|v| v.as_array())
+                        .map(|a| a.len())
+                        .unwrap_or(0);
+                    Some(McpServerRow {
+                        name,
+                        transport,
+                        url,
+                        command,
+                        enabled,
+                        status: if enabled {
+                            "configured".to_string()
+                        } else {
+                            "disabled".to_string()
+                        },
+                        tools_count,
+                        source,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn apply_mcp_servers_status(rows: &mut [McpServerRow], val: &Value) {
+    let Some(arr) = val.get("servers").and_then(|v| v.as_array()) else {
+        return;
+    };
+    for st in arr {
+        let Some(name) = st.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if let Some(row) = rows.iter_mut().find(|r| r.name == name) {
+            if let Some(s) = st.get("status").and_then(|v| v.as_str()) {
+                row.status = s.to_string();
+            }
+            if let Some(t) = st.get("tools").and_then(|v| v.as_u64()) {
+                row.tools_count = t as usize;
+            }
+            if let Some(d) = st.get("disabled").and_then(|v| v.as_bool()) {
+                row.enabled = !d;
+            }
+        }
+    }
+}
+
+pub fn build_plugins_list(id: &str) -> JsonRpcRequest {
+    JsonRpcRequest::new(id, "plugins.list", json!({}))
+}
+
+pub fn build_plugins_manage_toggle(id: &str, key: &str, enable: bool) -> JsonRpcRequest {
+    JsonRpcRequest::new(
+        id,
+        "plugins.manage",
+        json!({ "action": "toggle", "key": key, "enable": enable }),
+    )
+}
+
+pub fn parse_plugins_list(val: &Value) -> Vec<PluginRow> {
+    val.get("plugins")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| {
+                    let name = p.get("name")?.as_str()?.to_string();
+                    let key = p
+                        .get("key")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&name)
+                        .to_string();
+                    let version = p
+                        .get("version")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let enabled = p.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let description = p
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    Some(PluginRow {
+                        name,
+                        key,
+                        version,
+                        enabled,
+                        description,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn build_session_active_list(id: &str) -> JsonRpcRequest {
