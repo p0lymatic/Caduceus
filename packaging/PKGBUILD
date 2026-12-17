@@ -1,0 +1,25 @@
+pkgname=caduceus-bleeding-edge
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Caduceus Bleeding-edge, a native desktop companion for AI agents"
+arch=('x86_64')
+url="https://github.com/p0lymatic/Caduceus"
+license=('Apache-2.0')
+depends=('gtk4' 'libadwaita')
+makedepends=('rust')
+source=("caduceus-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/caduceus"
+  cargo build --release --locked
+}
+
+package() {
+  cd "$srcdir/caduceus"
+  install -Dm755 target/release/caduceus "$pkgdir/usr/bin/caduceus"
+  install -Dm644 assets/poly.caduceus.app.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/poly.caduceus.app.svg"
+  install -Dm644 packaging/poly.caduceus.app.desktop \
+    "$pkgdir/usr/share/applications/poly.caduceus.app.desktop"
+}
