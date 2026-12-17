@@ -1,63 +1,81 @@
-# Caduceus
+<div align="center">
+  <img src="assets/poly.caduceus.app.svg" alt="Caduceus logo" width="112" height="112">
+  <h1>Caduceus</h1>
+  <p><strong>A native desktop companion for AI agents — built for GNOME and Wayland.</strong></p>
 
-**Caduceus** is a fast, native **Rust + GTK4 + libadwaita** desktop client for [Hermes Agent](https://github.com/NousResearch/hermes-agent), built specifically for **GNOME on Wayland (Mutter)**.
+  <p>
+    <a href="https://github.com/p0lymatic/Caduceus"><img src="https://img.shields.io/badge/platform-Linux-6c8cff?logo=linux&logoColor=white" alt="Linux"></a>
+    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white" alt="Rust 2021"></a>
+    <a href="https://www.gtk.org/"><img src="https://img.shields.io/badge/GTK-4-4a86cf?logo=gtk&logoColor=white" alt="GTK 4"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="Apache 2.0 license"></a>
+  </p>
+</div>
 
-It ships as a single lightweight binary (`caduceus`) with a background daemon and three integrated surfaces:
+**Caduceus** is a lightweight Rust desktop app for chatting with **Hermes Agent**, **OpenClaw**, and agents that speak **ACP**. It brings a full chat window, a keyboard-first quick launcher, and a click-through pointer overlay together in one native app.
 
-1. **Desktop Chat Window** — session management, streaming Markdown with syntax-friendly code blocks and copy buttons, collapsible `Thinking` and `Tool Call` sections, inline action approval cards, clipboard/drag-and-drop attachments, and portal screenshots.
-2. **Spotlight Quick Launcher (`Ctrl+Space`)** — a frameless, jump-free overlay bar above any window with instant prompt submission, one-key screenshot toggle (`Ctrl+S`), and seamless handoff (`Ctrl+O`) into the main window.
-3. **Click-Through Pointer Overlay** — a transparent fullscreen Cairo overlay driven by a built-in Streamable HTTP MCP server (`point_at` / `clear_pointer`), allowing the agent to visually highlight elements on your screen while clicks pass straight through.
+No Electron, no X11 workarounds, and no simulated mouse or keyboard input. Caduceus is designed around GTK4, libadwaita, and GNOME on Wayland.
 
----
+## What you can do
 
-## Design Principles
-
-- **Native GNOME / Wayland first:** No Electron, no `wlr-layer-shell`, no X11 hacks, no `uinput` emulation.
-- **System theme integration:** Respects your active GTK4 / `libadwaita` palette (including custom themes) and supports user overrides via `~/.config/caduceus/style.css`.
-- **Zero-Noise UI:** Clean, dense, distraction-free layout with standard Adwaita symbolic icons.
-
----
+- **Work with agent sessions:** browse conversations, stream responses, inspect tool calls and thinking, and approve actions from the chat window.
+- **Get to a prompt quickly:** open Spotlight from a keyboard shortcut, send a prompt, attach a desktop screenshot, and move the conversation into the main window when you need more room.
+- **Connect the way you work:** use Hermes Agent or OpenClaw over WebSocket, or launch a local ACP-compatible agent.
+- **Manage your agent setup:** choose providers and models, use slash commands, and manage skills, tools, and plugins supported by the connected agent.
+- **Point things out on screen:** let an agent highlight a screen location through Caduceus's built-in MCP overlay. Screen capture uses the desktop portal.
+- **Make it yours:** follow the system GTK theme, choose appearance options in Settings, or add custom styles in `~/.config/caduceus/style.css`.
 
 ## Requirements
 
-Install Rust and the GTK4 / libadwaita development headers for your distribution:
+- Linux with GTK 4.12+ and libadwaita 1.5+ development libraries
+- Rust toolchain with Cargo
+- A running Hermes Agent or OpenClaw WebSocket gateway, or a local ACP-compatible agent
 
-### Arch Linux
+The app is designed for GNOME on Wayland. The screenshot feature relies on the desktop screenshot portal.
+
+### Install build dependencies
+
+Use the package names for your distribution:
+
 ```bash
+# Arch Linux
 sudo pacman -S rust gtk4 libadwaita pkgconf
-```
 
-### Fedora
-```bash
+# Fedora
 sudo dnf install rust cargo gtk4-devel libadwaita-devel pkg-config
-```
 
-### Ubuntu / Debian
-```bash
+# Ubuntu / Debian
 sudo apt install cargo rustc libgtk-4-dev libadwaita-1-dev pkg-config
 ```
 
----
+Make sure your distribution's GTK and libadwaita development packages meet the minimum versions above.
 
-## Build & Install
+## Build and run
 
 ```bash
-git clone git@github.com:p0lymatic/Caduceus.git
+git clone https://github.com/p0lymatic/Caduceus.git
 cd Caduceus
 cargo build --release
+./target/release/caduceus
+```
+
+To install the binary in your user path:
+
+```bash
 install -Dm755 target/release/caduceus ~/.local/bin/caduceus
 ```
 
-### Desktop Entry & Icon (Application Menu)
+To add it to the application menu, install the icon and create a desktop entry:
 
 ```bash
-install -Dm644 assets/poly.caduceus.app.svg ~/.local/share/icons/hicolor/scalable/apps/poly.caduceus.app.svg
-cat << 'EOF' > ~/.local/share/applications/poly.caduceus.app.desktop
+install -Dm644 assets/poly.caduceus.app.svg \
+  ~/.local/share/icons/hicolor/scalable/apps/poly.caduceus.app.svg
+mkdir -p ~/.local/share/applications
+cat > ~/.local/share/applications/poly.caduceus.app.desktop <<'EOF'
 [Desktop Entry]
 Type=Application
 Name=Caduceus
-Comment=Native GTK4 client for Hermes Agent
-Exec=/home/polym/.local/bin/caduceus
+Comment=Native desktop companion for AI agents
+Exec=caduceus
 Icon=poly.caduceus.app
 Terminal=false
 Categories=Network;Utility;
@@ -67,36 +85,51 @@ EOF
 update-desktop-database ~/.local/share/applications
 ```
 
----
+You can also run `caduceus` in a terminal.
 
-## Usage
+## Connect an agent
 
-Caduceus runs as a single-instance `adw::Application` (`poly.caduceus.app`) over D-Bus:
+On first launch, open **Settings → Connection** and configure the agent. For a local Hermes Agent gateway, the default WebSocket address is:
 
-- `caduceus` — open or focus the main chat window.
-- `caduceus --daemon` — run in the background without opening windows (keeps the WebSocket connection and MCP overlay server active).
-- `caduceus --toggle-spotlight` — toggle the Spotlight quick launcher.
-- `caduceus --debug-ws` — print raw WebSocket JSON-RPC frames to `stderr`.
+```text
+ws://127.0.0.1:9119/api/ws
+```
 
-### Spotlight Shortcuts
+The URL and optional authentication token can also be set in `~/.config/caduceus/config.toml`:
+
+```toml
+[hermes]
+ws_url = "ws://127.0.0.1:9119/api/ws"
+auth_token = ""
+```
+
+For remote gateways, use the gateway's reachable WebSocket URL and configure its token if required. OpenClaw and ACP connections can be configured from the app's connection settings.
+
+## Spotlight
+
+Spotlight is a compact prompt window that can be toggled with `caduceus --spotlight` (also available as `caduceus --toggle-spotlight`). In GNOME, assign that command to **Ctrl+Space** under **Settings → Keyboard → Custom Shortcuts**.
 
 | Shortcut | Action |
 | --- | --- |
-| `Enter` | Send prompt |
-| `Esc` | Cancel generation (if running) or hide Spotlight |
-| `Ctrl+S` | Toggle desktop screenshot attachment |
-| `Ctrl+L` | Reset current Spotlight session |
-| `Ctrl+O` | Move current conversation into the main window |
+| `Enter` | Send the prompt |
+| `Esc` | Cancel a running response or hide Spotlight |
+| `Ctrl+S` | Toggle screenshot attachment |
+| `Ctrl+L` | Start a fresh Spotlight conversation |
+| `Ctrl+O` | Open the conversation in the main window |
 
----
+## Run in the background
 
-## `systemd --user` Daemon Setup
+To keep the agent connection and MCP overlay available while the chat window is closed, start Caduceus in daemon mode:
 
-Create `~/.config/systemd/user/caduceus.service`:
+```bash
+caduceus --daemon
+```
+
+You can have systemd start it with your user session by creating `~/.config/systemd/user/caduceus.service`:
 
 ```ini
 [Unit]
-Description=Caduceus Hermes Agent GTK4 Daemon
+Description=Caduceus agent companion
 After=graphical-session.target
 
 [Service]
@@ -108,87 +141,38 @@ RestartSec=3
 WantedBy=graphical-session.target
 ```
 
-Enable and start it:
+Then enable the service:
 
 ```bash
 systemctl --user daemon-reload
 systemctl --user enable --now caduceus.service
 ```
 
----
+## MCP pointer overlay
 
-## Global `Ctrl+Space` Shortcut in GNOME
+Caduceus provides a small Streamable HTTP MCP server with `point_at` and `clear_pointer` tools. By default, it listens only on `127.0.0.1:9741` at `http://127.0.0.1:9741/mcp`.
 
-Bind `Ctrl+Space` to `caduceus --toggle-spotlight`:
-
-```bash
-gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings \
-  "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/caduceus-spotlight/']"
-
-gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/caduceus-spotlight/ \
-  name 'Caduceus Spotlight'
-gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/caduceus-spotlight/ \
-  command 'caduceus --toggle-spotlight'
-gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/caduceus-spotlight/ \
-  binding '<Primary>space'
-```
-
----
-
-## Configuration
-
-On first launch, Caduceus creates `~/.config/caduceus/config.toml`:
-
-```toml
-[hermes]
-ws_url = "ws://127.0.0.1:8765/api/ws"
-auth_token = ""
-
-[screenshot]
-max_width = 1280
-jpeg_quality = 80
-hide_window_during_capture = true
-
-[spotlight]
-width = 760
-max_height = 620
-hide_on_focus_lost = true
-
-[overlay]
-mcp_bind = "127.0.0.1:9741"
-top_bar_offset_px = 32
-default_duration_sec = 8
-```
-
----
-
-## Hermes Agent & `cua-driver` Integration
-
-To let a remote Hermes Agent inspect your desktop, drive GUI actions via `cua-driver`, and highlight targets with Caduceus's pointer overlay, add `mcp_servers` to `~/.hermes/config.yaml`:
+Add it to your Hermes Agent MCP server configuration:
 
 ```yaml
 mcp_servers:
-  # Option 1: Local cua-driver over SSH
-  cua_local_ssh:
-    command: ssh
-    args:
-      - <host>
-      - cua-driver
-      - mcp
-
-  # Option 2: cua-computer-server over Tailscale HTTP
-  cua_tailscale:
-    url: http://<tailscale-ip>:8000/mcp
-
-  # Built-in Caduceus click-through pointer overlay MCP server
   caduceus_overlay:
-    url: http://<tailscale-ip>:9741/mcp
+    url: http://127.0.0.1:9741/mcp
 ```
 
-> When exposing the overlay MCP server over Tailscale, set `mcp_bind = "0.0.0.0:9741"` under `[overlay]` in `~/.config/caduceus/config.toml`.
+To access the server from another machine, change `[overlay].mcp_bind` in Caduceus's config to a reachable interface, then use that host in the MCP URL. Only expose it on a network you trust.
 
----
+For desktop control, connect your own `cua-driver` MCP server to the agent; Caduceus does not emulate mouse or keyboard input.
+
+## CLI options
+
+| Command | Description |
+| --- | --- |
+| `caduceus` | Open or focus the main window |
+| `caduceus --daemon` | Run in the background without opening the main window |
+| `caduceus --spotlight` | Toggle Spotlight (`--toggle-spotlight` is an alias) |
+| `caduceus --debug-ws` | Print WebSocket protocol diagnostics |
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+Caduceus is licensed under the [Apache License 2.0](LICENSE).
