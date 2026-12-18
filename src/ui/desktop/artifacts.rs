@@ -167,6 +167,10 @@ fn render(p: &Page, index: &Index, offset: &Rc<Cell<usize>>) {
 }
 
 fn preview(parent: &Page, file: &Artifact) {
+    preview_for_backend(parent, file, None);
+}
+
+pub(super) fn preview_for_backend(parent: &Page, file: &Artifact, backend: Option<String>) {
     let p = parent.child(&file.name);
     let l = p.l;
     let original_chat = icon(
@@ -218,14 +222,19 @@ fn preview(parent: &Page, file: &Artifact) {
         l.t("Сохранить копию", "Save a copy", "Kopie speichern"),
     );
     let f = file.clone();
-    p.action(&export, move |p| save(p, f.clone()));
+    let export_backend = backend.clone();
+    p.action(&export, move |p| save(p, f.clone(), export_backend.clone()));
     p.header(&export);
     let f = file.clone();
     let info = file.clone();
     p.load_typed(
         move |api| {
             let f = f.clone();
+            let backend = backend.clone();
             async move {
+                if let Some(backend) = backend.as_deref() {
+                    workspace::check_file_scope(&api, l, &f.target, backend).await?;
+                }
                 match f.kind {
                     Kind::Image => {
                         let bytes = api.artifact_bytes(&f, MAX_IMAGE_BYTES).await?;
@@ -279,7 +288,16 @@ fn preview(parent: &Page, file: &Artifact) {
                         .bottom_margin(12)
                         .build();
                     text.buffer().set_text(&v.text);
-                    p.append(&text);
+                    p.append(
+                        &gtk4::ScrolledWindow::builder()
+                            .min_content_height(230)
+                            .max_content_height(480)
+                            .propagate_natural_height(true)
+                            .hscrollbar_policy(gtk4::PolicyType::Never)
+                            .child(&text)
+                            .css_classes(["desktop-editor"])
+                            .build(),
+                    );
                 }
                 Preview::Image(pixels) => {
                     let (w, h) = pixels.dimensions();
@@ -330,7 +348,7 @@ fn decode_image(bytes: Vec<u8>) -> Result<image::RgbaImage> {
         .map_err(|e| e.to_string())
 }
 
-async fn save(p: Page, file: Artifact) -> Result<()> {
+async fn save(p: Page, file: Artifact, backend: Option<String>) -> Result<()> {
     let name = file
         .name
         .chars()
@@ -343,6 +361,9 @@ async fn save(p: Page, file: Artifact) -> Result<()> {
         Err(e) if e.matches(gtk4::DialogError::Dismissed) => return Ok(()),
         Err(e) => return Err(e.to_string()),
     };
+    if let Some(backend) = backend.as_deref() {
+        workspace::check_file_scope(&p.api, p.l, &file.target, backend).await?;
+    }
     let bytes = p.api.artifact_bytes(&file, MAX_DOWNLOAD_BYTES).await?;
     destination
         .replace_contents_future(bytes, None, false, gio::FileCreateFlags::PRIVATE)

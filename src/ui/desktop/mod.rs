@@ -23,11 +23,14 @@ mod cron;
 mod messaging;
 mod profiles;
 mod webhooks;
+mod workspace;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Route {
     Artifacts,
     Capabilities,
+    Workspace,
+    Git,
     Import,
     Archive,
     Projects,
@@ -62,6 +65,8 @@ impl Route {
             Self::Archive => l.t("Архив", "Archive", "Archiv"),
             Self::Artifacts => tr(l, "artifacts"),
             Self::Capabilities => l.t("Возможности", "Capabilities", "Funktionen"),
+            Self::Workspace => l.t("Файлы проекта", "Workspace files", "Projektdateien"),
+            Self::Git => l.t("Изменения Git", "Git changes", "Git-Änderungen"),
             Self::Import => l.t("Импорт чатов", "Import chats", "Chats importieren"),
             Self::Cron => l.t("Расписание", "Scheduled jobs", "Zeitpläne"),
             Self::Inbox => l.t("Входящие", "Inbox", "Posteingang"),
@@ -84,6 +89,8 @@ impl Route {
             Self::Archive => "folder-documents-symbolic",
             Self::Artifacts => "folder-documents-symbolic",
             Self::Capabilities => "preferences-system-symbolic",
+            Self::Workspace => "folder-symbolic",
+            Self::Git => "vcs-normal-symbolic",
             Self::Import => "document-open-symbolic",
             Self::Cron => "alarm-symbolic",
             Self::Inbox => "mail-unread-symbolic",
@@ -125,6 +132,14 @@ impl Route {
             Self::Archive => history::archive(&page),
             Self::Artifacts => artifacts::show(&page),
             Self::Capabilities => capabilities::show(&page),
+            Self::Workspace => {
+                let (cwd, session, backend) = mw.workspace();
+                workspace::browse(&page, cwd, session, backend);
+            }
+            Self::Git => {
+                let (cwd, _, backend) = mw.workspace();
+                workspace::git(&page, cwd, &backend);
+            }
             Self::Import => import::show(&page),
             Self::Cron => cron::jobs(&page),
             Self::Inbox => cron::inbox(&page),
@@ -538,6 +553,8 @@ impl Page {
 pub const ROUTES: &[Route] = &[
     Route::Artifacts,
     Route::Capabilities,
+    Route::Workspace,
+    Route::Git,
     Route::Import,
     Route::Archive,
     Route::Projects,

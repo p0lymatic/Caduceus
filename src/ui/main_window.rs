@@ -1,3 +1,4 @@
+mod inspector;
 mod session_menu;
 mod sidebar;
 use crate::config::{normalize_ws_url, AgentKind, HermesInstance};
@@ -54,6 +55,9 @@ struct MainWindowInner {
     welcome_view: welcome::WelcomeView,
     shell: adw::OverlaySplitView,
     page_stack: gtk4::Stack,
+    chat_split: adw::OverlaySplitView,
+    inspector: inspector::Inspector,
+    inspector_btn: gtk4::Button,
     desktop_title: gtk4::Button,
     desktop_title_text: gtk4::Label,
     desktop_prefs: gtk4::Button,
@@ -312,6 +316,9 @@ impl MainWindow {
         let artifacts_btn = gtk4::Button::from_icon_name("folder-documents-symbolic");
         artifacts_btn.set_tooltip_text(Some(lang.t("Экспорт чата", "Export chat", "Chat exportieren")));
         content_header.pack_end(&artifacts_btn);
+        let inspector_btn = gtk4::Button::from_icon_name("view-dual-symbolic");
+        inspector_btn.set_tooltip_text(Some(inspector::Inspector::label(lang)));
+        content_header.pack_end(&inspector_btn);
         let desktop_prefs = gtk4::Button::from_icon_name("emblem-system-symbolic");
         content_header.pack_end(&desktop_prefs);
         let profiles_btn = gtk4::Button::from_icon_name(desktop::Route::Profiles.icon());
@@ -556,7 +563,18 @@ impl MainWindow {
             .build();
         content_vbox.append(&composer_clamp);
 
-        content_toolbar.set_content(Some(&content_vbox));
+        let inspector = inspector::Inspector::new();
+        let chat_split = adw::OverlaySplitView::builder()
+            .sidebar(&inspector.root)
+            .content(&content_vbox)
+            .sidebar_position(gtk4::PackType::End)
+            .pin_sidebar(true)
+            .min_sidebar_width(240.)
+            .max_sidebar_width(350.)
+            .sidebar_width_fraction(0.33)
+            .show_sidebar(false)
+            .build();
+        content_toolbar.set_content(Some(&chat_split));
         content_toolbar.set_hexpand(true);
         content_toolbar.set_vexpand(true);
 
@@ -577,8 +595,13 @@ impl MainWindow {
 
         let window_body = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         let status = desktop::StatusBar::new(lang);
+        let narrow_inspector = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 1000sp").unwrap());
+        narrow_inspector.add_setter(&chat_split, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(narrow_inspector);
+        // libadwaita applies the last matching breakpoint.
         let compact=adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").unwrap());
         compact.add_setter(&main_shell, "collapsed", Some(&true.to_value()));
+        compact.add_setter(&chat_split, "collapsed", Some(&true.to_value()));
         status.compact_at(&compact);
         window.add_breakpoint(compact);
         window_body.append(&main_shell);
@@ -620,6 +643,9 @@ impl MainWindow {
             welcome_view,
             shell: main_shell,
             page_stack,
+            inspector,
+            inspector_btn,
+            chat_split,
             desktop_title,
             desktop_title_text,
             desktop_prefs,
@@ -733,6 +759,13 @@ impl MainWindow {
         });
         let m = mw.clone();
         mw.inner.profiles_btn.connect_clicked(move |_| desktop::Route::Profiles.open(&m));
+        mw.inner.inspector.bind(&mw);
+        let m = mw.clone();
+        mw.inner.inspector_btn.connect_clicked(move |_| {
+            let show = !m.inner.chat_split.shows_sidebar();
+            if show { m.inner.inspector.update(&m); }
+            m.inner.chat_split.set_show_sidebar(show);
+        });
         let bar = &mw.inner.status;
         bar.bind(&mw);
         bar.translate(lang);
@@ -834,6 +867,8 @@ impl MainWindow {
         self.inner.status.translate(lang);
         self.inner.profiles_btn.set_tooltip_text(Some(desktop::Route::Profiles.label(lang)));
         self.inner.artifacts_btn.set_tooltip_text(Some(tr(lang, "export_chat")));
+        self.inner.inspector_btn.set_tooltip_text(Some(inspector::Inspector::label(lang)));
+        self.inner.inspector.update(self);
         self.inner
             .new_session_btn
             .set_tooltip_text(Some(tr(lang, "new_session")));
@@ -922,6 +957,18 @@ impl MainWindow {
     pub(super) fn api(&self) -> Option<crate::desktop_api::Api> {
         let st = self.inner.state.borrow();
         st.desktop_api.clone().filter(|api| api.is_active() && st.connection == ConnectionStatus::Connected)
+    }
+
+    pub(super) fn workspace(&self) -> (String, String, String) {
+        let st = self.inner.state.borrow();
+        let Some(chat) = st.main_session_id.as_ref().and_then(|id| st.live_sessions.get(id)) else {
+            return (String::new(), String::new(), String::new());
+        };
+        let cwd = chat.info["cwd"].as_str().filter(|s| !s.trim().is_empty())
+            .or_else(|| st.sessions.iter().find(|row| row.stored_id == chat.stored_id).map(|row| row.cwd.as_str()))
+            .unwrap_or_default();
+        let backend = chat.info["terminal_backend"].as_str().unwrap_or_default();
+        (cwd.to_string(), chat.stored_id.clone(), backend.to_string())
     }
 
     pub(super) fn uses_desktop_shell(&self) -> bool {
@@ -1814,6 +1861,8 @@ impl MainWindow {
         self.inner.shell.set_min_sidebar_width(if desktop {232.} else {280.});
         self.inner.profiles_btn.set_visible(desktop);
         self.inner.artifacts_btn.set_visible(desktop);
+        self.inner.inspector_btn.set_visible(desktop);
+        if !desktop { self.inner.chat_split.set_show_sidebar(false); }
         self.inner.desktop_nav.set_visible(desktop);
         self.inner.new_session_btn.set_visible(!desktop);
         self.inner.skills_btn.set_visible(!desktop);
@@ -2227,6 +2276,9 @@ impl MainWindow {
         self.refresh_agents_count();
         self.sync_draft();
         self.refresh_status_only();
+        if self.inner.chat_split.shows_sidebar() {
+            self.inner.inspector.update(self);
+        }
 
         let container = &self.inner.messages_box;
         let clear = || {
@@ -3307,6 +3359,8 @@ impl MainWindow {
             st.connection = ConnectionStatus::Connecting;
             next
         };
+        self.return_to_chat();
+        self.inner.chat_split.set_show_sidebar(false);
         self.inner.last_sessions_sig.borrow_mut().clear();
         self.inner.last_chat_sig.borrow_mut().clear();
         self.inner.known_msg_keys.borrow_mut().clear();
