@@ -52,6 +52,7 @@ impl SpotlightWindow {
         // Keep the Wayland surface mapped. Unmapping would lose the activation
         // token and may move the popup or leave it behind the focused window.
         if hide {
+            self.inner.card.remove_css_class("spotlight-open");
             self.inner.card.add_css_class("capturing")
         }
         let sp = self.clone();

@@ -345,7 +345,7 @@ pub fn handle_backend_event(
                 main_win.update_streaming_delta();
             }
             if is_spot {
-                spotlight.refresh_response();
+                spotlight.queue_stream_update();
             }
         }
         BackendEvent::ReasoningDelta { session_id, text } => {
@@ -368,7 +368,7 @@ pub fn handle_backend_event(
                 main_win.update_streaming_reasoning();
             }
             if is_spot {
-                spotlight.refresh_status_only();
+                spotlight.queue_stream_update();
             }
         }
         BackendEvent::MessageInterim {

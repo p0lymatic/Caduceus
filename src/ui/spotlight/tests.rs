@@ -109,7 +109,53 @@ impl SpotlightWindow {
         style.set_color_scheme(adw::ColorScheme::ForceDark);
         settle().await;
         shot(&sp.window, "spotlight-dark");
+        {
+            let mut state = st.borrow_mut();
+            let s = state.live_sessions.get_mut("sample").unwrap();
+            s.is_generating = true;
+            s.agent_status = AgentStatus::Thinking;
+            s.messages[1].thinking = "Проверяю…".into();
+        }
+        sp.refresh_response();
+        let question = sp.inner.response_box.first_child().unwrap();
+        for _ in 0..60 {
+            st.borrow_mut()
+                .live_sessions
+                .get_mut("sample")
+                .unwrap()
+                .messages[1]
+                .text
+                .push_str("\n\nПроверка прокрутки");
+            sp.queue_stream_update();
+        }
+        settle().await;
+        assert_eq!(sp.inner.response_box.first_child().unwrap(), question);
+        let adjustment = sp.inner.response_scroll.vadjustment();
+        assert!(adjustment.upper() > adjustment.page_size());
+        adjustment.set_value(0.);
+        st.borrow_mut()
+            .live_sessions
+            .get_mut("sample")
+            .unwrap()
+            .messages[1]
+            .text
+            .push_str("…");
+        sp.queue_stream_update();
+        settle().await;
+        assert!(adjustment.value() < 2.);
+        assert!(sp.window.height() <= st.borrow().config.spotlight.max_height);
+        shot(&sp.window, "spotlight-long");
+        st.borrow_mut()
+            .live_sessions
+            .get_mut("sample")
+            .unwrap()
+            .is_generating = false;
+        sp.dismiss();
+        sp.present();
+        settle().await;
+        assert!(sp.window.is_visible() && !sp.inner.closing.get());
         st.borrow_mut().config.appearance.animations_enabled = false;
+        sp.sync_preferences();
         sp.reset_session();
         st.borrow_mut().connection = ConnectionStatus::Disconnected;
         sp.refresh_connection();

@@ -431,67 +431,6 @@ window.background.transparent-window,
     box-shadow: none;
 }
 
-.spotlight-card {
-    background-color: @window_bg_color;
-    border: 1px solid @borders;
-    border-radius: 14px;
-    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.40);
-    margin: 12px;
-    transition: box-shadow 220ms ease, border-color 220ms ease;
-}
-
-.spotlight-card.capturing { opacity: 0; }
-
-.spotlight-card.spotlight-generating {
-    border-color: alpha(@accent_bg_color, 0.55);
-    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.40), 0 0 0 1px alpha(@accent_bg_color, 0.18);
-}
-
-.spotlight-user-bubble {
-    padding: 8px 12px;
-}
-
-.spotlight-assistant {
-    margin-left: 2px;
-    margin-right: 2px;
-}
-
-.thinking-pulse {
-    animation: thinking-pulse 1.4s ease-in-out infinite;
-}
-
-@keyframes thinking-pulse {
-    0% { opacity: 0.95; }
-    50% { opacity: 0.42; }
-    100% { opacity: 0.95; }
-}
-
-.spotlight-input-row {
-    padding: 8px 12px;
-}
-
-.spotlight-entry {
-    background: transparent;
-    border: none;
-    box-shadow: none;
-    font-size: 1.05em;
-}
-
-.spotlight-send-btn {
-    transition: opacity 160ms ease, background-color 160ms ease;
-}
-
-.spotlight-send-btn:disabled {
-    opacity: 0.35;
-}
-
-.spotlight-status-row {
-    padding: 6px 14px;
-    border-top: 1px solid @borders;
-    opacity: 0.85;
-}
-
-
 /* Slash-command popover: keep corners round (the list inside must not
    paint a square background over the popover's rounded contents). */
 popover.slash-popover > contents {
@@ -590,11 +529,6 @@ popover > contents {
 .model-picker-btn,
 .instance-btn {
     transition: background-color 140ms ease;
-}
-
-.spotlight-response-area {
-    border-top: 1px solid @borders;
-    padding: 10px 14px;
 }
 
 .desktop-metric { background: alpha(@window_fg_color, 0.045); padding: 14px; border-radius: 10px; }
@@ -721,7 +655,7 @@ fn load_css(app_cfg: &AppearanceConfig) {
         return;
     };
     let provider = gtk4::CssProvider::new();
-    provider.load_from_string(BASE_CSS);
+    provider.load_from_string(&[BASE_CSS, include_str!("ui/spotlight/style.css")].join("\n"));
     gtk4::style_context_add_provider_for_display(
         &display,
         &provider,
