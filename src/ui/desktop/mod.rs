@@ -14,10 +14,12 @@ mod forms;
 use forms::Form;
 mod cron;
 mod messaging;
+mod webhooks;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Route {
     Cron,
+    Webhooks,
     Messaging,
     Pairing,
     Inbox,
@@ -26,6 +28,7 @@ pub enum Route {
 impl Route {
     pub fn label(self, l: Lang) -> &'static str {
         match self {
+            Self::Webhooks => l.t("Вебхуки", "Webhooks", "Webhooks"),
             Self::Messaging => l.t("Мессенджеры", "Messaging", "Messenger"),
             Self::Pairing => l.t("Доступ к боту", "Bot access", "Bot-Zugriff"),
             Self::Cron => l.t("Расписание", "Scheduled jobs", "Zeitpläne"),
@@ -35,6 +38,7 @@ impl Route {
 
     pub fn icon(self) -> &'static str {
         match self {
+            Self::Webhooks => "insert-link-symbolic",
             Self::Messaging => "chat-message-new-symbolic",
             Self::Pairing => "system-users-symbolic",
             Self::Cron => "alarm-symbolic",
@@ -59,6 +63,7 @@ impl Route {
         };
         let page = Page::new(mw, api, self.label(l));
         match self {
+            Self::Webhooks => webhooks::show(&page),
             Self::Messaging => messaging::platforms(&page),
             Self::Pairing => messaging::pairing(&page),
             Self::Cron => cron::jobs(&page),
@@ -423,7 +428,13 @@ impl Page {
     }
 }
 
-pub const ROUTES: &[Route] = &[Route::Cron, Route::Inbox, Route::Messaging, Route::Pairing];
+pub const ROUTES: &[Route] = &[
+    Route::Cron,
+    Route::Inbox,
+    Route::Messaging,
+    Route::Pairing,
+    Route::Webhooks,
+];
 
 pub struct StatusBar {
     pub root: gtk4::Box,

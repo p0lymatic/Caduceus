@@ -25,6 +25,10 @@ fn state(v: &Value, l: Lang) -> String {
 
 pub fn platforms(page: &Page) {
     let l = page.l;
+    let hooks = icon(Route::Webhooks.icon(), Route::Webhooks.label(l));
+    page.header(&hooks);
+    let mw = page.mw.clone();
+    hooks.connect_clicked(move |_| Route::Webhooks.open(&mw));
     let access = icon(Route::Pairing.icon(), Route::Pairing.label(l));
     page.header(&access);
     let mw = page.mw.clone();

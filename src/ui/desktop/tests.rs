@@ -65,6 +65,15 @@ async fn mock(request: axum::extract::Request, requests: Requests) -> axum::Json
         .push((method.clone(), url.clone(), v));
     let route = url.split('?').next().unwrap();
     axum::Json(match (method.as_str(), route) {
+        ("GET", "/api/messaging/platforms") => json!({"platforms":[
+            {"id":"telegram","name":"Telegram","enabled":true,"configured":true,"state":"connected","env_vars":[
+                {"key":"TOKEN","is_password":true,"is_set":true,"prompt":"Bot token"},
+                {"key":"CHATS","is_list":true,"prompt":"Allowed chats","value":"1,2"}]},
+            {"id":"discord","name":"Discord","state":"not_configured"}
+        ]}),
+        ("GET", "/api/webhooks") => {
+            json!({"enabled":true,"subscriptions":[{"name":"release","enabled":true,"url":"https://example.invalid/release","deliver":"log","events":["push"]}]})
+        }
         ("GET", "/api/cron/jobs") => {
             json!([{"id":"job-1","name":"Release notes","enabled":true,"schedule":{"expr":"0 9 * * 1"},"prompt":"Read commits","deliver":"local"}])
         }
@@ -198,6 +207,36 @@ fn desktop_workflows() {
         click(&inbox, "Отметить прочитанным");
         settle().await;
         inbox.close();
+        settle().await;
+        Route::Messaging.open(&mw);
+        settle().await;
+        let messaging = mw.window().visible_dialog().unwrap();
+        shot(&mw, "messaging");
+        click(&messaging, "Настроить");
+        settle().await;
+        let editor = mw.window().visible_dialog().unwrap();
+        let inputs: Vec<gtk4::Entry> = descendants(&editor);
+        inputs
+            .iter()
+            .find(|e| e.text() == "1,2")
+            .unwrap()
+            .set_text("2,3");
+        click(&editor, "Сохранить");
+        settle().await;
+        assert!(requests.lock().unwrap().iter().any(|(m, u, v)| m == "PUT"
+            && u.starts_with("/api/messaging/platforms/telegram?")
+            && v == &json!({"env":{"CHATS":"2,3"},"clear_env":[]})));
+        click(&messaging, "Вебхуки");
+        settle().await;
+        let hooks = mw.window().visible_dialog().unwrap();
+        click(&hooks, "Отключить");
+        settle().await;
+        assert!(requests.lock().unwrap().iter().any(|(m, u, v)| m == "PUT"
+            && u.starts_with("/api/webhooks/release/enabled?")
+            && v == &json!({"enabled":false})));
+        hooks.close();
+        settle().await;
+        messaging.close();
         settle().await;
         st.borrow_mut().config.appearance.ui_style = "classic".into();
         mw.retranslate();
