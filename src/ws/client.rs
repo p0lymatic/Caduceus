@@ -1,16 +1,16 @@
 use crate::config::{normalize_ws_url, redact_url, AgentKind, Config, HermesInstance};
 use crate::protocol::{
-    apply_mcp_servers_status, build_approval_respond, build_client_capabilities,
+    apply_mcp_servers_status, build_client_capabilities,
     build_commands_catalog, build_config_get, build_config_set, build_file_attach,
     build_image_attach_bytes, build_mcp_servers_add, build_mcp_servers_list,
     build_mcp_servers_remove, build_mcp_servers_status, build_mcp_servers_test,
     build_model_options, build_ping, build_plugins_list, build_plugins_manage_toggle,
     build_prompt_submit, build_prompt_submit_with_attachments, build_reload_mcp,
-    build_server_request_reply, build_session_active_list,
+    build_session_active_list,
     build_session_close, build_session_compress, build_session_create, build_session_delete,
     build_session_interrupt, build_session_list, build_session_resume, build_session_steer,
     build_session_title, build_skills_manage, build_skills_reload, build_slash_exec,
-    parse_coalesced_frames, parse_commands_catalog, parse_context_usage, parse_mcp_servers_list,
+    parse_connection_frames, parse_commands_catalog, parse_context_usage, parse_mcp_servers_list,
     parse_model_options, parse_model_options_full, parse_plugins_list, parse_session_list,
     parse_skills_list, parse_skills_search, parse_tools_map, parse_transcript_messages,
     GatewayEvent, IncomingFrame, JsonRpcRequest, ServerRequest,
@@ -47,6 +47,7 @@ struct AttachmentPlan {
 
 #[derive(Debug)]
 enum PendingRpc {
+    Answer(crate::prompts::Key),
     Desktop(tokio::sync::oneshot::Sender<crate::desktop_api::Result<serde_json::Value>>),
     Capabilities,
     Ping,
@@ -514,6 +515,7 @@ where
     let (mut write, mut read) = ws_stream.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
     let mut pending: HashMap<String, PendingRpc> = HashMap::new();
+    let mut generations = HashMap::new();
     let mut verified = false;
     let verify_deadline = tokio::time::sleep(Duration::from_secs(8));
     tokio::pin!(verify_deadline);
@@ -613,13 +615,9 @@ where
                     Some(Ok(Message::Text(text))) => {
                         let s = text.as_str();
                         if debug_ws {
-                            for line in s.lines() {
-                                if !line.trim().is_empty() {
-                                    eprintln!("[WS <-] {line}");
-                                }
-                            }
+                            eprintln!("[WS <-] {} bytes", s.len());
                         }
-                        for frame in parse_coalesced_frames(s) {
+                        for frame in parse_connection_frames(s, &mut generations) {
                             handle_incoming_frame(
                                 frame,
                                 &mut pending,
@@ -737,21 +735,19 @@ where
                                     &out_tx,
                                 );
                             }
-                            UiCommand::RespondApproval { live_session_id, server_rpc_id, request_id, allow } => {
-                                if let Some(srq_id) = server_rpc_id {
-                                    let choice = if allow { "once" } else { "deny" };
-                                    let reply = build_server_request_reply(&srq_id, json!({ "choice": choice }));
-                                    if debug_ws {
-                                        eprintln!("[WS ->] {reply}");
-                                    }
-                                    let _ = out_tx.send(reply);
+                            UiCommand::Respond(reply) => {
+                                let crate::prompts::Reply {key, method, params} = *reply;
+                                if key.generation.is_some_and(|g| generations.get(&key.session).is_some_and(|n| *n > g)) {
+                                    let _ = ev_tx.send(BackendEvent::AnswerResult { key, error:None }).await;
+                                } else if let Some(id) = &key.rpc {
+                                    let frame = json!({"jsonrpc":"2.0", "id":id, "result":params});
+                                    let error = out_tx.send(frame.to_string()).err().map(|e|e.to_string());
+                                    let _ = ev_tx.send(BackendEvent::AnswerResult { key, error }).await;
                                 } else {
-                                    send_rpc(
-                                        build_approval_respond(&next_id("appr"), &live_session_id, &request_id, allow),
-                                        PendingRpc::SimpleAck,
-                                        &mut pending,
-                                        &out_tx,
-                                    );
+                                    let req = JsonRpcRequest::new(next_id("answer"), method, params);
+                                    let line = req.to_json_line();
+                                    pending.insert(req.id, PendingRpc::Answer(key));
+                                    let _ = out_tx.send(line);
                                 }
                             }
                             UiCommand::CaptureScreenshot { target, max_width, jpeg_quality } => {
@@ -1039,6 +1035,14 @@ async fn handle_incoming_frame(
             let Some(rpc) = pending.remove(&id) else {
                 return;
             };
+            if let PendingRpc::Answer(key) = rpc {
+                let error = error.map(|e| e.message).or_else(|| {
+                    let v = result.as_ref()?;
+                    v["error"].as_str().map(str::to_owned)
+                });
+                let _ = ev_tx.send(BackendEvent::AnswerResult { key, error }).await;
+                return;
+            }
             if let PendingRpc::Desktop(reply) = rpc {
                 let _ = reply.send(match error {
                     Some(err) => Err(err.message),
@@ -1116,7 +1120,7 @@ async fn handle_incoming_frame(
                     .await;
             }
             match rpc {
-                PendingRpc::Desktop(_) => unreachable!(),
+                PendingRpc::Desktop(_) | PendingRpc::Answer(_) => unreachable!(),
                 PendingRpc::Capabilities
                 | PendingRpc::Ping
                 | PendingRpc::SimpleAck
@@ -1468,20 +1472,17 @@ async fn handle_incoming_frame(
             }
         }
         IncomingFrame::ServerRequest { id: _, request } => match request {
-            ServerRequest::Approval(approval) => {
-                let sid = approval.session_id.clone();
-                let _ = ev_tx
-                    .send(BackendEvent::ApprovalRequested {
-                        session_id: sid,
-                        approval,
-                    })
-                    .await;
+            ServerRequest::Prompt(p) => {
+                let _ = ev_tx.send(BackendEvent::Request(p)).await;
             }
             ServerRequest::Other { .. } => {}
         },
         IncomingFrame::Event(ev) => {
             let mapped = match ev {
                 GatewayEvent::GatewayReady => None,
+                GatewayEvent::Generation {session_id,generation} =>
+                    Some(BackendEvent::ExecutionGeneration {session_id,generation}),
+                GatewayEvent::Prompt(p) => Some(BackendEvent::Request(p)),
                 GatewayEvent::SessionsChanged => Some(BackendEvent::SessionsChanged),
                 GatewayEvent::SessionUpdated { session_id, data } => {
                     Some(BackendEvent::SessionInfo { session_id, data })
@@ -1531,33 +1532,6 @@ async fn handle_incoming_frame(
                 }
                 GatewayEvent::SessionUsage { session_id, usage } => {
                     Some(BackendEvent::UsageUpdated { session_id, usage })
-                }
-                GatewayEvent::SessionInfo {
-                    session_id,
-                    model,
-                    tools,
-                    execution_generation,
-                } => {
-                    if let Some(generation) = execution_generation {
-                        let _ = ev_tx
-                            .send(BackendEvent::ExecutionGeneration {
-                                session_id,
-                                generation,
-                            })
-                            .await;
-                    }
-                    if !tools.is_empty() {
-                        let _ = ev_tx.send(BackendEvent::ToolsLoaded(tools)).await;
-                    }
-                    if !model.is_empty() {
-                        let _ = ev_tx
-                            .send(BackendEvent::ModelsLoaded {
-                                current_model: model,
-                                models: Vec::new(),
-                            })
-                            .await;
-                    }
-                    None
                 }
                 GatewayEvent::ToolGenerating { session_id, name } => {
                     Some(BackendEvent::ToolGenerating { session_id, name })
@@ -1630,7 +1604,10 @@ async fn send_session_info(
     let mut data = v["info"].as_object().cloned().unwrap_or_default();
     for field in [
         "prompts",
+        "open_requests",
         "pending",
+        "pending_submissions",
+        "execution_generation",
         "todo_state",
         "revision",
         "last_sequence",

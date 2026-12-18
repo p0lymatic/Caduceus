@@ -3,6 +3,7 @@ pub mod desktop_api;
 pub mod config;
 pub mod i18n;
 pub mod mcp_overlay;
+pub mod prompts;
 pub mod protocol;
 pub mod screenshot;
 pub mod state;
@@ -337,6 +338,11 @@ const BASE_CSS: &str = r#"
     border: 1px solid alpha(@warning_color, 0.45);
     border-radius: 10px;
     padding: 10px 14px;
+}
+
+.approval-card.clarification {
+    background-color: alpha(@accent_color, 0.06);
+    border-color: alpha(@accent_color, 0.28);
 }
 
 .composer-box {

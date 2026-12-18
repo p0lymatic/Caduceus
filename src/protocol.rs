@@ -1,5 +1,5 @@
 use crate::state::{
-    ApprovalItem, ChatMessage, ContextUsage, McpServerRow, MessageRole, PluginRow, ProviderOption,
+    ChatMessage, ContextUsage, McpServerRow, MessageRole, PluginRow, ProviderOption,
     SessionSummary, SkillCategory, SkillSearchHit, SlashCommand, ToolCallItem, ToolStatus,
 };
 use serde::{Deserialize, Serialize};
@@ -51,12 +51,14 @@ pub struct RpcError {
 
 #[derive(Debug, Clone)]
 pub enum ServerRequest {
-    Approval(ApprovalItem),
+    Prompt(Box<crate::prompts::Prompt>),
     Other { method: String },
 }
 
 #[derive(Debug, Clone)]
 pub enum GatewayEvent {
+    Prompt(Box<crate::prompts::Prompt>),
+    Generation { session_id: String, generation: u64 },
     Subagent { session_id: String, kind: String, data: Value },
     GatewayReady,
     SessionsChanged,
@@ -87,12 +89,6 @@ pub enum GatewayEvent {
     SessionUsage {
         session_id: String,
         usage: ContextUsage,
-    },
-    SessionInfo {
-        session_id: String,
-        model: String,
-        tools: Vec<(String, Vec<String>)>,
-        execution_generation: Option<u64>,
     },
     ToolGenerating {
         session_id: String,
@@ -132,15 +128,35 @@ pub enum GatewayEvent {
 }
 
 pub fn parse_coalesced_frames(raw_text: &str) -> Vec<IncomingFrame> {
+    parse_connection_frames(raw_text, &mut Default::default())
+}
+
+/// Drop delayed frames belonging to superseded executions before they can
+/// append text, settle a card or turn off the stop button on a later turn.
+pub fn parse_connection_frames(
+    raw: &str,
+    generations: &mut std::collections::HashMap<String, u64>,
+) -> Vec<IncomingFrame> {
     let mut frames = Vec::new();
-    for line in raw_text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+    for val in raw.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
+        let v = if val["method"] == "event" { &val["params"] } else { &val["result"] };
+        if let (Some(sid), Some(n)) = (
+            v["session_id"].as_str().filter(|s| !s.is_empty()),
+            v["execution_generation"].as_u64().or_else(|| v["payload"]["execution_generation"].as_u64()),
+        ) {
+            let previous = generations.get(sid).copied();
+            if previous.is_some_and(|g| g > n) && val["method"] == "event" {
+                continue;
+            }
+            if previous.is_none_or(|g| g < n) {
+                generations.insert(sid.to_string(), n);
+                frames.push(IncomingFrame::Event(GatewayEvent::Generation {
+                    session_id: sid.to_owned(),
+                    generation: n,
+                }));
+            }
         }
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-            frames.push(parse_frame_value(val));
-        }
+        frames.push(parse_frame_value(val));
     }
     frames
 }
@@ -161,11 +177,12 @@ pub fn parse_frame_value(val: Value) -> IncomingFrame {
             .and_then(|v| v.as_str())
             .unwrap_or_default();
         let params = val.get("params").cloned().unwrap_or(Value::Null);
-        if method == "approval" {
-            let approval = parse_approval_item(Some(id.clone()), &params);
+        let sid = params["session_id"].as_str()
+            .or_else(||params["gateway_session_id"].as_str()).unwrap_or_default();
+        if let Some(prompt) = crate::prompts::Prompt::parse(sid, method, &params, Some(val["id"].clone()), None) {
             return IncomingFrame::ServerRequest {
                 id: id.clone(),
-                request: ServerRequest::Approval(approval),
+                request: ServerRequest::Prompt(Box::new(prompt)),
             };
         }
         return IncomingFrame::ServerRequest {
@@ -201,62 +218,6 @@ pub fn parse_frame_value(val: Value) -> IncomingFrame {
     IncomingFrame::Unknown
 }
 
-fn parse_approval_item(server_rpc_id: Option<String>, params: &Value) -> ApprovalItem {
-    let request_id = params
-        .get("request_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let session_id = params
-        .get("session_id")
-        .or_else(|| params.get("gateway_session_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let kind = params
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .unwrap_or("command");
-    let command = match kind {
-        "access" => params
-            .get("path")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        "network" => params
-            .get("host")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        _ => params
-            .get("command")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string(),
-    };
-    let description = params
-        .get("description")
-        .or_else(|| params.get("risk"))
-        .or_else(|| params.get("label"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let tool_name = params
-        .get("tool_name")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-
-    ApprovalItem {
-        server_rpc_id,
-        request_id,
-        session_id,
-        command,
-        description,
-        tool_name,
-        resolved: None,
-    }
-}
-
 fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
     let ev_type = params.get("type")?.as_str()?;
     let sid = params
@@ -271,7 +232,16 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
             Some(GatewayEvent::Subagent { session_id: sid, kind: kind.into(), data: payload })
         }
         "sessions.changed" => Some(GatewayEvent::SessionsChanged),
-        "session.updated" => Some(GatewayEvent::SessionUpdated { session_id: sid, data:payload }),
+        "session.updated" | "session.info" => Some(GatewayEvent::SessionUpdated { session_id: sid, data:payload }),
+        "approval.request" | "clarify.request" => {
+            let method = ev_type.strip_suffix(".request")?;
+            let p = crate::prompts::Prompt::parse(&sid, method, &payload, None, params["execution_generation"].as_u64())?;
+            Some(GatewayEvent::Prompt(Box::new(p)))
+        }
+        "approval.settled" | "clarify.settled" => Some(GatewayEvent::RequestCancel {
+            session_id:sid,
+            request_id:payload["prompt_id"].as_str()?.to_owned(),
+        }),
         "gateway.ready" => Some(GatewayEvent::GatewayReady),
         "message.start" => Some(GatewayEvent::MessageStart { session_id: sid }),
         "message.delta" => {
@@ -343,23 +313,6 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
             Some(GatewayEvent::SessionUsage {
                 session_id: sid,
                 usage,
-            })
-        }
-        "session.info" => {
-            let model = payload
-                .get("model")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let tools = parse_tools_map(payload.get("tools"));
-            let execution_generation = payload
-                .get("execution_generation")
-                .and_then(|v| v.as_u64());
-            Some(GatewayEvent::SessionInfo {
-                session_id: sid,
-                model,
-                tools,
-                execution_generation,
             })
         }
         "tool.generating" => {
@@ -631,7 +584,6 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
                     thinking_duration_s: None,
                     tools: Vec::new(),
                     attachments: Vec::new(),
-                    approvals: Vec::new(),
                     is_streaming: false,
                 });
             }
@@ -669,7 +621,6 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
                         thinking_duration_s: None,
                         tools: vec![tc],
                         attachments: Vec::new(),
-                        approvals: Vec::new(),
                         is_streaming: false,
                     });
                 }
@@ -686,7 +637,6 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
                     thinking_duration_s: None,
                     tools: Vec::new(),
                     attachments: Vec::new(),
-                    approvals: Vec::new(),
                     is_streaming: false,
                 });
             }
@@ -830,24 +780,6 @@ pub fn build_session_interrupt(id: &str, live_id: &str, execution_generation: u6
         json!({
             "session_id": live_id,
             "execution_generation": execution_generation
-        }),
-    )
-}
-
-pub fn build_approval_respond(
-    id: &str,
-    live_id: &str,
-    request_id: &str,
-    allow: bool,
-) -> JsonRpcRequest {
-    let choice = if allow { "once" } else { "deny" };
-    JsonRpcRequest::new(
-        id,
-        "approval.respond",
-        json!({
-            "session_id": live_id,
-            "request_id": request_id,
-            "choice": choice
         }),
     )
 }
@@ -1333,15 +1265,6 @@ pub fn build_config_set(id: &str, key: &str, value: Value) -> JsonRpcRequest {
     JsonRpcRequest::new(id, "config.set", json!({ "key": key, "value": value }))
 }
 
-pub fn build_server_request_reply(srq_id: &str, result: Value) -> String {
-    json!({
-        "jsonrpc": "2.0",
-        "id": srq_id,
-        "result": result
-    })
-    .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1384,8 +1307,8 @@ mod tests {
         ));
         assert!(matches!(
             &frames[5],
-            IncomingFrame::ServerRequest { id, request: ServerRequest::Approval(a) }
-            if id == "srq-1" && a.request_id == "r1" && a.command == "rm -rf /tmp/x"
+            IncomingFrame::ServerRequest { id, request: ServerRequest::Prompt(a) }
+            if id == "srq-1" && a.key.id == "r1" && matches!(&a.kind, crate::prompts::Kind::Approval {action,..} if action == "rm -rf /tmp/x")
         ));
     }
 

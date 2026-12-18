@@ -1,4 +1,5 @@
 mod desktop;
+mod prompts;
 pub mod icons;
 pub mod main_window;
 pub mod markdown;
@@ -36,17 +37,23 @@ pub fn handle_backend_event(
             let Some(sess) = st.live_sessions.get_mut(&session_id) else {
                 return;
             };
+            let mut changed = false;
+            if let Some(n) = data["execution_generation"].as_u64() {
+                if n < sess.execution_generation { return; }
+                changed |= sess.advance(n);
+            }
             if let Some(title) = data["title"].as_str() {
                 sess.title = title.into()
             }
-            if let Some(n) = data["execution_generation"].as_u64() {
-                sess.execution_generation = n
-            }
+            changed |= sess.restore_prompts(&data);
             if let Some(fields) = data.as_object() {
                 for (k, v) in fields {
-                    sess.info[k] = v.clone()
+                    if !matches!(k.as_str(), "prompts" | "open_requests") {
+                        sess.info[k] = v.clone()
+                    }
                 }
             }
+            let spot = st.spotlight_session_id.as_deref() == Some(&session_id);
             if current {
                 if let Some(model) = data["model"].as_str().filter(|s| !s.is_empty()) {
                     st.current_model = model.into()
@@ -54,7 +61,16 @@ pub fn handle_backend_event(
                 if let Some(provider) = data["provider"].as_str().filter(|s| !s.is_empty()) {
                     st.current_provider = provider.into()
                 }
-                drop(st);
+                if data.get("tools").is_some() {
+                    st.agent_tools = crate::protocol::parse_tools_map(data.get("tools"));
+                }
+            }
+            drop(st);
+            if changed && spot {
+                spotlight.refresh_response();
+            }
+            if current {
+                if changed { main_win.refresh_chat(); }
                 main_win.refresh_model_selector();
                 main_win.refresh_status_only();
                 if data["operation"] == "compress" {
@@ -85,10 +101,17 @@ pub fn handle_backend_event(
                     st.auto_resume_attempted = false;
                     st.desktop_api = None;
                     st.rosters.clear();
+                    for session in st.live_sessions.values_mut() {
+                        session.prompts.clear();
+                    }
                 }
             }
             main_win.refresh_connection();
             spotlight.refresh_connection();
+            if !connected {
+                main_win.refresh_chat();
+                spotlight.refresh_response();
+            }
             if connected {
                 // Slash popup + model/provider menus are fed by Hermes.
                 let _ = ui_tx.send_blocking(UiCommand::FetchCommandsCatalog);
@@ -233,16 +256,8 @@ pub fn handle_backend_event(
                 main_win.refresh_chat();
             }
         }
-        BackendEvent::ExecutionGeneration {
-            session_id,
-            generation,
-        } => {
-            let mut st = state.borrow_mut();
-            for sess in st.live_sessions.values_mut() {
-                if sess.live_id == session_id || sess.stored_id == session_id {
-                    sess.execution_generation = generation;
-                }
-            }
+        BackendEvent::ExecutionGeneration { session_id, generation } => {
+            change_requests(&session_id, state, main_win, spotlight, |sess| sess.advance(generation));
         }
         BackendEvent::SessionTitleUpdated { session_id, title } => {
             {
@@ -311,7 +326,6 @@ pub fn handle_backend_event(
                             thinking_duration_s: None,
                             tools: Vec::new(),
                             attachments: Vec::new(),
-                            approvals: Vec::new(),
                             is_streaming: true,
                         });
                     }
@@ -515,48 +529,29 @@ pub fn handle_backend_event(
                 spotlight.refresh_status_only();
             }
         }
-        BackendEvent::ApprovalRequested {
-            session_id,
-            approval,
-        } => {
-            let (is_main, is_spot) = {
-                let mut st = state.borrow_mut();
-                let is_main = st.main_session_id.as_deref() == Some(&session_id);
-                let is_spot = st.spotlight_session_id.as_deref() == Some(&session_id);
-                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
-                    let msg = ensure_streaming_assistant(sess);
-                    msg.approvals.push(approval);
-                }
-                (is_main, is_spot)
-            };
-            if is_main {
-                main_win.refresh_chat();
-            }
-            if is_spot {
-                spotlight.refresh_response();
-            }
+        BackendEvent::Request(p) => {
+            let session_id = p.key.session.clone();
+            change_requests(&session_id, state, main_win, spotlight, |sess| sess.request(*p));
         }
-        BackendEvent::RequestCancelled {
-            session_id,
-            request_id,
-        } => {
-            let (is_main, is_spot) = {
-                let mut st = state.borrow_mut();
-                let is_main = st.main_session_id.as_deref() == Some(&session_id);
-                let is_spot = st.spotlight_session_id.as_deref() == Some(&session_id);
-                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
-                    for msg in &mut sess.messages {
-                        msg.approvals.retain(|a| a.request_id != request_id);
-                    }
+        BackendEvent::AnswerResult { key, error } => {
+            change_requests(&key.session, state, main_win, spotlight, |sess| {
+                let Some(i) = sess.prompts.iter().position(|p| p.key == key) else {return false};
+                if error.is_some() {
+                    sess.prompts[i].busy = false;
+                    sess.prompts[i].error = error;
+                } else {
+                    sess.prompts.remove(i);
                 }
-                (is_main, is_spot)
-            };
-            if is_main {
-                main_win.refresh_chat();
-            }
-            if is_spot {
-                spotlight.refresh_response();
-            }
+                true
+            });
+        }
+        BackendEvent::RequestCancelled { session_id, request_id } => {
+            change_requests(&session_id, state, main_win, spotlight, |sess| {
+                let before = sess.prompts.len();
+                sess.prompts.retain(|p| p.key.id != request_id
+                    && p.key.rpc.as_ref().and_then(|id| id.as_str()) != Some(request_id.as_str()));
+                sess.prompts.len() != before
+            });
         }
         BackendEvent::MessageComplete {
             session_id,
@@ -750,7 +745,6 @@ pub fn handle_backend_event(
                         thinking_duration_s: None,
                         tools: Vec::new(),
                         attachments: Vec::new(),
-                        approvals: Vec::new(),
                         is_streaming: false,
                     });
                 }
@@ -776,7 +770,6 @@ pub fn handle_backend_event(
                         thinking_duration_s: None,
                         tools: Vec::new(),
                         attachments: Vec::new(),
-                        approvals: Vec::new(),
                         is_streaming: false,
                     });
                 }
@@ -800,6 +793,23 @@ pub fn handle_backend_event(
     }
 }
 
+fn change_requests(
+    id: &str,
+    state: &Rc<RefCell<AppState>>,
+    main: &main_window::MainWindow,
+    spotlight: &spotlight::SpotlightWindow,
+    change: impl FnOnce(&mut SessionState) -> bool,
+) {
+    let mut st = state.borrow_mut();
+    let Some(sess) = st.live_sessions.get_mut(id) else {return};
+    if !change(sess) { return; }
+    let in_chat = st.main_session_id.as_deref() == Some(id);
+    let in_spot = st.spotlight_session_id.as_deref() == Some(id);
+    drop(st);
+    if in_chat { main.refresh_chat(); }
+    if in_spot { spotlight.refresh_response(); }
+}
+
 fn ensure_streaming_assistant(sess: &mut SessionState) -> &mut ChatMessage {
     let is_last_streaming = matches!(
         sess.messages.last(),
@@ -814,7 +824,6 @@ fn ensure_streaming_assistant(sess: &mut SessionState) -> &mut ChatMessage {
             thinking_duration_s: None,
             tools: Vec::new(),
             attachments: Vec::new(),
-            approvals: Vec::new(),
             is_streaming: true,
         });
     }

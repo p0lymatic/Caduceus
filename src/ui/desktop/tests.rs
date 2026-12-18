@@ -164,8 +164,8 @@ fn desktop_workflows() {
         });
     }
     let st = Rc::new(RefCell::new(st));
-    let (tx, _rx) = async_channel::unbounded();
-    let mw = MainWindow::new(&app, st.clone(), tx);
+    let (tx, commands) = async_channel::unbounded();
+    let mw = MainWindow::new(&app, st.clone(), tx.clone());
     mw.present();
     mw.retranslate();
     glib::MainContext::default().block_on(async {
@@ -181,6 +181,39 @@ fn desktop_workflows() {
         mw.window().set_default_size(1100, 740);
         theme.set_color_scheme(adw::ColorScheme::ForceLight);
         settle().await;
+        {
+            use crate::state::{UiCommand, BackendEvent};
+            let sp=crate::ui::spotlight::SpotlightWindow::new(&app,st.clone(),tx.clone());
+            let overlay=crate::ui::overlay::PointerOverlay::new(&app,st.clone());
+            let event=|ev| crate::ui::handle_backend_event(ev,&st,&mw,&sp,&overlay,&tx);
+            let restored=json!({"execution_generation":9,"prompts":[
+                {"kind":"approval","prompt_id":"a","command":"cargo test --offline","description":"Проверить изменения","choices":["once","deny","session"]},
+                {"kind":"clarify","prompt_id":"b","question":"Какие темы проверить?","choices":["Светлая","Тёмная"],"multi_select":true}
+            ]});
+            event(BackendEvent::SessionInfo{session_id:"draft".into(),data:restored});
+            settle().await;
+            shot(&mw,"questions");
+            while commands.try_recv().is_ok(){}
+            click(mw.window(),"Один раз");
+            let UiCommand::Respond(answer)=commands.try_recv().unwrap()else{panic!()};
+            assert_eq!(answer.params,json!({"session_id":"draft","execution_generation":9,"prompt_id":"a","choice":"once"}));
+            event(BackendEvent::AnswerResult{key:answer.key,error:None});
+            settle().await;
+            let fields:Vec<gtk4::CheckButton>=descendants(mw.window());
+            for c in fields {
+                if c.child().and_downcast::<gtk4::Label>().is_some_and(|x|matches!(x.text().as_str(),"Светлая"|"Тёмная")){ c.set_active(true) }
+            }
+            click(mw.window(),"Ответить");
+            let UiCommand::Respond(answer)=commands.try_recv().unwrap()else{panic!()};
+            assert_eq!(answer.params["answer"],json!(["Светлая","Тёмная"]).to_string());
+            event(BackendEvent::AnswerResult{key:answer.key.clone(),error:Some("Повторите попытку".into())});
+            settle().await;
+            click(mw.window(),"Ответить");
+            let UiCommand::Respond(retry)=commands.try_recv().unwrap()else{panic!()};
+            assert_eq!(retry.params,answer.params);
+            event(BackendEvent::RequestCancelled{session_id:"draft".into(),request_id:"b".into()});
+            assert!(st.borrow().live_sessions["draft"].prompts.is_empty());
+        }
         Route::Cron.open(&mw);
         settle().await;
         shot(&mw, "cron");

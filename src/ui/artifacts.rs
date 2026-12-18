@@ -154,7 +154,6 @@ mod tests {
             thinking_duration_s: None,
             tools: vec![],
             attachments: vec![],
-            approvals: vec![],
             is_streaming: false,
         };
         let result = files(&[message(MessageRole::User), message(MessageRole::Assistant)]);

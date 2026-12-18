@@ -61,6 +61,7 @@ struct SpotlightInner {
     capture_sequence: Cell<u64>,
     notice: RefCell<Option<String>>,
     expanded_cards: ExpandedCards,
+    prompts: super::prompts::Cards,
     last_answer: RefCell<Option<String>>,
     on_open_in_main: RefCell<Option<Rc<dyn Fn()>>>,
 }
@@ -259,6 +260,7 @@ impl SpotlightWindow {
             capture_sequence: Default::default(),
             notice: Default::default(),
             expanded_cards: new_expanded_cards(),
+            prompts: Default::default(),
             last_answer: RefCell::new(None),
             on_open_in_main: RefCell::new(None),
         });
@@ -668,7 +670,6 @@ impl SpotlightWindow {
                         thinking_duration_s: None,
                         tools: Vec::new(),
                         attachments: Vec::new(),
-                        approvals: Vec::new(),
                         is_streaming: false,
                     });
                 }
@@ -722,7 +723,6 @@ impl SpotlightWindow {
                 thinking_duration_s: None,
                 tools: Vec::new(),
                 attachments: atts.clone(),
-                approvals: Vec::new(),
                 is_streaming: false,
             };
             if let Some(ref id) = lid {
@@ -1015,7 +1015,7 @@ impl SpotlightWindow {
             return;
         };
 
-        let has_content = !sess.messages.is_empty();
+        let has_content = !sess.messages.is_empty() || !sess.prompts.is_empty();
         self.inner.open_main_btn.set_visible(has_content);
         self.inner.response_revealer.set_reveal_child(has_content);
 
@@ -1071,73 +1071,6 @@ impl SpotlightWindow {
                 ));
             }
 
-            for appr in &last_assistant.approvals {
-                if appr.resolved.is_none() {
-                    let card = gtk4::Box::builder()
-                        .orientation(gtk4::Orientation::Vertical)
-                        .spacing(6)
-                        .css_classes(["approval-card"])
-                        .build();
-                    let cmd = if !appr.command.is_empty() {
-                        &appr.command
-                    } else {
-                        &appr.description
-                    };
-                    card.append(
-                        &gtk4::Label::builder()
-                            .label(cmd)
-                            .wrap(true)
-                            .xalign(0.0)
-                            .css_classes(["code-content"])
-                            .build(),
-                    );
-                    let btn_row = gtk4::Box::builder()
-                        .orientation(gtk4::Orientation::Horizontal)
-                        .spacing(8)
-                        .halign(gtk4::Align::End)
-                        .build();
-                    let deny_btn = gtk4::Button::builder()
-                        .label(tr(lang, "deny"))
-                        .css_classes(["destructive-action"])
-                        .build();
-                    let allow_btn = gtk4::Button::builder()
-                        .label(tr(lang, "allow"))
-                        .css_classes(["suggested-action"])
-                        .build();
-
-                    let tx_a = self.inner.ui_tx.clone();
-                    let lid_a = sid.clone();
-                    let srq_a = appr.server_rpc_id.clone();
-                    let rid_a = appr.request_id.clone();
-                    allow_btn.connect_clicked(move |_| {
-                        let _ = tx_a.send_blocking(UiCommand::RespondApproval {
-                            live_session_id: lid_a.clone(),
-                            server_rpc_id: srq_a.clone(),
-                            request_id: rid_a.clone(),
-                            allow: true,
-                        });
-                    });
-
-                    let tx_d = self.inner.ui_tx.clone();
-                    let lid_d = sid.clone();
-                    let srq_d = appr.server_rpc_id.clone();
-                    let rid_d = appr.request_id.clone();
-                    deny_btn.connect_clicked(move |_| {
-                        let _ = tx_d.send_blocking(UiCommand::RespondApproval {
-                            live_session_id: lid_d.clone(),
-                            server_rpc_id: srq_d.clone(),
-                            request_id: rid_d.clone(),
-                            allow: false,
-                        });
-                    });
-
-                    btn_row.append(&deny_btn);
-                    btn_row.append(&allow_btn);
-                    card.append(&btn_row);
-                    box_ref.append(&card);
-                }
-            }
-
             if sess.is_generating || !last_assistant.text.trim().is_empty() {
                 let md_box = gtk4::Box::builder()
                     .orientation(gtk4::Orientation::Vertical)
@@ -1156,6 +1089,9 @@ impl SpotlightWindow {
                 }
             }
         }
+        self.inner.prompts.append(
+            box_ref, &sess.prompts, lang, &self.inner.state, &self.inner.ui_tx,
+        );
     }
 }
 

@@ -109,6 +109,7 @@ struct MainWindowInner {
     slash_popover: RefCell<Option<gtk4::Popover>>,
     slash_list: RefCell<Option<gtk4::ListBox>>,
     expanded_cards: ExpandedCards,
+    prompts: super::prompts::Cards,
     last_chat_sig: RefCell<String>,
     last_sessions_sig: RefCell<String>,
     context_anim_pct: RefCell<f64>,
@@ -668,6 +669,7 @@ impl MainWindow {
             slash_popover: RefCell::new(None),
             slash_list: RefCell::new(None),
             expanded_cards: new_expanded_cards(),
+            prompts: Default::default(),
             last_chat_sig: RefCell::new(String::new()),
             last_sessions_sig: RefCell::new(String::new()),
             context_anim_pct: RefCell::new(0.0),
@@ -1426,7 +1428,6 @@ impl MainWindow {
                             thinking_duration_s: None,
                             tools: Vec::new(),
                             attachments: Vec::new(),
-                            approvals: Vec::new(),
                             is_streaming: false,
                         });
                     }
@@ -1467,7 +1468,6 @@ impl MainWindow {
             thinking_duration_s: None,
             tools: Vec::new(),
             attachments: atts.clone(),
-            approvals: Vec::new(),
             is_streaming: false,
         };
 
@@ -2234,23 +2234,20 @@ impl MainWindow {
             );
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut content = DefaultHasher::new();
+            sess.prompts.hash(&mut content);
             for m in &sess.messages {
                 m.text.hash(&mut content);
                 m.thinking.hash(&mut content);
                 h.push_str(&format!(
-                    "|{}:{:?}:{}:{}:{}:{}/{}:{:?}",
+                    "|{}:{:?}:{}:{}:{}/{}:{:?}",
                     m.id,
                     m.role,
                     m.text.len(),
                     m.thinking.len(),
                     m.tools.len(),
-                    m.approvals.len(),
                     m.attachments.len(),
                     m.is_streaming
                 ));
-                for a in &m.approvals {
-                    h.push_str(&format!("{:?}", a.resolved));
-                }
                 for t in &m.tools {
                     h.push_str(&format!("{:?}{}", t.status, t.duration_s.unwrap_or(-1.0)));
                 }
@@ -2266,7 +2263,7 @@ impl MainWindow {
         *self.inner.last_chat_sig.borrow_mut() = sig;
 
         let msg_count = sess.messages.len();
-        if msg_count == 0 && !sess.is_generating {
+        if msg_count == 0 && !sess.is_generating && sess.prompts.is_empty() {
             if desktop {
                 container.append(&sidebar::welcome(lang));
                 return;
@@ -2400,86 +2397,6 @@ impl MainWindow {
                         ));
                     }
 
-                    for appr in &msg.approvals {
-                        let card = gtk4::Box::builder()
-                            .orientation(gtk4::Orientation::Vertical)
-                            .spacing(8)
-                            .css_classes(["approval-card"])
-                            .build();
-                        let cmd_text = if !appr.command.is_empty() {
-                            &appr.command
-                        } else {
-                            &appr.description
-                        };
-                        let cmd_lbl = gtk4::Label::builder()
-                            .label(cmd_text)
-                            .wrap(true)
-                            .selectable(true)
-                            .xalign(0.0)
-                            .css_classes(["code-content"])
-                            .build();
-                        card.append(&cmd_lbl);
-
-                        if appr.resolved.is_none() {
-                            let btn_row = gtk4::Box::builder()
-                                .orientation(gtk4::Orientation::Horizontal)
-                                .spacing(8)
-                                .halign(gtk4::Align::End)
-                                .build();
-                            let deny_btn = gtk4::Button::builder()
-                                .label(tr(lang, "deny"))
-                                .css_classes(["destructive-action"])
-                                .build();
-                            let allow_btn = gtk4::Button::builder()
-                                .label(tr(lang, "allow"))
-                                .css_classes(["suggested-action"])
-                                .build();
-
-                            let tx_a = self.inner.ui_tx.clone();
-                            let lid_a = sid.clone();
-                            let srq_a = appr.server_rpc_id.clone();
-                            let rid_a = appr.request_id.clone();
-                            allow_btn.connect_clicked(move |_| {
-                                let _ = tx_a.send_blocking(UiCommand::RespondApproval {
-                                    live_session_id: lid_a.clone(),
-                                    server_rpc_id: srq_a.clone(),
-                                    request_id: rid_a.clone(),
-                                    allow: true,
-                                });
-                            });
-
-                            let tx_d = self.inner.ui_tx.clone();
-                            let lid_d = sid.clone();
-                            let srq_d = appr.server_rpc_id.clone();
-                            let rid_d = appr.request_id.clone();
-                            deny_btn.connect_clicked(move |_| {
-                                let _ = tx_d.send_blocking(UiCommand::RespondApproval {
-                                    live_session_id: lid_d.clone(),
-                                    server_rpc_id: srq_d.clone(),
-                                    request_id: rid_d.clone(),
-                                    allow: false,
-                                });
-                            });
-
-                            btn_row.append(&deny_btn);
-                            btn_row.append(&allow_btn);
-                            card.append(&btn_row);
-                        } else {
-                            let status = if appr.resolved == Some(true) {
-                                tr(lang, "approved")
-                            } else {
-                                tr(lang, "denied")
-                            };
-                            let st_lbl = gtk4::Label::builder()
-                                .label(status)
-                                .xalign(1.0)
-                                .css_classes(["dim-label"])
-                                .build();
-                            card.append(&st_lbl);
-                        }
-                        row.append(&card);
-                    }
-
                     let body_box = gtk4::Box::builder()
                         .orientation(gtk4::Orientation::Vertical)
                         .spacing(8)
@@ -2495,6 +2412,9 @@ impl MainWindow {
             }
         }
 
+        self.inner.prompts.append(
+            container, &sess.prompts, lang, &self.inner.state, &self.inner.ui_tx,
+        );
         drop(st);
         self.scroll_to_bottom_if_enabled();
     }

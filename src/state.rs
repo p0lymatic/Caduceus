@@ -95,17 +95,6 @@ pub struct ToolCallItem {
 }
 
 #[derive(Debug, Clone)]
-pub struct ApprovalItem {
-    pub server_rpc_id: Option<String>,
-    pub request_id: String,
-    pub session_id: String,
-    pub command: String,
-    pub description: String,
-    pub tool_name: Option<String>,
-    pub resolved: Option<bool>,
-}
-
-#[derive(Debug, Clone)]
 pub struct ChatMessage {
     pub id: String,
     pub role: MessageRole,
@@ -114,7 +103,6 @@ pub struct ChatMessage {
     pub thinking_duration_s: Option<f64>,
     pub tools: Vec<ToolCallItem>,
     pub attachments: Vec<Attachment>,
-    pub approvals: Vec<ApprovalItem>,
     pub is_streaming: bool,
 }
 
@@ -183,12 +171,7 @@ pub enum UiCommand {
         live_session_id: String,
         execution_generation: u64,
     },
-    RespondApproval {
-        live_session_id: String,
-        server_rpc_id: Option<String>,
-        request_id: String,
-        allow: bool,
-    },
+    Respond(Box<crate::prompts::Reply>),
     CaptureScreenshot {
         target: CaptureTarget,
         max_width: u32,
@@ -319,10 +302,8 @@ pub enum BackendEvent {
         session_id: String,
         usage: ContextUsage,
     },
-    ApprovalRequested {
-        session_id: String,
-        approval: ApprovalItem,
-    },
+    Request(Box<crate::prompts::Prompt>),
+    AnswerResult { key: crate::prompts::Key, error: Option<String> },
     RequestCancelled {
         session_id: String,
         request_id: String,
@@ -394,6 +375,7 @@ pub enum BackendEvent {
 
 #[derive(Debug, Default)]
 pub struct SessionState {
+    pub prompts: Vec<crate::prompts::Prompt>,
     pub info: serde_json::Value,
     pub live_id: String,
     pub stored_id: String,
