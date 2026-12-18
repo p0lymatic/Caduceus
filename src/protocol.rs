@@ -509,7 +509,7 @@ pub fn parse_session_list(result: &Value) -> Vec<SessionSummary> {
             } else if !preview.is_empty() {
                 preview.chars().take(48).collect()
             } else {
-                id.chars().take(12).collect()
+                String::new()
             };
             let started_at = row
                 .get("started_at")

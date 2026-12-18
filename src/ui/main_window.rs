@@ -449,7 +449,8 @@ impl MainWindow {
             .icon_name("go-next-symbolic")
             .tooltip_text(tr(lang, "send"))
             .valign(gtk4::Align::Center)
-            .css_classes(["suggested-action", "circular"])
+            .sensitive(false)
+            .css_classes(["suggested-action", "circular", "composer-send-btn"])
             .build();
 
         // Context ring lives in its own flat button next to the model
@@ -1022,6 +1023,7 @@ impl MainWindow {
     pub fn add_attachment(&self, att: Attachment) {
         self.inner.pending_attachments.borrow_mut().push(att);
         self.refresh_attachments_strip();
+        self.update_send_button(self.is_current_generating());
     }
 
     fn refresh_attachments_strip(&self) {
@@ -1069,6 +1071,7 @@ impl MainWindow {
                     .borrow_mut()
                     .retain(|a| a.id != att_id);
                 mw_rm.refresh_attachments_strip();
+                mw_rm.update_send_button(mw_rm.is_current_generating());
             });
             chip.append(&rm_btn);
             strip.append(&chip);
@@ -1309,8 +1312,8 @@ impl MainWindow {
             );
             for s in &st.sessions {
                 sig.push_str(&format!(
-                    "|{}{}{}",
-                    s.stored_id, s.title, s.started_at as i64
+                    "|{}{}{}{}{}",
+                    s.stored_id, s.title, s.preview, s.message_count, s.started_at as i64
                 ));
             }
             if *self.inner.last_sessions_sig.borrow() == sig {
@@ -1341,30 +1344,59 @@ impl MainWindow {
 
             let row = gtk4::ListBoxRow::new();
             row.set_widget_name(&sess.stored_id);
+            row.add_css_class("session-row");
+
+            let lang = resolve_lang(&self.inner.state.borrow().config.language);
+            let display_title = if sess.title.is_empty() {
+                tr(lang, "new_chat").to_string()
+            } else {
+                sess.title.clone()
+            };
+            let time_str = format_timestamp(sess.started_at);
+            let title_lbl = gtk4::Label::builder()
+                .label(&display_title)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .css_classes(if sess.title.is_empty() {
+                    vec!["session-title", "dim-label"]
+                } else {
+                    vec!["session-title"]
+                })
+                .build();
+            let time_lbl = gtk4::Label::builder()
+                .label(&time_str)
+                .valign(gtk4::Align::Center)
+                .css_classes(["dim-label", "caption", "session-time"])
+                .build();
+            let top_row = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(8)
+                .build();
+            top_row.append(&title_lbl);
+            top_row.append(&time_lbl);
 
             let vbox = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Vertical)
                 .spacing(2)
-                .margin_start(8)
-                .margin_end(8)
-                .margin_top(6)
-                .margin_bottom(6)
+                .margin_start(10)
+                .margin_end(10)
+                .margin_top(7)
+                .margin_bottom(7)
                 .build();
+            vbox.append(&top_row);
 
-            let title_lbl = gtk4::Label::builder()
-                .label(&sess.title)
-                .xalign(0.0)
-                .ellipsize(gtk4::pango::EllipsizeMode::End)
-                .build();
-            let time_str = format_timestamp(sess.started_at);
-            let time_lbl = gtk4::Label::builder()
-                .label(&time_str)
-                .xalign(0.0)
-                .css_classes(["dim-label", "caption"])
-                .build();
-
-            vbox.append(&title_lbl);
-            vbox.append(&time_lbl);
+            let preview_trimmed = sess.preview.trim();
+            if !preview_trimmed.is_empty() {
+                let preview_lbl = gtk4::Label::builder()
+                    .label(preview_trimmed)
+                    .xalign(0.0)
+                    .ellipsize(gtk4::pango::EllipsizeMode::End)
+                    .single_line_mode(true)
+                    .css_classes(["dim-label", "caption", "session-preview"])
+                    .build();
+                vbox.append(&preview_lbl);
+            }
             row.set_child(Some(&vbox));
 
             // Right-click context menu
@@ -1686,6 +1718,8 @@ impl MainWindow {
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let buf = self.inner.input_view.buffer();
         let has_text = buf.char_count() > 0;
+        let has_attachments = !self.inner.pending_attachments.borrow().is_empty();
+        let has_input = has_text || has_attachments;
         if generating && has_text {
             // Typing during a turn => button sends a mid-turn steer.
             self.inner.send_btn.set_icon_name("go-next-symbolic");
@@ -1694,6 +1728,7 @@ impl MainWindow {
                 .set_tooltip_text(Some("Отправить без прерывания"));
             self.inner.send_btn.remove_css_class("destructive-action");
             self.inner.send_btn.add_css_class("suggested-action");
+            self.inner.send_btn.set_sensitive(true);
         } else if generating {
             self.inner
                 .send_btn
@@ -1701,11 +1736,15 @@ impl MainWindow {
             self.inner.send_btn.set_tooltip_text(Some(tr(lang, "stop")));
             self.inner.send_btn.remove_css_class("suggested-action");
             self.inner.send_btn.add_css_class("destructive-action");
+            self.inner.send_btn.set_sensitive(true);
         } else {
             self.inner.send_btn.set_icon_name("go-next-symbolic");
             self.inner.send_btn.set_tooltip_text(Some(tr(lang, "send")));
             self.inner.send_btn.remove_css_class("destructive-action");
             self.inner.send_btn.add_css_class("suggested-action");
+            // An empty composer has nothing to send: dim the button
+            // instead of offering a dead primary action.
+            self.inner.send_btn.set_sensitive(has_input);
         }
     }
 

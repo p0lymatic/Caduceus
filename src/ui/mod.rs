@@ -54,14 +54,21 @@ pub fn handle_backend_event(
                 let mut st = state.borrow_mut();
                 st.sessions = sessions;
                 if st.main_session_id.is_none() && !st.auto_resume_attempted {
+                    // Prefer the most recent conversation that actually has
+                    // messages; empty sessions (e.g. created by another
+                    // client) should not hijack the landing view.
+                    let by_started = |a: &&crate::state::SessionSummary,
+                                      b: &&crate::state::SessionSummary| {
+                        a.started_at
+                            .partial_cmp(&b.started_at)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    };
                     let latest = st
                         .sessions
                         .iter()
-                        .max_by(|a, b| {
-                            a.started_at
-                                .partial_cmp(&b.started_at)
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                        })
+                        .filter(|s| s.message_count > 0)
+                        .max_by(by_started)
+                        .or_else(|| st.sessions.iter().max_by(by_started))
                         .map(|s| s.stored_id.clone());
                     if latest.is_some() {
                         st.auto_resume_attempted = true;

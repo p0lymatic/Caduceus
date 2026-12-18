@@ -135,6 +135,14 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
     opacity: 1.0;
 }}
 
+.composer-send-btn {{
+    transition: opacity 160ms ease, background-color 160ms ease, color 160ms ease;
+}}
+
+.composer-send-btn:disabled {{
+    opacity: 0.32;
+}}
+
 .agent-choice-card {{
     background-color: @card_bg_color;
     border: 1px solid @borders;
@@ -500,8 +508,21 @@ popover > contents {
 }
 
 .navigation-sidebar > row {
-    border-radius: 8px;
+    border-radius: 10px;
     transition: background-color 140ms ease;
+}
+
+.session-title {
+    font-weight: 600;
+}
+
+.session-time {
+    font-variant-numeric: tabular-nums;
+    opacity: 0.65;
+}
+
+.session-preview {
+    opacity: 0.62;
 }
 
 .model-picker-btn,

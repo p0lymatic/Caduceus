@@ -44,6 +44,11 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::En => "New session",
             ResolvedLang::De => "Neue Sitzung",
         },
+        "new_chat" => match lang {
+            ResolvedLang::Ru => "Новый чат",
+            ResolvedLang::En => "New chat",
+            ResolvedLang::De => "Neuer Chat",
+        },
         "search" => match lang {
             ResolvedLang::Ru => "Поиск",
             ResolvedLang::En => "Search",
@@ -237,6 +242,7 @@ mod tests {
         let keys = [
             "sessions",
             "new_session",
+            "new_chat",
             "search",
             "skills",
             "tools",
