@@ -43,6 +43,7 @@ struct Draft {
 type DraftKey = (String, Option<String>);
 
 struct MainWindowInner {
+    history_serial: std::cell::Cell<u64>,
     draft_key: RefCell<Option<DraftKey>>,
     drafts: RefCell<HashMap<DraftKey, Draft>>,
     state: Rc<RefCell<AppState>>,
@@ -580,6 +581,7 @@ impl MainWindow {
         window.set_content(Some(&root_stack));
 
         let inner = Rc::new(MainWindowInner {
+            history_serial: Default::default(),
             draft_key: RefCell::new(None),
             drafts: RefCell::new(HashMap::new()),
             state: state.clone(),
@@ -1563,6 +1565,60 @@ impl MainWindow {
         } else {
             self.inner.connection_banner.set_reveal_child(false);
         }
+    }
+
+    /// The socket list is a small readiness response. The dashboard owns the
+    /// authoritative archive filter, project, unread and pin information.
+    pub(super) fn reload_history(&self) {
+        let Some(api) = self.api() else { return };
+        let serial = self.inner.history_serial.get().wrapping_add(1);
+        self.inner.history_serial.set(serial);
+        let mw = self.clone();
+        glib::spawn_future_local(async move {
+            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            if serial != mw.inner.history_serial.get() {
+                return;
+            }
+            let Ok(page) = api
+                .get("/api/sessions?offset=0&limit=100&min_messages=0&archived=exclude&order=recent")
+                .await
+            else {
+                return;
+            };
+            if serial != mw.inner.history_serial.get()
+                || !page["sessions"].is_array()
+                || !mw.api().is_some_and(|a| a.same_connection(&api))
+            {
+                return;
+            }
+            let mut sessions = crate::protocol::parse_session_list(&page);
+            let mut st = mw.state().borrow_mut();
+            for item in &mut sessions {
+                if let Some(chat) = st
+                    .live_sessions
+                    .values()
+                    .find(|c| c.stored_id == item.stored_id)
+                {
+                    item.running = chat.is_generating;
+                }
+            }
+            st.sessions = sessions;
+            drop(st);
+            mw.refresh_sessions();
+        });
+    }
+
+    pub(super) fn clear_deleted_draft(&self, id: &str) {
+        let key = (
+            self.state()
+                .borrow()
+                .config
+                .hermes
+                .active_instance_id
+                .clone(),
+            Some(id.to_owned()),
+        );
+        self.inner.drafts.borrow_mut().remove(&key);
     }
 
     pub fn refresh_sessions(&self) {

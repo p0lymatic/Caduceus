@@ -158,6 +158,7 @@ fn desktop_workflows() {
             preview: "Заметки к проекту".into(),
             started_at: 1_777_789_000.,
             message_count: 8,
+            ..Default::default()
         });
     }
     let st = Rc::new(RefCell::new(st));

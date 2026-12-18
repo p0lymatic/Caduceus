@@ -1,0 +1,160 @@
+//! Server-side compare-and-swap and idempotent retry for Desktop session edits.
+use super::{enc, Api, Result};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use tokio::sync::Mutex;
+use uuid::Uuid;
+
+type Key = (String, String, String, String);
+#[derive(Default)]
+pub(super) struct Edits(Mutex<HashMap<Key, Value>>);
+
+fn identity(session: &str, snapshot: &Value, import: bool) -> Result<Value> {
+    let absent = snapshot["exists"] == false;
+    if snapshot["session_id"] != session
+        || !(snapshot["exists"] == true || (import && absent))
+        || !snapshot["runtime_revision"].is_u64()
+        || (!absent && !snapshot["runtime_generation"].is_u64())
+    {
+        return Err(
+            "Hermes did not return this session’s revision. Refresh the session list.".into(),
+        );
+    }
+    let mut id = json!({"request_id":Uuid::new_v4().to_string(),"expected_revision":snapshot["runtime_revision"]});
+    if !absent {
+        id["expected_generation"] = snapshot["runtime_generation"].clone()
+    }
+    Ok(id)
+}
+
+impl Api {
+    /// Archive, pin and rename share the HTTP endpoint with the official sidebar.
+    /// The remaining policy and history operations belong to the live authority.
+    pub async fn edit_session(&self, sid: &str, op: &str, payload: Value) -> Result<Value> {
+        if sid.trim().is_empty() || !payload.is_object() {
+            return Err("Invalid session edit".into());
+        }
+        let path = format!("/api/sessions/{}", enc(sid));
+        let key = (
+            self.profile.clone(),
+            sid.to_owned(),
+            op.to_owned(),
+            payload.to_string(),
+        );
+        let identity = {
+            let mut retained = self.inner.edits.0.lock().await;
+            if let Some(id) = retained.get(&key) {
+                id.clone()
+            } else {
+                let snap = self.get(&format!("{path}/mutation-snapshot")).await;
+                let id = match snap {
+                    Ok(snapshot) => identity(sid, &snapshot, op == "import")?,
+                    // Only a genuinely absent route selects a legacy write, before any mutation.
+                    Err(e) if !self.native() && e == "404 Not Found · Not Found" => json!({}),
+                    Err(e) => return Err(e),
+                };
+                retained.insert(key.clone(), id.clone());
+                id
+            }
+        };
+        let res = self.dispatch_edit(sid, &path, op, payload, identity).await;
+        let mut pending = self.inner.edits.0.lock().await;
+        match &res {
+            Ok(_) => pending.retain(|k, _| k.0 != key.0 || k.1 != key.1),
+            Err(e)
+                if e.starts_with("4")
+                    || [
+                        "revision_conflict",
+                        "stale_generation",
+                        "permission_denied",
+                        "profile_mismatch",
+                        "invalid_params",
+                        "admission_conflict",
+                        "session_busy",
+                        "retained_receipts",
+                        "runtime_coordination_required",
+                        "unknown_execution",
+                        "not_found",
+                        "mutation_identity_required",
+                        "not_supported",
+                    ]
+                    .iter()
+                    .any(|k| e.contains(k)) =>
+            {
+                pending.remove(&key);
+            }
+            _ => {}
+        }
+        res
+    }
+    async fn dispatch_edit(
+        &self,
+        sid: &str,
+        path: &str,
+        op: &str,
+        mut payload: Value,
+        mut identity: Value,
+    ) -> Result<Value> {
+        match op {
+            "delete" => {
+                let mut url = path.to_string();
+                if let Some(id) = identity["request_id"].as_str() {
+                    url += &format!(
+                        "?request_id={id}&expected_revision={}&expected_generation={}",
+                        identity["expected_revision"], identity["expected_generation"]
+                    );
+                }
+                self.delete(&url).await
+            }
+            "rename" | "archive" | "pin" | "read" | "import" => {
+                payload
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(identity.as_object().unwrap().clone());
+                payload["profile"] = json!(self.profile);
+                if op == "import" {
+                    self.post("/api/sessions/import", payload).await
+                } else {
+                    self.patch(path, payload).await
+                }
+            }
+            _ if self.native() || identity["request_id"].is_string() => {
+                identity["session_id"] = json!(sid);
+                identity["operation"] = json!(op);
+                identity["payload"] = payload;
+                self.rpc("session.mutate", identity).await
+            }
+            _ => {
+                let method = match op {
+                    "branch" => "session.branch",
+                    "rewind" => "session.rewind",
+                    "compress" => "session.compress",
+                    "model" => "session.model",
+                    "workspace" => "session.cwd.set",
+                    _ => return Err(format!("Unsupported operation on this gateway · {op}")),
+                };
+                payload["session_id"] = json!(sid);
+                self.rpc(method, payload).await
+            }
+        }
+    }
+}
+
+#[test]
+fn validate_mutation_identity_before_any_write() {
+    let mut snapshot =
+        json!({"session_id":"x","exists":false,"runtime_revision":0,"runtime_generation":null});
+    assert!(identity("x", &snapshot, false).is_err());
+    assert!(identity("y", &snapshot, true).is_err());
+    assert!(identity("x", &snapshot, true)
+        .unwrap()
+        .get("expected_generation")
+        .is_none());
+    snapshot["exists"] = json!(true);
+    assert!(identity("x", &snapshot, false).is_err());
+    snapshot["runtime_generation"] = json!(6);
+    assert_eq!(
+        identity("x", &snapshot, false).unwrap()["expected_generation"],
+        6
+    );
+}

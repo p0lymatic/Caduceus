@@ -59,6 +59,8 @@ pub enum ServerRequest {
 pub enum GatewayEvent {
     Subagent { session_id: String, kind: String, data: Value },
     GatewayReady,
+    SessionsChanged,
+    SessionUpdated { session_id: String, data: Value },
     MessageStart {
         session_id: String,
     },
@@ -268,6 +270,8 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
         kind if kind.starts_with("subagent.") && !sid.is_empty() => {
             Some(GatewayEvent::Subagent { session_id: sid, kind: kind.into(), data: payload })
         }
+        "sessions.changed" => Some(GatewayEvent::SessionsChanged),
+        "session.updated" => Some(GatewayEvent::SessionUpdated { session_id: sid, data:payload }),
         "gateway.ready" => Some(GatewayEvent::GatewayReady),
         "message.start" => Some(GatewayEvent::MessageStart { session_id: sid }),
         "message.delta" => {
@@ -528,7 +532,18 @@ pub fn parse_session_list(result: &Value) -> Vec<SessionSummary> {
                 .get("message_count")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as usize;
+            let field = |key: &str| row[key].as_str().unwrap_or("").to_string();
+            let flag = |key: &str| row[key] == true || row[key] == 1;
             Some(SessionSummary {
+                source: field("source"),
+                model: field("model"),
+                cwd: field("cwd"),
+                parent_id: field("parent_session_id"),
+                archived: flag("archived"),
+                unread: flag("unread"),
+                pinned: flag("pinned"),
+                running: flag("running"),
+                last_active: row["last_active"].as_f64().or_else(||row["last_activity_at"].as_f64()).unwrap_or(started_at),
                 stored_id: id,
                 title: display_title,
                 preview,
@@ -601,13 +616,15 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
             .unwrap_or("")
             .to_string();
 
+        let message_key = row["id"].as_u64().or_else(||row["message_id"].as_u64())
+            .filter(|n| *n>0).map(|id|format!("message-{id}")).unwrap_or_else(||format!("hist-{idx}"));
         match role_str {
             "user" | "human" => {
                 if text.is_empty() {
                     continue;
                 }
                 out.push(ChatMessage {
-                    id: format!("hist-{idx}"),
+                    id: message_key,
                     role: MessageRole::User,
                     text,
                     thinking: String::new(),
@@ -645,7 +662,7 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
                     last.tools.push(tc);
                 } else {
                     out.push(ChatMessage {
-                        id: format!("hist-{idx}"),
+                        id: message_key,
                         role: MessageRole::Assistant,
                         text: String::new(),
                         thinking: String::new(),
@@ -662,7 +679,7 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
                     continue;
                 }
                 out.push(ChatMessage {
-                    id: format!("hist-{idx}"),
+                    id: message_key,
                     role: MessageRole::Assistant,
                     text,
                     thinking: reasoning,

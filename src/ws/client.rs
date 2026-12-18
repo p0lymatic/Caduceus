@@ -394,15 +394,21 @@ pub async fn run_backend(
                 tracing::info!("Hermes transport ready ({}), verifying RPC…", active.name);
 
                 let (rpc_tx, rpc_rx) = mpsc::channel(64);
-                match crate::desktop_api::Api::new(
+                let desktop = match crate::desktop_api::Api::new(
                     &target.url, target.subprotocols.is_some(), target.bearer_token,
                     &active.profile, rpc_tx,
                 ) {
-                    Ok(api) => { let _ = ev_tx.send(BackendEvent::DesktopApi(api)).await; }
-                    Err(error) => tracing::warn!("Hermes management API unavailable: {error}"),
-                }
+                    Ok(api) => {
+                        let _ = ev_tx.send(BackendEvent::DesktopApi(api.clone())).await;
+                        Some(api)
+                    }
+                    Err(error) => {
+                        tracing::warn!("Hermes management API unavailable: {error}");
+                        None
+                    }
+                };
                 let reconnect_now =
-                    handle_connection(ws_stream, &mut config, debug_ws, &ui_rx, &ev_tx, rpc_rx).await;
+                    handle_connection(ws_stream, &mut config, debug_ws, &ui_rx, &ev_tx, rpc_rx, desktop).await;
 
                 let _ = ev_tx
                     .send(BackendEvent::ConnectionChanged(
@@ -500,6 +506,7 @@ async fn handle_connection<S>(
     ui_rx: &async_channel::Receiver<UiCommand>,
     ev_tx: &async_channel::Sender<BackendEvent>,
     mut desktop_rx: mpsc::Receiver<crate::desktop_api::Rpc>,
+    desktop: Option<crate::desktop_api::Api>,
 ) -> bool
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -511,10 +518,13 @@ where
     let verify_deadline = tokio::time::sleep(Duration::from_secs(8));
     tokio::pin!(verify_deadline);
 
-    let send_rpc = |req: JsonRpcRequest,
+    let send_rpc = |mut req: JsonRpcRequest,
                     kind: PendingRpc,
                     pending: &mut HashMap<String, PendingRpc>,
                     out_tx: &mpsc::UnboundedSender<String>| {
+        if req.method == "session.create" && desktop.as_ref().is_some_and(|api| api.native()) {
+            req.params["request_id"] = json!(uuid::Uuid::new_v4().to_string());
+        }
         let line = req.to_json_line();
         if debug_ws {
             eprintln!("[WS ->] {line}");
@@ -633,6 +643,9 @@ where
             cmd_res = ui_rx.recv() => {
                 match cmd_res {
                     Ok(cmd) => {
+                        if let Some(api) = desktop.as_ref().filter(|a| a.native()) {
+                            if dispatch_session_edit(api, &cmd, ev_tx) { continue; }
+                        }
                         match cmd {
                             UiCommand::Reconnect(new_cfg) => {
                                 *config = new_cfg;
@@ -1160,7 +1173,7 @@ async fn handle_incoming_frame(
                         .get("info")
                         .and_then(|i| i.get("title"))
                         .and_then(|v| v.as_str())
-                        .unwrap_or("Новая сессия")
+                        .unwrap_or_default()
                         .to_string();
                     let execution_generation = val
                         .get("execution_generation")
@@ -1175,6 +1188,7 @@ async fn handle_incoming_frame(
                             execution_generation,
                         })
                         .await;
+                    send_session_info(ev_tx, &live_id, &val).await;
                     if let Some((text, atts)) = pending_prompt {
                         queue_attachments_and_prompt(
                             &live_id, &text, &atts, pending, out_tx, debug_ws,
@@ -1200,7 +1214,7 @@ async fn handle_incoming_frame(
                         .get("info")
                         .and_then(|i| i.get("title"))
                         .and_then(|v| v.as_str())
-                        .unwrap_or("Сессия")
+                        .unwrap_or_default()
                         .to_string();
                     let running = val
                         .get("running")
@@ -1230,6 +1244,7 @@ async fn handle_incoming_frame(
                             execution_generation,
                         })
                         .await;
+                    send_session_info(ev_tx, &live_id, &val).await;
                     if let Some(u) = usage {
                         let _ = ev_tx
                             .send(BackendEvent::UsageUpdated {
@@ -1464,6 +1479,10 @@ async fn handle_incoming_frame(
         IncomingFrame::Event(ev) => {
             let mapped = match ev {
                 GatewayEvent::GatewayReady => None,
+                GatewayEvent::SessionsChanged => Some(BackendEvent::SessionsChanged),
+                GatewayEvent::SessionUpdated { session_id, data } => {
+                    Some(BackendEvent::SessionInfo { session_id, data })
+                }
                 GatewayEvent::Subagent { session_id, kind, data } => {
                     Some(BackendEvent::Subagent { session_id, kind, data })
                 }
@@ -1600,3 +1619,69 @@ async fn handle_incoming_frame(
         IncomingFrame::Unknown => {}
     }
 }
+async fn send_session_info(
+    tx: &async_channel::Sender<BackendEvent>,
+    sid: &str,
+    v: &serde_json::Value,
+) {
+    let mut data = v["info"].as_object().cloned().unwrap_or_default();
+    for field in [
+        "prompts",
+        "pending",
+        "todo_state",
+        "revision",
+        "last_sequence",
+        "replay_epoch",
+    ] {
+        if let Some(value) = v.get(field) {
+            data.insert(field.into(), value.clone());
+        }
+    }
+    let _ = tx
+        .send(BackendEvent::SessionInfo {
+            session_id: sid.into(),
+            data: data.into(),
+        })
+        .await;
+}
+
+fn dispatch_session_edit(
+    api: &crate::desktop_api::Api,
+    cmd: &UiCommand,
+    tx: &async_channel::Sender<BackendEvent>,
+) -> bool {
+    let (sid, op, payload) = match cmd {
+        UiCommand::RenameSession { session_id, title } => {
+            (session_id, "rename", json!({"title":title}))
+        }
+        UiCommand::DeleteSession { stored_id, .. } => (stored_id, "delete", json!({})),
+        UiCommand::CompressSession { live_session_id } => (live_session_id, "compress", json!({})),
+        _ => return false,
+    };
+    let api = api.clone();
+    let tx = tx.clone();
+    let sid = sid.clone();
+    tokio::spawn(async move {
+        let reply = api.edit_session(&sid, op, payload.clone()).await;
+        if !api.is_active() {
+            return;
+        }
+        let event = match reply {
+            Err(e) => BackendEvent::ManagementError(e),
+            Ok(_) if op == "delete" => BackendEvent::SessionDeleted { stored_id: sid },
+            Ok(_) if op == "rename" => BackendEvent::SessionTitleUpdated {
+                session_id: sid,
+                title: payload["title"].as_str().unwrap_or_default().into(),
+            },
+            Ok(data) => BackendEvent::SessionInfo {
+                session_id: sid,
+                data,
+            },
+        };
+        let _ = tx.send(event).await;
+    });
+    true
+}
+
+#[cfg(test)]
+mod tests;

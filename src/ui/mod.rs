@@ -26,6 +26,47 @@ pub fn handle_backend_event(
     ui_tx: &async_channel::Sender<UiCommand>,
 ) {
     match event {
+        BackendEvent::ManagementError(message) => main_win.show_error(&message),
+        BackendEvent::SessionsChanged => main_win.reload_history(),
+        BackendEvent::SessionInfo { session_id, data } => {
+            let mut st = state.borrow_mut();
+            let current = st.main_session_id.as_deref() == Some(&session_id);
+            let Some(sess) = st.live_sessions.get_mut(&session_id) else {
+                return;
+            };
+            if let Some(title) = data["title"].as_str() {
+                sess.title = title.into()
+            }
+            if let Some(n) = data["execution_generation"].as_u64() {
+                sess.execution_generation = n
+            }
+            if let Some(fields) = data.as_object() {
+                for (k, v) in fields {
+                    sess.info[k] = v.clone()
+                }
+            }
+            if current {
+                if let Some(model) = data["model"].as_str().filter(|s| !s.is_empty()) {
+                    st.current_model = model.into()
+                }
+                if let Some(provider) = data["provider"].as_str().filter(|s| !s.is_empty()) {
+                    st.current_provider = provider.into()
+                }
+                drop(st);
+                main_win.refresh_model_selector();
+                main_win.refresh_status_only();
+                if data["operation"] == "compress" {
+                    let sid = data["new_session_id"]
+                        .as_str()
+                        .unwrap_or(&session_id)
+                        .to_string();
+                    let _ = ui_tx.try_send(UiCommand::ResumeSession {
+                        stored_id: sid,
+                        for_spotlight: false,
+                    });
+                }
+            }
+        }
         BackendEvent::Subagent { session_id, kind, data } => {
             state.borrow_mut().rosters.entry(session_id).or_default().update(&kind, &data);
             main_win.refresh_agents_count();
@@ -90,6 +131,7 @@ pub fn handle_backend_event(
                 }
             };
             main_win.refresh_sessions();
+            main_win.reload_history();
             if let Some(stored_id) = auto_resume {
                 let _ = ui_tx.send_blocking(UiCommand::ResumeSession {
                     stored_id,
@@ -229,6 +271,7 @@ pub fn handle_backend_event(
                     .collect();
                 for k in removed_live {
                     st.live_sessions.remove(&k);
+                    st.rosters.remove(&k);
                     if st.main_session_id.as_deref() == Some(&k) {
                         st.main_session_id = None;
                     }
@@ -239,6 +282,7 @@ pub fn handle_backend_event(
             }
             main_win.refresh_sessions();
             main_win.refresh_chat();
+            main_win.clear_deleted_draft(&stored_id);
             spotlight.refresh_response();
         }
         BackendEvent::MessageStart { session_id } => {

@@ -53,8 +53,17 @@ pub struct Attachment {
     pub raw_bytes: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SessionSummary {
+    pub source: String,
+    pub model: String,
+    pub cwd: String,
+    pub pinned: bool,
+    pub unread: bool,
+    pub running: bool,
+    pub archived: bool,
+    pub last_active: f64,
+    pub parent_id: String,
     pub stored_id: String,
     pub title: String,
     pub preview: String,
@@ -235,7 +244,10 @@ pub enum BackendEvent {
     DesktopApi(crate::desktop_api::Api),
     ConnectionChanged(ConnectionStatus),
     ConnectionNote(String),
+    ManagementError(String),
     SessionsLoaded(Vec<SessionSummary>),
+    SessionsChanged,
+    SessionInfo { session_id: String, data: serde_json::Value },
     SessionCreated {
         live_id: String,
         stored_id: String,
@@ -381,6 +393,7 @@ pub enum BackendEvent {
 
 #[derive(Debug, Default)]
 pub struct SessionState {
+    pub info: serde_json::Value,
     pub live_id: String,
     pub stored_id: String,
     pub title: String,

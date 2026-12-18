@@ -1,5 +1,6 @@
 //! Desktop REST and JSON-RPC requests are bound to one live chat connection.
 //! A window opened on a previous connection cannot dispatch to its replacement.
+mod sessions;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::{redirect::Policy, Client, Method, Url};
 use serde_json::{json, Value};
@@ -27,6 +28,7 @@ pub struct Api {
 }
 
 struct Connection {
+    edits: sessions::Edits,
     rpc: mpsc::Sender<Rpc>,
     runtime: Handle,
     http: Client,
@@ -221,6 +223,7 @@ impl Api {
                 profile.to_string()
             },
             inner: Arc::new(Connection {
+                edits: Default::default(),
                 rpc,
                 runtime: Handle::current(),
                 origin,
