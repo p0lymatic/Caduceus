@@ -116,6 +116,22 @@ Reading again or choosing another file does not run Git mutations. The selected
 chat, workspace, connection, profile and execution generation stay pinned
 for each explicit request; an old result cannot replace a different preview.
 
+## Tool input and output
+
+An expanded tool card labels the received Input and Output separately. The
+plain-text previews have bounded bytes, line lengths and height; Spotlight
+uses a shorter preview. Collapsed cards do not construct detail widgets.
+Long previews are identified as shortened and invisible control characters
+are shown visibly. No markup, links or commands are interpreted.
+
+Each section copies all of its received display text only on explicit
+activation, not just the visible excerpt. Hermes can send a summary or redact
+part of a result before it reaches the app; the client neither claims to
+recreate that material nor fetches any further payload. Copy preserves the
+received text itself; previews show controls visibly without changing the
+clipboard. The card does not read the clipboard. Escape closes an open card
+and returns focus to its header.
+
 ## Reproducing coverage
 
 Run `bash scripts/coverage.sh` (optionally followed by a report directory).

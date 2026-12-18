@@ -299,6 +299,55 @@ impl SpotlightWindow {
         settle().await;
         assert!(sp.inner.copy_btn.is_visible() && sp.inner.open_main_btn.is_visible());
         shot(&sp.window, "spotlight-answer");
+        {
+            // Spotlight uses the same received tool text but a shorter
+            // scroll budget so the floating composer stays accessible.
+            let mut state = st.borrow_mut();
+            let msg = state
+                .live_sessions
+                .get_mut("sample")
+                .unwrap()
+                .messages
+                .last_mut()
+                .unwrap();
+            msg.tools.push(crate::state::ToolCallItem {
+                tool_id: "spot-tool".into(),
+                name: "fixture spotlight tool".into(),
+                args_text: "literal input".into(),
+                result_text: Some("reply\\n".repeat(2000)),
+                status: crate::state::ToolStatus::Done,
+                duration_s: None,
+            });
+        }
+        let was_shown = sp.inner.look.borrow().show_tools;
+        sp.inner.look.borrow_mut().show_tools = true;
+        sp.refresh_response();
+        settle().await;
+        let disclosure = button(&sp.window, "fixture spotlight tool");
+        disclosure.emit_clicked();
+        settle().await;
+        let views = widgets::<gtk4::ScrolledWindow>(&sp.inner.response_box);
+        let output = views
+            .iter()
+            .find(|v| v.has_css_class("tool-preview") && v.max_content_height() == 82)
+            .unwrap();
+        assert!(output.is_mapped() && output.height() <= 84);
+        assert!(button(&sp.window, "Копировать весь полученный вывод").is_mapped());
+        shot(&sp.window, "spotlight-tool-preview");
+        disclosure.emit_clicked();
+        settle().await;
+        sp.inner.look.borrow_mut().show_tools = was_shown;
+        st.borrow_mut()
+            .live_sessions
+            .get_mut("sample")
+            .unwrap()
+            .messages
+            .last_mut()
+            .unwrap()
+            .tools
+            .clear();
+        sp.refresh_response();
+
         for id in BUILTINS {
             sp.select_design(id);
             settle().await;

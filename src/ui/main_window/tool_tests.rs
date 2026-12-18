@@ -1,0 +1,257 @@
+use super::*;
+use crate::{
+    protocol::{self, GatewayEvent, IncomingFrame},
+    state::BackendEvent,
+    ui::widgets::ToolCopyTest,
+};
+use glib::translate::IntoGlib;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+fn children<W: IsA<gtk4::Widget> + glib::types::StaticType>(
+    root: &impl IsA<gtk4::Widget>,
+) -> Vec<W> {
+    let mut list = Vec::new();
+    let mut current = root.first_child();
+    while let Some(w) = current {
+        if let Ok(found) = w.clone().downcast::<W>() {
+            list.push(found);
+        }
+        list.extend(children(&w));
+        current = w.next_sibling();
+    }
+    list
+}
+fn action(card: &gtk4::Box, css: &str) -> gtk4::Button {
+    children::<gtk4::Button>(card)
+        .into_iter()
+        .find(|b| b.has_css_class(css))
+        .unwrap()
+}
+fn label(card: &gtk4::Box, text: &str) -> bool {
+    children::<gtk4::Label>(card)
+        .iter()
+        .any(|label| label.text() == text)
+}
+async fn settle() {
+    glib::timeout_future(Duration::from_millis(250)).await;
+}
+
+impl MainWindow {
+    pub(in crate::ui) async fn exercise_tool_inspection(
+        &self,
+        commands: &async_channel::Receiver<UiCommand>,
+        event: impl Fn(BackendEvent),
+        shot: impl Fn(&str),
+    ) {
+        let session = self.active_id().unwrap();
+        let original = {
+            let mut s = self.state().borrow_mut();
+            let session = s.live_sessions.get_mut(&session).unwrap();
+            std::mem::take(&mut session.messages)
+        };
+        let original_style = self.state().borrow().config.appearance.ui_style.clone();
+        let original_lang = self.state().borrow().config.language.clone();
+        let draft = self.inner.input_view.buffer();
+        let text = || {
+            draft
+                .text(&draft.start_iter(), &draft.end_iter(), false)
+                .to_string()
+        };
+        let get_card = || {
+            children::<gtk4::Box>(&self.inner.messages_box)
+                .into_iter()
+                .find(|box_| box_.has_css_class("tool-call-card"))
+                .expect("native tool card")
+        };
+        let preview = |card: &gtk4::Box| {
+            children::<gtk4::Label>(card)
+                .into_iter()
+                .filter(|l| l.has_css_class("tool-preview-text"))
+                .collect::<Vec<_>>()
+        };
+        let dispatch = |kind: &str, payload: Value| {
+            let frame = protocol::parse_frame_value(
+                json!({"method":"event","params":{"session_id":session,"type":kind,"payload":payload}}),
+            );
+            match frame {
+                IncomingFrame::Event(GatewayEvent::ToolStart {
+                    session_id,
+                    tool_id,
+                    name,
+                    args_text,
+                }) => event(BackendEvent::ToolStart {
+                    session_id,
+                    tool_id,
+                    name,
+                    args_text,
+                }),
+                IncomingFrame::Event(GatewayEvent::ToolComplete {
+                    session_id,
+                    tool_id,
+                    name,
+                    result_text,
+                    is_error,
+                    duration_s,
+                }) => event(BackendEvent::ToolComplete {
+                    session_id,
+                    tool_id,
+                    name,
+                    result_text,
+                    is_error,
+                    duration_s,
+                }),
+                _ => panic!("missing synthetic tool frame"),
+            }
+        };
+        while commands.try_recv().is_ok() {}
+        draft.set_text("fixture tool draft");
+        let input = format!(
+            "  <b>лапки</b> https://example.invalid/fixture\t\n{}\ninput-tail  ",
+            "Ж✅".repeat(900)
+        );
+        let output = format!(
+            "  literal <a>value</a>\n\u{001b}[0m \u{202e} \0 marker\n{}\noutput-tail  ",
+            "ログ😀".repeat(800)
+        );
+        let copied = ToolCopyTest::new();
+        dispatch(
+            "tool.start",
+            json!({"tool_id":"tool-fixture","name":"fixture read","args_text":input,"args":{"ignored":"raw input not for this card"}}),
+        );
+        settle().await;
+        let running = get_card();
+        let header = action(&running, "tool-disclosure");
+        let revealer = children::<gtk4::Revealer>(&running).pop().unwrap();
+        assert!(revealer.child().is_none() && preview(&running).is_empty());
+        assert!(children::<gtk4::Spinner>(&running)
+            .into_iter()
+            .any(|s| s.is_spinning()));
+        header.emit_clicked();
+        settle().await;
+        assert!(revealer.reveals_child() && label(&running, "Вывод ещё не получен."));
+        assert!(preview(&running)[0].text().starts_with("  <b>лапки</b>"));
+        assert!(children::<gtk4::Button>(&running)
+            .iter()
+            .all(|b| !b.has_css_class("tool-copy-output")));
+        assert!(copied.take().is_empty());
+        let copy_in = action(&running, "tool-copy-input");
+        assert!(copy_in.grab_focus());
+        dispatch(
+            "tool.complete",
+            json!({
+                "tool_id":"tool-fixture","name":"fixture read","duration_s":1.1,
+                "result_text":output,"result":{"error":"fixture, display result supplied above","ignored":"raw output not for this card"}
+            }),
+        );
+        settle().await;
+        let completed = get_card();
+        assert_ne!(completed, running);
+        assert!(children::<gtk4::Revealer>(&completed)[0].reveals_child());
+        assert!(children::<gtk4::Image>(&completed)
+            .iter()
+            .any(|i| i.has_css_class("tool-status-err")));
+        assert!(gtk4::prelude::GtkWindowExt::focus(&self.window)
+            .is_some_and(|w| w.has_css_class("tool-copy-input")));
+        let previews = preview(&completed);
+        assert_eq!(previews.len(), 2);
+        assert!(previews
+            .iter()
+            .all(|l| !l.uses_markup() && l.text().len() < 2800));
+        assert!(previews[1].text().contains("literal <a>value</a>"));
+        assert!(
+            previews[1].text().contains("\\u{001B}")
+                && previews[1].text().contains("\\u{202E}")
+                && previews[1].text().contains("\\u{0000}")
+        );
+        assert!(!previews[1].text().contains("output-tail") && !previews[1].text().contains('\0'));
+        assert!(label(
+            &completed,
+            "Предпросмотр сокращён. Можно скопировать весь полученный текст."
+        ));
+        action(&completed, "tool-copy-input").emit_clicked();
+        action(&completed, "tool-copy-output").emit_clicked();
+        // A detached button cannot write even if its old widget is held alive.
+        copy_in.emit_clicked();
+        assert_eq!(copied.take(), [input.clone(), output.clone()]);
+        let keys = completed.observe_controllers();
+        let key = (0..keys.n_items())
+            .find_map(|i| keys.item(i).and_downcast::<gtk4::EventControllerKey>())
+            .unwrap();
+        let escape = gdk::Key::Escape.into_glib();
+        assert!(key.emit_by_name::<bool>(
+            "key-pressed",
+            &[&escape, &0u32, &gdk::ModifierType::empty()]
+        ));
+        settle().await;
+        let after = get_card();
+        assert_eq!(after, completed, "disclosure never rebuilds the timeline");
+        assert!(preview(&after).is_empty());
+        assert!(gtk4::prelude::GtkWindowExt::focus(&self.window)
+            .is_some_and(|w| w.has_css_class("tool-disclosure")));
+
+        for (style, language, input_title, output_title) in [
+            ("desktop", "ru", "Вход", "Вывод"),
+            ("classic", "en", "Input", "Output"),
+            ("desktop", "de", "Eingabe", "Ausgabe"),
+        ] {
+            {
+                let mut s = self.state().borrow_mut();
+                s.config.appearance.ui_style = style.into();
+                s.config.language = language.into();
+            }
+            self.retranslate();
+            for width in [410, 1100] {
+                self.window.set_default_size(width, 640);
+                settle().await;
+                self.inner.shell.set_show_sidebar(width > 600);
+                self.inner.chat_split.set_show_sidebar(false);
+                let before = get_card();
+                action(&before, "tool-disclosure").emit_clicked();
+                settle().await;
+                let visible = get_card();
+                assert_eq!(before, visible);
+                assert!(label(&visible, input_title) && label(&visible, output_title));
+                assert_eq!(text(), "fixture tool draft");
+                let payloads = children::<gtk4::ScrolledWindow>(&visible);
+                assert_eq!(payloads.len(), 2);
+                for view in payloads {
+                    let bounds = view.compute_bounds(&self.window).unwrap();
+                    assert!(
+                        view.is_mapped()
+                            && bounds.height() <= 128.
+                            && bounds.x() >= 0.0
+                            && bounds.x() + bounds.width() <= self.window.width() as f32 + 1.
+                    );
+                }
+                let copy = action(&visible, "tool-copy-output");
+                assert!(copy.is_focusable() && copy.is_mapped());
+                if (style, language, width) == ("desktop", "ru", 410) {
+                    shot("tool-disclosure-410");
+                }
+                if (style, language, width) == ("classic", "en", 1100) {
+                    shot("tool-disclosure-classic");
+                }
+                action(&visible, "tool-disclosure").emit_clicked();
+                settle().await;
+                assert!(preview(&visible).is_empty());
+            }
+        }
+
+        assert!(copied.take().is_empty());
+        assert!(commands.try_recv().is_err());
+        {
+            let mut s = self.state().borrow_mut();
+            s.config.appearance.ui_style = original_style;
+            s.config.language = original_lang;
+            let sess = s.live_sessions.get_mut(&session).unwrap();
+            sess.messages = original;
+            sess.agent_status = AgentStatus::Idle;
+        }
+        draft.set_text("");
+        self.window.set_default_size(1100, 740);
+        self.inner.shell.set_show_sidebar(true);
+        self.retranslate();
+        settle().await;
+    }
+}

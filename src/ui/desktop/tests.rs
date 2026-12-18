@@ -930,6 +930,7 @@ fn desktop_workflows() {
             let overlay=crate::ui::overlay::PointerOverlay::new(&app,st.clone());
             let event=|ev| crate::ui::handle_backend_event(ev,&st,&mw,&sp,&overlay,&tx);
             mw.exercise_history_opening(&commands, &event, |name|shot(&mw,name)).await;
+            mw.exercise_tool_inspection(&commands, &event, |name|shot(&mw,name)).await;
             // Real gateway events, both shell styles, no keyboard or pointer injection.
             let payload = json!({"display_kind":"process_complete","display_text":"Fixture process exited","turn_id":"test-turn",
                 "text":format!("[IMPORTANT: Background process proc_001122334455 completed normally (exit code 0).\nCommand: fixture\nOutput:\n<a href='invalid'>literal</a>]\n\n{}",crate::transcript::FOOTER)});

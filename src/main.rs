@@ -308,6 +308,12 @@ const BASE_CSS: &str = r#"
     padding: 6px 10px;
 }
 
+.tool-detail-title { font-weight: 650; color: @window_fg_color; }
+.tool-copy { padding: 2px 6px; min-height: 23px; }
+.tool-preview { background: alpha(@window_fg_color, 0.045); border-radius: 6px; }
+.tool-preview-text { padding: 5px 7px; }
+.tool-preview-note { color: alpha(@window_fg_color, 0.79); }
+
 .tool-chevron {
     transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
     opacity: 0.7;

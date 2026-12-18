@@ -7,6 +7,11 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+mod tool_details;
+#[cfg(test)]
+pub(super) use tool_details::CopyTest as ToolCopyTest;
+pub(super) use tool_details::{ToolSource, ToolSurface};
+
 pub type ExpandedCards = Rc<RefCell<HashSet<String>>>;
 
 pub fn new_expanded_cards() -> ExpandedCards {
@@ -117,27 +122,34 @@ pub fn tool_icon_name(name: &str) -> &'static str {
     }
 }
 
-pub fn build_tool_card(
+pub(super) fn build_tool_card(
     tool: &ToolCallItem,
     lang: ResolvedLang,
-    key: &str,
+    source: ToolSource,
     expanded: &ExpandedCards,
 ) -> gtk4::Box {
+    let key = source.key();
     let card = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .css_classes(["tool-card"])
+        .css_classes(["tool-card", "tool-call-card"])
         .build();
-
-    let header_btn = gtk4::Button::builder()
-        .css_classes(["flat", "tool-card-header"])
+    card.set_widget_name(&key);
+    let name = tool_details::header_name(&tool.name, lang);
+    let status = match tool.status {
+        ToolStatus::Running => lang.t("Выполняется", "Running", "Läuft"),
+        ToolStatus::Done => lang.t("Завершён", "Finished", "Abgeschlossen"),
+        ToolStatus::Error => lang.t("Ошибка", "Error", "Fehler"),
+    };
+    let header = gtk4::Button::builder()
+        .tooltip_text(&name)
+        .css_classes(["flat", "tool-card-header", "tool-disclosure"])
         .build();
-
-    let hbox = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .spacing(8)
-        .build();
-
-    let is_open = expanded.borrow().contains(key);
+    header.update_property(&[
+        gtk4::accessible::Property::Label(&name),
+        gtk4::accessible::Property::Description(status),
+    ]);
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    let is_open = expanded.borrow().contains(&key);
     let chevron = gtk4::Image::builder()
         .icon_name("pan-end-symbolic")
         .css_classes(["tool-chevron"])
@@ -145,146 +157,173 @@ pub fn build_tool_card(
     if is_open {
         chevron.add_css_class("expanded");
     }
-
-    let icon = gtk4::Image::builder()
-        .icon_name(tool_icon_name(&tool.name))
-        .css_classes(["tool-icon"])
-        .build();
-
-    let name_lbl = gtk4::Label::builder()
-        .label(&tool.name)
-        .xalign(0.0)
-        .hexpand(true)
-        .ellipsize(gtk4::pango::EllipsizeMode::End)
-        .css_classes(["tool-name"])
-        .build();
-
-    hbox.append(&chevron);
-    hbox.append(&icon);
-    hbox.append(&name_lbl);
+    header.update_state(&[gtk4::accessible::State::Expanded(Some(is_open))]);
+    row.append(&chevron);
+    row.append(
+        &gtk4::Image::builder()
+            .icon_name(tool_icon_name(&name))
+            .css_classes(["tool-icon"])
+            .build(),
+    );
+    row.append(
+        &gtk4::Label::builder()
+            .label(&name)
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .css_classes(["tool-name"])
+            .build(),
+    );
 
     if let Some(d) = tool.duration_s {
-        let dur_lbl = gtk4::Label::builder()
-            .label(format!("{d:.1} {}", tr(lang, "seconds_short")))
-            .css_classes(["dim-label", "caption"])
-            .build();
-        hbox.append(&dur_lbl);
+        row.append(
+            &gtk4::Label::builder()
+                .label(format!("{d:.1} {}", tr(lang, "seconds_short")))
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .max_width_chars(9)
+                .css_classes(["dim-label", "caption"])
+                .build(),
+        );
     }
-
     match tool.status {
         ToolStatus::Running => {
             let spinner = gtk4::Spinner::new();
             spinner.start();
-            hbox.append(&spinner);
+            row.append(&spinner);
         }
-        ToolStatus::Done => {
-            let ok_icon = gtk4::Image::builder()
+        ToolStatus::Done => row.append(
+            &gtk4::Image::builder()
                 .icon_name("object-select-symbolic")
                 .css_classes(["tool-status-ok"])
-                .build();
-            hbox.append(&ok_icon);
-        }
-        ToolStatus::Error => {
-            let err_icon = gtk4::Image::builder()
+                .build(),
+        ),
+        ToolStatus::Error => row.append(
+            &gtk4::Image::builder()
                 .icon_name("dialog-error-symbolic")
                 .css_classes(["tool-status-err"])
-                .build();
-            hbox.append(&err_icon);
-        }
+                .build(),
+        ),
     }
-
-    header_btn.set_child(Some(&hbox));
-    card.append(&header_btn);
-
-    let revealer = gtk4::Revealer::builder()
+    header.set_child(Some(&row));
+    card.append(&header);
+    let rev = gtk4::Revealer::builder()
         .transition_type(gtk4::RevealerTransitionType::SlideDown)
-        .transition_duration(220)
-        .reveal_child(is_open)
+        .transition_duration(180)
         .build();
+    card.append(&rev);
 
-    let details = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(6)
-        .css_classes(["tool-card-body"])
-        .build();
-
-    // Build the (potentially very large) detail labels only while the card is
-    // open. A closed GtkRevealer still participates in layout, so eagerly
-    // creating labels for every historical tool call made long chats take
-    // seconds to lay out on session switch.
-    let args_text = tool.args_text.trim().to_string();
-    let result_text = tool
-        .result_text
-        .as_deref()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let populate_details = {
-        let details = details.clone();
-        Rc::new(move || {
-            while let Some(child) = details.first_child() {
-                details.remove(&child);
-            }
-            if !args_text.is_empty() {
-                let args_lbl = gtk4::Label::builder()
-                    .label(&args_text)
-                    .wrap(true)
-                    .wrap_mode(gtk4::pango::WrapMode::WordChar)
-                    .selectable(true)
-                    .xalign(0.0)
-                    .css_classes(["code-content"])
-                    .build();
-                details.append(&args_lbl);
-            }
-            if let Some(res) = &result_text {
-                let res_lbl = gtk4::Label::builder()
-                    .label(res)
-                    .wrap(true)
-                    .wrap_mode(gtk4::pango::WrapMode::WordChar)
-                    .selectable(true)
-                    .xalign(0.0)
-                    .css_classes(["code-content"])
-                    .build();
-                details.append(&res_lbl);
-            }
-        })
-    };
+    let source = Rc::new(source);
+    let status = tool.status.clone();
     if is_open {
-        populate_details();
+        rev.set_child(Some(&tool_details::body(&source, lang, &status)));
+        rev.set_reveal_child(true);
     }
-
-    revealer.set_child(Some(&details));
-    card.append(&revealer);
-
-    let rev_c = revealer.clone();
-    let chev_c = chevron.clone();
-    let key_owned = key.to_string();
-    let expanded_owned = expanded.clone();
-    let details_c = details.clone();
-    let populate_c = populate_details.clone();
-    header_btn.connect_clicked(move |_| {
-        let next = !rev_c.reveals_child();
-        if next {
-            populate_c();
-            rev_c.set_reveal_child(true);
-            chev_c.add_css_class("expanded");
-            expanded_owned.borrow_mut().insert(key_owned.clone());
-        } else {
-            rev_c.set_reveal_child(false);
-            chev_c.remove_css_class("expanded");
-            expanded_owned.borrow_mut().remove(&key_owned);
-            let rev_clear = rev_c.clone();
-            let details_clear = details_c.clone();
-            glib::timeout_add_local_once(std::time::Duration::from_millis(240), move || {
-                if !rev_clear.reveals_child() {
-                    while let Some(child) = details_clear.first_child() {
-                        details_clear.remove(&child);
-                    }
-                }
-            });
+    rev.connect_child_revealed_notify(|revealer| {
+        if !revealer.reveals_child() && !revealer.is_child_revealed() {
+            revealer.set_child(None::<&gtk4::Widget>);
         }
     });
-
+    let expanded = expanded.clone();
+    let rev_weak = rev.downgrade();
+    header.connect_clicked(move |header| {
+        let Some(rev) = rev_weak.upgrade() else {
+            return;
+        };
+        let open = !rev.reveals_child();
+        if open {
+            if rev.child().is_none() {
+                rev.set_child(Some(&tool_details::body(&source, lang, &status)));
+            }
+            expanded.borrow_mut().insert(key.clone());
+            chevron.add_css_class("expanded");
+        } else {
+            // Esc from an inner copy/preview returns to the disclosure.
+            header.grab_focus();
+            expanded.borrow_mut().remove(&key);
+            chevron.remove_css_class("expanded");
+        }
+        header.update_state(&[gtk4::accessible::State::Expanded(Some(open))]);
+        rev.set_reveal_child(open);
+        if !open && !rev.is_child_revealed() {
+            rev.set_child(None::<&gtk4::Widget>);
+        }
+    });
+    let keys = gtk4::EventControllerKey::new();
+    keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    let (header, rev) = (header.downgrade(), rev.downgrade());
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gdk::Key::Escape && rev.upgrade().is_some_and(|r| r.reveals_child()) {
+            if let Some(header) = header.upgrade() {
+                header.emit_clicked();
+                return glib::Propagation::Stop;
+            }
+        }
+        glib::Propagation::Proceed
+    });
+    card.add_controller(keys);
     card
+}
+
+/// Remember only tool-card focus across an existing render, never move focus
+/// out of the composer. Match the same received tool even if its status changed.
+pub(super) struct ToolFocus {
+    key: glib::GString,
+    action: &'static str,
+}
+
+impl ToolFocus {
+    pub fn capture(container: &impl IsA<gtk4::Widget>) -> Option<Self> {
+        let widget = container.root()?.focus()?;
+        if !widget.is_ancestor(container) {
+            return None;
+        }
+        let mut action = "tool-disclosure";
+        let mut node = Some(widget);
+        while let Some(w) = node {
+            if w.has_css_class("tool-call-card") {
+                return Some(Self {
+                    key: w.widget_name(),
+                    action,
+                });
+            }
+            if w.has_css_class("tool-copy-input") {
+                action = "tool-copy-input";
+            }
+            if w.has_css_class("tool-copy-output") {
+                action = "tool-copy-output";
+            }
+            node = w.parent();
+        }
+        None
+    }
+
+    pub fn restore(&self, container: &impl IsA<gtk4::Widget>) {
+        fn find(
+            w: &gtk4::Widget,
+            condition: &impl Fn(&gtk4::Widget) -> bool,
+        ) -> Option<gtk4::Widget> {
+            if condition(w) {
+                return Some(w.clone());
+            }
+            let mut item = w.first_child();
+            while let Some(c) = item {
+                if let Some(child) = find(&c, condition) {
+                    return Some(child);
+                }
+                item = c.next_sibling();
+            }
+            None
+        }
+        if let Some(card) = find(container.as_ref(), &|w| {
+            w.has_css_class("tool-call-card") && w.widget_name() == self.key
+        }) {
+            if let Some(action) = find(&card, &|w| w.has_css_class(self.action))
+                .or_else(|| find(&card, &|w| w.has_css_class("tool-disclosure")))
+            {
+                action.grab_focus();
+            }
+        }
+    }
 }
 
 pub fn build_thinking_card(

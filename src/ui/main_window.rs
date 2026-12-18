@@ -4,6 +4,8 @@ mod inspector;
 mod message_actions;
 mod session_menu;
 mod sidebar;
+#[cfg(test)]
+mod tool_tests;
 pub(super) mod workspace;
 use super::desktop;
 use crate::config::{normalize_ws_url, AgentKind, HermesInstance};
@@ -20,7 +22,7 @@ use crate::ui::tools;
 use crate::ui::welcome;
 use crate::ui::widgets::{
     attachment_thumbnail, build_thinking_card_with_label, build_tool_card, new_expanded_cards,
-    ExpandedCards,
+    ExpandedCards, ToolFocus, ToolSource, ToolSurface,
 };
 use base64::Engine;
 use chrono::{DateTime, Local, TimeZone};
@@ -2901,6 +2903,11 @@ impl MainWindow {
             drop(st);
             return;
         }
+        let tool_focus = if !session_changed {
+            ToolFocus::capture(container)
+        } else {
+            None
+        };
         clear();
         *self.inner.last_chat_sig.borrow_mut() = sig;
 
@@ -3046,12 +3053,19 @@ impl MainWindow {
                         row.append(&card);
                     }
 
-                    for tool in &msg.tools {
-                        let tool_key = format!("{msg_key}:tool:{}", tool.tool_id);
+                    for (index, tool) in msg.tools.iter().enumerate() {
+                        let source = ToolSource::new(
+                            &self.inner.state,
+                            ToolSurface::Chat,
+                            &sid,
+                            &msg.id,
+                            index,
+                            &tool.tool_id,
+                        );
                         row.append(&build_tool_card(
                             tool,
                             lang,
-                            &tool_key,
+                            source,
                             &self.inner.expanded_cards,
                         ));
                     }
@@ -3080,6 +3094,9 @@ impl MainWindow {
             &self.inner.ui_tx,
         );
         drop(st);
+        if let Some(focus) = tool_focus {
+            focus.restore(container);
+        }
         self.scroll_to_bottom_if_enabled();
     }
 

@@ -13,7 +13,7 @@ use crate::ui::main_window::MainWindow;
 use crate::ui::markdown::render_markdown_into;
 use crate::ui::widgets::{
     attachment_thumbnail, build_thinking_card_with_label, build_tool_card, new_expanded_cards,
-    ExpandedCards,
+    ExpandedCards, ToolFocus, ToolSource, ToolSurface,
 };
 use gtk4::gdk;
 use gtk4::glib;
@@ -1099,6 +1099,7 @@ impl SpotlightWindow {
 
         self.inner.stream.take();
         let box_ref = &self.inner.response_box;
+        let tool_focus = ToolFocus::capture(box_ref);
         while let Some(c) = box_ref.first_child() {
             box_ref.remove(&c);
         }
@@ -1200,12 +1201,24 @@ impl SpotlightWindow {
                 box_ref.append(&card);
                 reasoning = Some(label);
             }
-            for tool in last_assistant.tools.iter().filter(|_| look.show_tools) {
-                let tool_key = format!("{msg_key}:tool:{}", tool.tool_id);
+            for (index, tool) in last_assistant
+                .tools
+                .iter()
+                .enumerate()
+                .filter(|_| look.show_tools)
+            {
+                let source = ToolSource::new(
+                    &self.inner.state,
+                    ToolSurface::Spotlight,
+                    &sid,
+                    &last_assistant.id,
+                    index,
+                    &tool.tool_id,
+                );
                 box_ref.append(&build_tool_card(
                     tool,
                     lang,
-                    &tool_key,
+                    source,
                     &self.inner.expanded_cards,
                 ));
             }
@@ -1235,6 +1248,10 @@ impl SpotlightWindow {
             &self.inner.state,
             &self.inner.ui_tx,
         );
+        drop(st);
+        if let Some(focus) = tool_focus {
+            focus.restore(box_ref);
+        }
     }
 }
 
