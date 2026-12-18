@@ -1,4 +1,5 @@
 mod inspector;
+mod message_actions;
 mod session_menu;
 mod sidebar;
 use crate::config::{normalize_ws_url, AgentKind, HermesInstance};
@@ -2459,6 +2460,7 @@ impl MainWindow {
                             .build();
                         row.append(&lbl);
                     }
+                    self.message_actions(&row, sess, msg, lang);
                     container.append(&row);
                 }
                 MessageRole::Assistant => {
@@ -2509,6 +2511,7 @@ impl MainWindow {
                         *self.inner.streaming_body_box.borrow_mut() = Some(body_box.clone());
                     }
                     row.append(&body_box);
+                    self.message_actions(&row, sess, msg, lang);
                     container.append(&row);
                 }
             }

@@ -70,7 +70,8 @@ async fn mock(request: axum::extract::Request, requests: Requests) -> axum::Json
         ("GET", path) if path.ends_with("/mutation-snapshot") => {
             let id = percent_encoding::percent_decode_str(path.split('/').nth(3).unwrap())
                 .decode_utf8_lossy();
-            json!({"session_id":id,"exists":false,"runtime_revision":0})
+            if id == "draft" { json!({"session_id":id,"exists":true,"runtime_revision":4,"runtime_generation":2}) }
+            else { json!({"session_id":id,"exists":false,"runtime_revision":0}) }
         }
         ("POST", "/api/sessions/import") => {
             json!({"ok":true,"imported":1,"imported_ids":[v["sessions"][0]["id"]]})
@@ -167,6 +168,7 @@ fn desktop_workflows() {
         tokio::spawn(async move{while let Some(call)=rx.recv().await{
             rpc_calls.lock().unwrap().push(("RPC".to_string(),call.method.to_string(),call.params.clone()));
             let value=match call.method {
+                "session.mutate" if call.params["operation"]=="branch" => json!({"branched_session_id":"verified-child"}),
                 "session.foreign.list"=>json!({"host":"fixture","sessions":[{"id":"sample","source":"codex","label":"Codex","title":"Проверка релиза","turn_count":2,"cwd":"~/Caduceus","excerpt":"Что проверить перед релизом?","mtime":1797624210.0}]}),
                 "session.foreign.preview"=>json!({"truncated":false,"total":2,"messages":[{"role":"user","content":"Что проверить перед релизом?"},{"role":"assistant","content":"Проверь **обе темы** и переключение чатов."}]}),
                 "subagent.list"=>json!({"subagents":[{"subagent_id":"child","goal":"Run tests","model":"Hermes 4","accepting_steer":true}]}),
@@ -278,6 +280,44 @@ fn desktop_workflows() {
                 sess.messages.clear(); sess.is_generating=false; sess.agent_status=Default::default();
                 sess.turn_started_at=None;
             }
+            mw.refresh_chat();
+            let history=crate::protocol::parse_transcript_messages(&json!({"messages":[
+                {"row_id":71,"role":"user","content":"original question"},
+                {"row_id":73,"role":"user","display_kind":"process_complete","content":"internal details"},
+                {"id":"not-a-row","role":"assistant","content":"unsaved answer"}]}));
+            st.borrow_mut().live_sessions.get_mut("draft").unwrap().messages=history;
+            mw.refresh_chat();
+            let copy_label="Копировать сообщение";
+            let branch_label="Создать ветку до этого сообщения включительно";
+            let buttons=descendants::<gtk4::Button>(mw.window());
+            let copies:Vec<_>=buttons.iter().filter(|b|b.tooltip_text().as_deref()==Some(copy_label)).collect();
+            assert_eq!(copies.len(),2); copies[0].emit_clicked();
+            assert_eq!(mw.window().clipboard().read_text_future().await.unwrap().as_deref(),Some("original question"));
+            let forks:Vec<_>=buttons.iter().filter(|b|b.tooltip_text().as_deref()==Some(branch_label)).collect();
+            assert_eq!(forks.len(),1);
+            // Even a detached button remains pinned to its original owner.
+            st.borrow_mut().main_session_id=Some("other".into()); forks[0].emit_clicked();
+            assert!(!requests.lock().unwrap().iter().any(|(_,op,_)|op=="session.mutate"));
+            st.borrow_mut().main_session_id=Some("draft".into());
+            forks[0].emit_clicked(); forks[0].emit_clicked();
+            settle().await;
+            let calls=requests.lock().unwrap().iter().filter(|(_,op,_)|op=="session.mutate").map(|(_,_,p)|p.clone()).collect::<Vec<_>>();
+            assert_eq!(calls.len(),1); assert_eq!(calls[0]["session_id"],"draft");
+            assert_eq!(calls[0]["payload"],json!({"through_message_id":71}));
+            assert_eq!(calls[0]["expected_generation"],2); assert_eq!(calls[0]["expected_revision"],4);
+            let mut opened=false;
+            while let Ok(cmd)=commands.try_recv() {
+                match cmd {
+                    UiCommand::ResumeSession{stored_id,..} => {assert_eq!(stored_id,"verified-child");opened=true;},
+                    UiCommand::SubmitPrompt{..}|UiCommand::SteerSession{..} => panic!("a branch must never submit a prompt"),
+                    _ => {}
+                }
+            }
+            assert!(opened); assert_eq!(st.borrow().live_sessions["draft"].messages.len(),3);
+            // No mutation is available during a running turn.
+            st.borrow_mut().live_sessions.get_mut("draft").unwrap().is_generating=true; mw.refresh_chat();
+            assert!(!descendants::<gtk4::Button>(mw.window()).into_iter().find(|b|b.tooltip_text().as_deref()==Some(branch_label)).unwrap().is_sensitive());
+            { let mut s=st.borrow_mut(); let sess=s.live_sessions.get_mut("draft").unwrap(); sess.is_generating=false; sess.messages.clear(); }
             mw.refresh_chat();
             let restored=json!({"execution_generation":9,"prompts":[
                 {"kind":"approval","prompt_id":"a","command":"cargo test --offline","description":"Проверить изменения","choices":["once","deny","session"]},
