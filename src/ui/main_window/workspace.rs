@@ -241,6 +241,27 @@ impl MainWindow {
             self.inner.inspector.show_overview();
             self.inner.workspace_pane.replace(None);
         }
+        // A preview/diff has a separate surface from the inspector. Close
+        // just the dialogs with invalidated workspace ownership.
+        let mut stale = Vec::new();
+        self.inner
+            .workspace_dialogs
+            .borrow_mut()
+            .retain(|(owner, weak)| {
+                let Some(dialog) = weak.upgrade() else {
+                    return false;
+                };
+                if scope.as_ref().is_some_and(|s| owner.same(s)) {
+                    true
+                } else {
+                    stale.push(dialog);
+                    false
+                }
+            });
+        // Closing emits a signal that also removes that dialog's registration.
+        for dialog in stale {
+            dialog.force_close();
+        }
         self.inner
             .inspector
             .update_workspace_actions(scope.as_ref());
