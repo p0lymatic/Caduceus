@@ -84,7 +84,12 @@ enum PendingRpc {
     },
     PluginsList,
     PluginsToggle,
-    AttachBeforePrompt,
+    AttachBeforePrompt {
+        session_id: String,
+    },
+    PromptSubmit {
+        session_id: String,
+    },
     SimpleAck,
 }
 
@@ -891,7 +896,12 @@ fn queue_attachments_and_prompt(
             if debug_ws {
                 eprintln!("[WS ->] {line}");
             }
-            pending.insert(req.id, PendingRpc::AttachBeforePrompt);
+            pending.insert(
+                req.id,
+                PendingRpc::AttachBeforePrompt {
+                    session_id: live_id.to_string(),
+                },
+            );
             let _ = out_tx.send(line);
         } else {
             let data_url = format!("data:{};base64,{}", att.mime, att.base64_data);
@@ -900,7 +910,12 @@ fn queue_attachments_and_prompt(
             if debug_ws {
                 eprintln!("[WS ->] {line}");
             }
-            pending.insert(req.id, PendingRpc::AttachBeforePrompt);
+            pending.insert(
+                req.id,
+                PendingRpc::AttachBeforePrompt {
+                    session_id: live_id.to_string(),
+                },
+            );
             let _ = out_tx.send(line);
         }
     }
@@ -912,7 +927,12 @@ fn queue_attachments_and_prompt(
     if debug_ws {
         eprintln!("[WS ->] {line}");
     }
-    pending.insert(req.id, PendingRpc::SimpleAck);
+    pending.insert(
+        req.id,
+        PendingRpc::PromptSubmit {
+            session_id: live_id.to_string(),
+        },
+    );
     let _ = out_tx.send(line);
 }
 
@@ -963,6 +983,15 @@ async fn handle_incoming_frame(
                             })
                             .await;
                     }
+                    PendingRpc::PromptSubmit { session_id }
+                    | PendingRpc::AttachBeforePrompt { session_id } => {
+                        let _ = ev_tx
+                            .send(BackendEvent::BackendError {
+                                session_id: Some(session_id),
+                                message: err.message,
+                            })
+                            .await;
+                    }
                     _ => {
                         let _ = ev_tx
                             .send(BackendEvent::BackendError {
@@ -985,7 +1014,8 @@ async fn handle_incoming_frame(
                 PendingRpc::Capabilities
                 | PendingRpc::Ping
                 | PendingRpc::SimpleAck
-                | PendingRpc::AttachBeforePrompt => {}
+                | PendingRpc::AttachBeforePrompt { .. }
+                | PendingRpc::PromptSubmit { .. } => {}
                 PendingRpc::SessionList => {
                     let sessions = parse_session_list(&val);
                     let _ = ev_tx.send(BackendEvent::SessionsLoaded(sessions)).await;
@@ -1227,7 +1257,12 @@ async fn handle_incoming_frame(
                     } else if let Some(msg) = val.get("message").and_then(|v| v.as_str()) {
                         let req = build_prompt_submit(&next_id("prompt"), &session_id, msg);
                         let line = req.to_json_line();
-                        pending.insert(req.id, PendingRpc::SimpleAck);
+                        pending.insert(
+                            req.id,
+                            PendingRpc::PromptSubmit {
+                                session_id: session_id.clone(),
+                            },
+                        );
                         let _ = out_tx.send(line);
                     }
                 }

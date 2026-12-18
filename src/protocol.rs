@@ -693,11 +693,14 @@ pub fn build_session_list(id: &str, limit: usize) -> JsonRpcRequest {
 }
 
 pub fn build_session_create(id: &str) -> JsonRpcRequest {
+    // The Hermes gateway validates `source` against its surface vocabulary
+    // (`cli`, `tui`, `gui`, `acp`, `tool`, `oneshot`). `gui` is the desktop
+    // surface and maps to the `desktop` platform on the server.
     JsonRpcRequest::new(
         id,
         "session.create",
         json!({
-            "source": "caduceus"
+            "source": "gui"
         }),
     )
 }
@@ -764,12 +767,15 @@ pub fn build_file_attach(id: &str, live_id: &str, data_url: &str, name: &str) ->
 }
 
 pub fn build_prompt_submit(id: &str, live_id: &str, text: &str) -> JsonRpcRequest {
+    // The gateway requires a per-admission `submission_id` for idempotent
+    // prompt admission; without it the request is refused as invalid_params.
     JsonRpcRequest::new(
         id,
         "prompt.submit",
         json!({
             "session_id": live_id,
-            "text": text
+            "text": text,
+            "submission_id": uuid::Uuid::new_v4().to_string()
         }),
     )
 }
