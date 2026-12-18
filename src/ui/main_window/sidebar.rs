@@ -326,3 +326,59 @@ impl MainWindow {
         row
     }
 }
+
+/// Fit the display lettering to the chat column without giving a narrow window
+/// a minimum width equal to the heading's unscaled text.
+pub(super) fn welcome(l: Lang) -> adw::Clamp {
+    let col = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(8)
+        .valign(gtk4::Align::Center)
+        .vexpand(true)
+        .build();
+    let wordmark = gtk4::DrawingArea::builder()
+        .content_height(74)
+        .hexpand(true)
+        .css_classes(["hermes-wordmark"])
+        .accessible_role(gtk4::AccessibleRole::Heading)
+        .build();
+    wordmark.update_property(&[gtk4::accessible::Property::Label("Hermes Agent")]);
+    wordmark.set_draw_func(|area, cr, width, height| {
+        use gtk4::cairo::{FontSlant, FontWeight};
+        let color = area.color();
+        cr.set_source_rgba(
+            color.red() as f64,
+            color.green() as f64,
+            color.blue() as f64,
+            1.,
+        );
+        cr.select_font_face("Nimbus Roman", FontSlant::Normal, FontWeight::Bold);
+        cr.set_font_size(80.);
+        let Ok(bounds) = cr.text_extents("HERMES AGENT") else {
+            return;
+        };
+        let scale = (width as f64 * 0.9 / bounds.width()).min(0.94);
+        if scale <= 0. {
+            return;
+        }
+        cr.translate(width as f64 / 2., height as f64 / 2.);
+        cr.scale(scale, scale * 1.15);
+        cr.move_to(
+            -bounds.x_bearing() - bounds.width() / 2.,
+            -bounds.y_bearing() - bounds.height() / 2.,
+        );
+        let _ = cr.show_text("HERMES AGENT");
+    });
+    col.append(&wordmark);
+    col.append(&gtk4::Label::builder().label(l.t(
+        "Опишите задачу своими словами. Я подберу инструменты, объясню план и уточню детали перед важными шагами.",
+        "Describe the task in your own words. I’ll pick the right tools, explain my plan, and check in before risky steps.",
+        "Beschreibe deine Aufgabe. Ich wähle passende Werkzeuge, erkläre meinen Plan und frage vor kritischen Schritten nach.",
+    )).wrap(true).justify(gtk4::Justification::Center).css_classes(["hermes-intro"]).build());
+    adw::Clamp::builder()
+        .maximum_size(560)
+        .tightening_threshold(380)
+        .vexpand(true)
+        .child(&col)
+        .build()
+}

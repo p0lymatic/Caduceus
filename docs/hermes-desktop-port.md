@@ -25,23 +25,27 @@ tracks implementation, not a claim of feature parity.
 - Existing chat streaming, tool/thinking details, approvals, model picker,
   attachments, session search and backend selection are shared by both shells.
 
-## Still to port / verify
+## Native workflows added
 
-- Shell: full-width status strip, session title menu, grouped
-  history/projects, right-hand inspector, responsive proportions, empty state.
-- Capabilities: unified skills/tools page and upstream management workflows.
-- Messaging: platform connections, configuration and status.
-- Artifacts: gateway file discovery, rich previews and file navigation.
-- Cron: list, inspect, create, edit, enable/disable, run and delete jobs.
-- Agents/profiles: management and scope-aware backend operations.
-- Voice input/output and playback controls.
-- Settings: remaining provider/auth, memory and desktop preferences.
-- Current upstream additional routes: session import, command center, inbox,
-  webhooks, starmap and contributed extension pages.
-- Native equivalents for desktop integrations: update/install workflows,
-  filesystem/git capabilities and window shortcuts.
-- Live verification of both shells, language changes, keyboard navigation,
-  narrow windows, light/dark themes and large conversations.
+- Full-width status strip, title menu, responsive sidebar, collapsible history,
+  Shift-click pins, project folders, archive, message search and chat branches.
+- Gateway grants, scoped RPC, revision-checked session edits and per-chat drafts.
+- Scheduled jobs, templates, run history, inbox, platform settings, pairing and webhooks.
+- Profiles, additional windows, agent activity, steer controls and process logs.
+- Command center, usage charts, logs, maintenance actions and update checks.
+
+The private GTK run in `scripts/test-desktop.sh` uses fixture data. The separate
+ignored `disposable_gateway` test exercises session edits against an isolated
+Hermes home. Neither test establishes full parity with the upstream app.
+
+## Remaining work
+
+- Finish the canonical chat protocol, approvals, clarifications, recovery,
+  message editing, regeneration and keyboard navigation.
+- Unified capabilities management, provider setup, memory and preferences.
+- Right inspector, gateway artifacts, previews, file management, Git and terminal.
+- Voice input/output, session import, starmap and contributed extension pages.
+- Broader QA across languages, large sessions and backend types, then installation.
 
 Before each backend feature, inspect the matching upstream route and shared API
 contract, then compare it with the installed gateway. Account for unsupported

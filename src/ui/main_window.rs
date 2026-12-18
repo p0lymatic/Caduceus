@@ -687,6 +687,16 @@ impl MainWindow {
             inner: inner.clone(),
         };
 
+        let style = adw::StyleManager::default();
+        let weak = mw.window.downgrade();
+        let update_theme = move |style: &adw::StyleManager| {
+            if let Some(window) = weak.upgrade() {
+                if style.is_dark() { window.add_css_class("dark-shell"); }
+                else { window.remove_css_class("dark-shell"); }
+            }
+        };
+        update_theme(&style);
+        style.connect_dark_notify(update_theme);
         let m = mw.clone();
         mw.inner.desktop_hide.connect_clicked(move |_| m.toggle_sidebar());
         let target = mw.inner.prefs_btn.downgrade();
@@ -964,12 +974,16 @@ impl MainWindow {
         // agent tools, plugins, context compact, screenshot.
         let mw_tl = self.clone();
         tools_btn.connect_clicked(move |btn| {
-            mw_tl.open_tools_menu(btn);
+            let anchor = if btn.is_mapped() { btn } else { &mw_tl.inner.desktop_title };
+            mw_tl.open_tools_menu(anchor);
         });
 
         let mw_mod = self.clone();
         model_btn.connect_clicked(move |btn| {
-            mw_mod.open_model_popover(btn);
+            let anchor = if btn.is_mapped() { btn } else if mw_mod.inner.status.model.is_mapped() {
+                &mw_mod.inner.status.model
+            } else { &mw_mod.inner.add_menu_btn };
+            mw_mod.open_model_popover(anchor);
         });
 
         let mw_ctx = self.clone();
@@ -979,7 +993,10 @@ impl MainWindow {
 
         let mw_inst = self.clone();
         instance_btn.connect_clicked(move |btn| {
-            mw_inst.open_instance_popover(btn);
+            let anchor = if btn.is_mapped() { btn } else if mw_inst.inner.status.host.is_mapped() {
+                &mw_inst.inner.status.host
+            } else { &mw_inst.inner.toggle_sidebar_btn };
+            mw_inst.open_instance_popover(anchor);
         });
 
         let tx_new = self.inner.ui_tx.clone();
@@ -1722,7 +1739,10 @@ impl MainWindow {
             let (btn, lab) = desktop::labeled_button(symbol, name);
             lab.set_hexpand(true);
             lab.set_xalign(0.);
-            if let Some(target) = target {
+            if target == Some(&self.inner.tools_btn) {
+                let mw = self.clone();
+                btn.connect_clicked(move |b| mw.open_tools_menu(b));
+            } else if let Some(target) = target {
                 let target = target.downgrade();
                 btn.connect_clicked(move |_| {
                     if let Some(target) = target.upgrade() { target.emit_clicked(); }
@@ -2186,8 +2206,10 @@ impl MainWindow {
         };
         let st = self.inner.state.borrow();
         let lang = resolve_lang(&st.config.language);
+        let desktop = st.config.appearance.ui_style != "classic";
         let Some(sid) = st.main_session_id.clone() else {
             clear();
+            if desktop { container.append(&sidebar::welcome(lang)); }
             *self.inner.last_rendered_session.borrow_mut() = None;
             return;
         };
@@ -2245,6 +2267,10 @@ impl MainWindow {
 
         let msg_count = sess.messages.len();
         if msg_count == 0 && !sess.is_generating {
+            if desktop {
+                container.append(&sidebar::welcome(lang));
+                return;
+            }
             let lang = resolve_lang(&st.config.language);
             let empty = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Vertical)
@@ -2324,7 +2350,7 @@ impl MainWindow {
                 MessageRole::User => {
                     let row = gtk4::Box::builder()
                         .orientation(gtk4::Orientation::Vertical)
-                        .halign(gtk4::Align::End)
+                        .halign(if desktop { gtk4::Align::Fill } else { gtk4::Align::End })
                         .spacing(6)
                         .css_classes(bubble_classes)
                         .build();

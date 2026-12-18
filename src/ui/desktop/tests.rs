@@ -169,6 +169,16 @@ fn desktop_workflows() {
     glib::MainContext::default().block_on(async {
         settle().await;
         shot(&mw, "desktop");
+        let theme = adw::StyleManager::default();
+        theme.set_color_scheme(adw::ColorScheme::ForceDark);
+        settle().await;
+        shot(&mw, "desktop-dark");
+        mw.window().set_default_size(550, 630);
+        settle().await;
+        shot(&mw, "desktop-narrow");
+        mw.window().set_default_size(1100, 740);
+        theme.set_color_scheme(adw::ColorScheme::ForceLight);
+        settle().await;
         Route::Cron.open(&mw);
         settle().await;
         shot(&mw, "cron");
