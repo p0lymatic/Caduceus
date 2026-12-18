@@ -525,6 +525,15 @@ popover > contents {
     opacity: 0.62;
 }
 
+.msg-enter {
+    animation: msg-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes msg-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
 .empty-state-badge {
     background-color: alpha(@accent_bg_color, 0.14);
     border: 1px solid alpha(@accent_bg_color, 0.28);

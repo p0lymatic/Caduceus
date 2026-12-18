@@ -23,6 +23,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -66,6 +67,7 @@ struct MainWindowInner {
     context_btn: gtk4::Button,
     send_btn: gtk4::Button,
     sidebar_visible: RefCell<bool>,
+    known_msg_keys: RefCell<HashSet<String>>,
     last_rendered_session: RefCell<Option<String>>,
     streaming_body_box: RefCell<Option<gtk4::Box>>,
     streaming_thinking_label: RefCell<Option<gtk4::Label>>,
@@ -559,6 +561,7 @@ impl MainWindow {
             context_btn,
             send_btn,
             sidebar_visible: RefCell::new(true),
+            known_msg_keys: RefCell::new(HashSet::new()),
             last_rendered_session: RefCell::new(None),
             streaming_body_box: RefCell::new(None),
             streaming_thinking_label: RefCell::new(None),
@@ -1341,6 +1344,15 @@ impl MainWindow {
             {
                 continue;
             }
+            // Empty untitled sessions are drafts created by "New session";
+            // keep the active draft visible but don't clutter history with
+            // abandoned ones.
+            let is_empty_draft = sess.title.is_empty()
+                && sess.preview.trim().is_empty()
+                && sess.message_count == 0;
+            if is_empty_draft && active_stored_id.as_deref() != Some(&sess.stored_id) {
+                continue;
+            }
 
             let row = gtk4::ListBoxRow::new();
             row.set_widget_name(&sess.stored_id);
@@ -1829,6 +1841,8 @@ impl MainWindow {
             *self.inner.last_rendered_session.borrow_mut() = None;
             return;
         };
+        let prev_rendered = self.inner.last_rendered_session.borrow().clone();
+        let session_changed = prev_rendered.as_deref() != Some(sid.as_str());
         *self.inner.last_rendered_session.borrow_mut() = Some(sid.clone());
 
         let Some(sess) = st.live_sessions.get(&sid) else {
@@ -1938,13 +1952,23 @@ impl MainWindow {
         }
         for (idx, msg) in sess.messages.iter().enumerate() {
             let is_last = idx + 1 == msg_count;
+            let known_key = format!("{sid}:{}", msg.id);
+            let animate = {
+                let known = self.inner.known_msg_keys.borrow();
+                !known.contains(&known_key) && (!session_changed || msg_count <= 2)
+            };
+            self.inner.known_msg_keys.borrow_mut().insert(known_key);
+            let mut bubble_classes = vec!["user-bubble"];
+            if animate {
+                bubble_classes.push("msg-enter");
+            }
             match msg.role {
                 MessageRole::User => {
                     let row = gtk4::Box::builder()
                         .orientation(gtk4::Orientation::Vertical)
                         .halign(gtk4::Align::End)
                         .spacing(6)
-                        .css_classes(["user-bubble"])
+                        .css_classes(bubble_classes)
                         .build();
 
                     if !msg.attachments.is_empty() {
@@ -1980,11 +2004,15 @@ impl MainWindow {
                     container.append(&row);
                 }
                 MessageRole::Assistant => {
+                    let mut bubble_classes = vec!["assistant-bubble"];
+                    if animate {
+                        bubble_classes.push("msg-enter");
+                    }
                     let row = gtk4::Box::builder()
                         .orientation(gtk4::Orientation::Vertical)
                         .halign(gtk4::Align::Fill)
                         .spacing(8)
-                        .css_classes(["assistant-bubble"])
+                        .css_classes(bubble_classes)
                         .build();
 
                     let msg_key = format!("{sid}:{}", msg.id);
