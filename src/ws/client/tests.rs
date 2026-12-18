@@ -54,6 +54,7 @@ async fn disposable_gateway() {
             _ => {}
         }
     }
+    eprintln!("Disposable gateway connected; creating fixture session");
     cmd.send(UiCommand::CreateSession {
         for_spotlight: false,
     })
@@ -69,6 +70,7 @@ async fn disposable_gateway() {
         }
     };
     assert!(!sid.is_empty());
+    eprintln!("Fixture session created; verifying the mutation contract");
     let name = format!("GTK test {}", uuid::Uuid::new_v4());
     api.edit_session(&sid, "rename", json!({"title":name}))
         .await
@@ -98,15 +100,38 @@ async fn disposable_gateway() {
         assert_eq!(snapshot["exists"], false);
     }
     let imported = format!("gtk-{}", uuid::Uuid::new_v4().simple());
+    let artifact = dir
+        .parent()
+        .expect("private fixture directory")
+        .join("fixture-report.csv");
+    std::fs::write(&artifact, "fixture,42\n").unwrap();
     let messages = json!([
         {"role":"user","content":"First"},
         {"role":"assistant","content":"First answer"},
         {"role":"user","content":"Last"},
-        {"role":"assistant","content":"Last answer"}
+        {"role":"assistant","content":format!("Last answer\n\nMEDIA:\"{}\"", artifact.display())}
     ]);
     api.import_transcript(&imported, "GTK import", "hermes-fixture", &messages)
         .await
         .unwrap();
+    eprintln!("Fixture imported; verifying artifact and capability HTTP routes");
+    let artifacts = api.artifact_index(0).await.unwrap();
+    let exported = artifacts
+        .files
+        .iter()
+        .find(|f| f.session == imported && f.name == "fixture-report.csv")
+        .unwrap();
+    assert_eq!(
+        api.artifact_text(exported).await.unwrap().text,
+        "fixture,42\n"
+    );
+    assert_eq!(
+        api.artifact_bytes(exported, 1024).await.unwrap(),
+        b"fixture,42\n"
+    );
+    assert!(api.get("/api/skills").await.unwrap().is_array());
+    assert!(api.get("/api/tools/toolsets").await.unwrap().is_array());
+    assert!(api.get("/api/mcp/servers").await.unwrap()["servers"].is_array());
     let resume = |id: String| api.rpc("session.resume", json!({"session_id":id,"source":"gui"}));
     let history = parse_transcript_messages(&resume(imported.clone()).await.unwrap());
     assert_eq!(history.len(), 4);

@@ -1,9 +1,24 @@
 #!/bin/bash
 # Keep GTK interaction inside a private compositor and isolated config directory.
 set -euo pipefail
-export XDG_CONFIG_HOME
-XDG_CONFIG_HOME=$(mktemp -d)
-trap 'rm -rf -- "$XDG_CONFIG_HOME"' EXIT
+root=$(mktemp -d)
+cleanup() {
+    # The private document portal can take a moment to drop its FUSE mount
+    # after its session bus stops.
+    for attempt in {1..20}; do
+        if rm -rf -- "$root" 2>/dev/null; then return 0; fi
+        sleep 0.1
+    done
+    printf 'Could not remove private GTK test directory: %s\n' "$root" >&2
+}
+trap cleanup EXIT
+export XDG_CONFIG_HOME="$root/config"
+export XDG_CACHE_HOME="$root/cache"
+export XDG_DATA_HOME="$root/data"
+export XDG_RUNTIME_DIR="$root/runtime"
+export XDG_STATE_HOME="$root/state"
+export GIO_USE_VFS=local GSETTINGS_BACKEND=memory
+mkdir -m 700 -- "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR" "$XDG_STATE_HOME"
 dbus-run-session -- bash -eu -c '
     export WAYLAND_DISPLAY=caduceus-qa-$$
     unset DISPLAY
@@ -15,6 +30,6 @@ dbus-run-session -- bash -eu -c '
         if ! kill -0 "$compositor"; then cat "$XDG_CONFIG_HOME/mutter.log"; exit 1; fi
         sleep 0.1
     done
-    export GDK_BACKEND=wayland GTK_A11Y=none GSK_RENDERER=cairo G_DEBUG=fatal-criticals
+    export GDK_BACKEND=wayland GTK_A11Y=none GSK_RENDERER=cairo G_DEBUG=fatal-criticals GDK_DEBUG=no-portals
     cargo test --quiet desktop_workflows -- --ignored --test-threads=1 --nocapture
 '

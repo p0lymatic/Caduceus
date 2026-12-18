@@ -100,6 +100,27 @@ async fn mock(request: axum::extract::Request, requests: Requests) -> axum::Json
             {"name":"fixture-server","transport":"http","enabled":true,"source":"config"}
         ]}),
         ("POST", "/api/mcp/servers/fixture%2Dserver/test") => json!({"ok":true,"tools":[{"name":"list_reports","description":"Lists reports"}]}),
+        ("GET", "/api/fs/list") if url.contains("path=%2Fhome%2Fagent%2Fproject%2Fnotes") => json!({"entries":[
+            {"name":"summary.txt","path":"/home/agent/project/notes/summary.txt","isDirectory":false}
+        ]}),
+        ("GET", "/api/fs/list") => json!({"entries":[
+            {"name":"notes","path":"/home/agent/project/notes","isDirectory":true}
+        ]}),
+        ("GET", "/api/tools/terminal/backends") => json!({"active":"local","backends":[]}),
+        ("GET", "/api/fs/git-root") => json!({"root":"/home/agent/project"}),
+        ("GET", "/api/git/status") => json!({"branch":"overhaul","ahead":1,"behind":0,"changed":1,"files":[
+            {"path":"README.md","staged":false,"unstaged":true}
+        ]}),
+        ("GET", "/api/git/file-diff") => json!({"diff":"+Fixture edit"}),
+        ("POST", "/api/audio/transcribe") => json!({"ok":true,"transcript":"Диктовка из теста"}),
+        ("GET", "/api/learning/graph") => json!({
+            "nodes":[
+                {"id":"fixture-skill","label":"Навык из теста","kind":"skill","category":"tools","timestamp":1_777_789_000},
+                {"id":"fixture-memory","label":"Запись из теста","kind":"memory","category":"memory","timestamp":1_777_789_001}
+            ],
+            "edges":[{"source":"fixture-skill","target":"fixture-memory"}]
+        }),
+        ("GET", "/api/learning/node") => json!({"ok":true,"kind":"memory","content":"Тестовая запись"}),
         ("GET", "/api/messaging/platforms") => json!({"platforms":[
             {"id":"telegram","name":"Telegram","enabled":true,"configured":true,"state":"connected","env_vars":[
                 {"key":"TOKEN","is_password":true,"is_set":true,"prompt":"Bot token"},
@@ -179,6 +200,7 @@ fn desktop_workflows() {
         SessionState {
             live_id: "draft".into(),
             stored_id: "draft".into(),
+            info: json!({"cwd":"/home/agent/project","terminal_backend":"local"}),
             ..Default::default()
         },
     );
@@ -216,6 +238,8 @@ fn desktop_workflows() {
         mw.window().set_default_size(550, 630);
         settle().await;
         shot(&mw, "desktop-narrow");
+        let splits = descendants::<adw::OverlaySplitView>(mw.window());
+        assert_eq!(splits.iter().filter(|s| s.is_collapsed()).count(), 2);
         mw.window().set_default_size(1100, 740);
         theme.set_color_scheme(adw::ColorScheme::ForceLight);
         settle().await;
@@ -260,6 +284,7 @@ fn desktop_workflows() {
         settle().await;
         let artifact = mw.window().visible_dialog().expect("Artifact preview");
         let preview: Vec<gtk4::TextView> = descendants(&artifact);
+        assert!(preview[0].is_mapped() && preview[0].height() >= 180);
         let b = preview[0].buffer();
         assert_eq!(b.text(&b.start_iter(), &b.end_iter(), false), "fixture,42\n");
         assert!(requests.lock().unwrap().iter().any(|(m, u, _)| m == "GET"
@@ -323,6 +348,95 @@ fn desktop_workflows() {
         click(mw.window(), "Назад в чат");
         settle().await;
         assert!(descendants::<gtk4::TextView>(mw.window()).iter().any(|w| w.is_mapped()));
+        click(mw.window(), Route::Starmap.label(mw.lang()));
+        settle().await;
+        shot(&mw, "starmap");
+        click(mw.window(), "Открыть узел");
+        settle().await;
+        let node = mw.window().visible_dialog().expect("Memory node");
+        let text = descendants::<gtk4::TextView>(&node)[0].buffer();
+        assert_eq!(text.text(&text.start_iter(), &text.end_iter(), false), "Тестовая запись");
+        node.close();
+        settle().await;
+        click(mw.window(), "Назад в чат");
+        settle().await;
+        let split = descendants::<adw::OverlaySplitView>(mw.window()).into_iter()
+            .find(|s| s.sidebar().is_some_and(|side| side.has_css_class("inspector")))
+            .expect("Right inspector split");
+        assert!(!split.shows_sidebar(), "resize must not open the inspector");
+        click(mw.window(), "Инспектор");
+        settle().await;
+        let rail = split.sidebar().unwrap();
+        assert!(split.shows_sidebar() && rail.is_mapped() && rail.width() >= 180);
+        shot(&mw, "inspector");
+        click(mw.window(), "Файлы проекта");
+        settle().await;
+        let workspace = mw.window().visible_dialog().expect("Workspace files");
+        click(&workspace, "Открыть");
+        settle().await;
+        assert!(descendants::<gtk4::Label>(&workspace).iter().any(|l| l.text() == "summary.txt"));
+        click(&workspace, "На уровень выше");
+        settle().await;
+        assert!(descendants::<gtk4::Label>(&workspace).iter().any(|l| l.text() == "notes"));
+        workspace.close();
+        settle().await;
+        click(mw.window(), "Изменения Git");
+        settle().await;
+        let git = mw.window().visible_dialog().expect("Workspace Git status");
+        click(&git, "Посмотреть diff");
+        settle().await;
+        let diff = mw.window().visible_dialog().expect("File diff");
+        let rows = descendants::<gtk4::TextView>(&diff);
+        assert!(rows[0].is_mapped() && rows[0].height() >= 180);
+        let text = rows[0].buffer();
+        assert_eq!(text.text(&text.start_iter(), &text.end_iter(), false), "+Fixture edit");
+        diff.close();
+        settle().await;
+        git.close();
+        settle().await;
+        click(mw.window(), Route::Voice.label(mw.lang()));
+        settle().await;
+        let voice = mw.window().visible_dialog().expect("Voice page");
+        super::voice::fixture_recording();
+        click(&voice, "Запись");
+        click(&voice, "Расшифровать");
+        settle().await;
+        let transcript = mw.window().visible_dialog().expect("Voice transcript");
+        click(&transcript, "Вставить в черновик");
+        settle().await;
+        let input = descendants::<gtk4::TextView>(mw.window()).into_iter()
+            .find(|v| v.is_mapped()).expect("Composer remains available");
+        let text = input.buffer();
+        assert_eq!(text.text(&text.start_iter(), &text.end_iter(), false), "Диктовка из теста");
+        assert!(requests.lock().unwrap().iter().any(|(m, u, v)| m == "POST"
+            && u == "/api/audio/transcribe?profile=default"
+            && v["mime_type"] == "audio/wav"
+            && v["data_url"].as_str().is_some_and(|s| s.starts_with("data:audio/wav;base64,UklGR"))));
+        while let Ok(command) = commands.try_recv() {
+            assert!(!matches!(command, crate::state::UiCommand::SubmitPrompt { .. }));
+        }
+        text.set_text("");
+        let html = format!("```html\n<!doctype html><title>Карточка релиза</title><body>{}</body>\n```", "summary ".repeat(24));
+        st.borrow_mut().live_sessions.get_mut("draft").unwrap().messages.push(crate::state::ChatMessage {
+            id: "artifact-fixture".into(), role: crate::state::MessageRole::Assistant, text: html,
+            thinking: String::new(), thinking_duration_s: None, tools: vec![], attachments: vec![], is_streaming: false,
+        });
+        mw.refresh_chat();
+        settle().await;
+        click(mw.window(), "Артефакты чата");
+        settle().await;
+        let generated = gtk4::Window::list_toplevels().into_iter()
+            .filter_map(|w| w.downcast::<gtk4::Window>().ok())
+            .find(|w| w.title().as_deref() == Some("Артефакты чата") && w.is_mapped()).expect("Generated artifacts window");
+        let preview = descendants::<gtk4::TextView>(&generated)[0].buffer();
+        assert!(preview.text(&preview.start_iter(), &preview.end_iter(), false).contains("<title>Карточка релиза</title>"));
+        photograph(&generated, "generated-artifact");
+        generated.close();
+        st.borrow_mut().live_sessions.get_mut("draft").unwrap().messages.clear();
+        mw.refresh_chat();
+        settle().await;
+        click(mw.window(), "Инспектор");
+        settle().await;
         Route::Import.open(&mw);
         settle().await;
         click(&mw.window().visible_dialog().unwrap(),"Предпросмотр");
