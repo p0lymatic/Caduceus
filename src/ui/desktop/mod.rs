@@ -11,6 +11,8 @@ use std::future::Future;
 use std::rc::Rc;
 
 mod agents;
+mod artifacts;
+mod capabilities;
 mod center;
 mod history;
 pub(super) use history::choose_workspace;
@@ -24,6 +26,8 @@ mod webhooks;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Route {
+    Artifacts,
+    Capabilities,
     Import,
     Archive,
     Projects,
@@ -56,6 +60,8 @@ impl Route {
             Self::History => l.t("История и поиск", "History and search", "Verlauf und Suche"),
             Self::Projects => l.t("Проекты", "Projects", "Projekte"),
             Self::Archive => l.t("Архив", "Archive", "Archiv"),
+            Self::Artifacts => tr(l, "artifacts"),
+            Self::Capabilities => l.t("Возможности", "Capabilities", "Funktionen"),
             Self::Import => l.t("Импорт чатов", "Import chats", "Chats importieren"),
             Self::Cron => l.t("Расписание", "Scheduled jobs", "Zeitpläne"),
             Self::Inbox => l.t("Входящие", "Inbox", "Posteingang"),
@@ -76,6 +82,8 @@ impl Route {
             Self::History => "system-search-symbolic",
             Self::Projects => "folder-symbolic",
             Self::Archive => "folder-documents-symbolic",
+            Self::Artifacts => "folder-documents-symbolic",
+            Self::Capabilities => "preferences-system-symbolic",
             Self::Import => "document-open-symbolic",
             Self::Cron => "alarm-symbolic",
             Self::Inbox => "mail-unread-symbolic",
@@ -97,7 +105,11 @@ impl Route {
             alert.present(Some(mw.window()));
             return;
         };
-        let page = Page::new(mw, api, self.label(l));
+        let page = if matches!(self, Self::Artifacts | Self::Capabilities) {
+            Page::destination(mw, api, self.label(l))
+        } else {
+            Page::new(mw, api, self.label(l))
+        };
         match self {
             Self::Profiles => profiles::show(&page),
             Self::Webhooks => webhooks::show(&page),
@@ -111,6 +123,8 @@ impl Route {
             Self::History => history::show(&page),
             Self::Projects => history::projects(&page),
             Self::Archive => history::archive(&page),
+            Self::Artifacts => artifacts::show(&page),
+            Self::Capabilities => capabilities::show(&page),
             Self::Import => import::show(&page),
             Self::Cron => cron::jobs(&page),
             Self::Inbox => cron::inbox(&page),
@@ -249,13 +263,13 @@ struct Page {
 
 impl Page {
     fn new(mw: &MainWindow, api: Api, title: &str) -> Self {
+        Self::build(mw, api, title, false)
+    }
+    fn destination(mw: &MainWindow, api: Api, title: &str) -> Self {
+        Self::build(mw, api, title, mw.uses_desktop_shell())
+    }
+    fn build(mw: &MainWindow, api: Api, title: &str, embedded: bool) -> Self {
         let l = mw.lang();
-        let dialog = adw::Dialog::builder()
-            .title(title)
-            .content_width(780)
-            .content_height(640)
-            .css_classes(["desktop-page"])
-            .build();
         let header = adw::HeaderBar::new();
         let reload = icon(
             "view-refresh-symbolic",
@@ -263,8 +277,7 @@ impl Page {
         );
         header.pack_start(&reload);
         reload.set_visible(false);
-        let title = adw::WindowTitle::new(title, &api.profile);
-        header.set_title_widget(Some(&title));
+        header.set_title_widget(Some(&adw::WindowTitle::new(title, &api.profile)));
         let body = column(10);
         body.add_css_class("desktop-page-body");
         let clamp = adw::Clamp::builder().maximum_size(820).child(&body).build();
@@ -278,21 +291,41 @@ impl Page {
         toolbar.set_content(Some(&scroll));
         let overlay = adw::ToastOverlay::new();
         overlay.set_child(Some(&toolbar));
-        dialog.set_child(Some(&overlay));
-        let page = Self {
+        let dialog = if embedded {
+            let back = icon("go-previous-symbolic", l.t("Назад в чат", "Back to chat", "Zurück zum Chat"));
+            header.pack_start(&back);
+            let host = mw.clone();
+            let surface = overlay.downgrade();
+            back.connect_clicked(move |_| {
+                if let Some(surface) = surface.upgrade() {
+                    host.close_destination(&surface);
+                }
+            });
+            mw.show_destination(&overlay);
+            None
+        } else {
+            let dialog = adw::Dialog::builder()
+                .title(title)
+                .content_width(780)
+                .content_height(640)
+                .css_classes(["desktop-page"])
+                .child(&overlay)
+                .build();
+            dialog.present(Some(mw.window()));
+            Some(dialog)
+        };
+        Self {
             mw: mw.clone(),
             api,
             l,
-            dialog: dialog.downgrade(),
+            dialog: dialog.as_ref().map(ObjectExt::downgrade).unwrap_or_default(),
             header: header.downgrade(),
             body: body.downgrade(),
             reload: reload.downgrade(),
             overlay: overlay.downgrade(),
             serial: Rc::new(Cell::new(0)),
             submit_button: Default::default(),
-        };
-        dialog.present(Some(mw.window()));
-        page
+        }
     }
     fn child(&self, title: &str) -> Self {
         Self::new(&self.mw, self.api.clone(), title)
@@ -310,6 +343,8 @@ impl Page {
     fn close(&self) {
         if let Some(d) = self.dialog.upgrade() {
             d.close();
+        } else if let Some(surface) = self.overlay.upgrade() {
+            self.mw.close_destination(&surface);
         }
     }
     fn refresh(&self) {
@@ -325,7 +360,7 @@ impl Page {
         }
     }
     fn error(&self, msg: &str) {
-        if self.dialog.upgrade().is_none() {
+        if !self.overlay.upgrade().is_some_and(|o| o.is_mapped()) {
             return;
         }
         let alert = adw::AlertDialog::new(
@@ -360,6 +395,15 @@ impl Page {
         F: Fn(Api) -> Fut + 'static,
         Fut: Future<Output = Result<Value>> + 'static,
         R: Fn(&Page, &Value) + 'static,
+    {
+        self.load_typed(fetch, render);
+    }
+    fn load_typed<F, Fut, R, T>(&self, fetch: F, render: R)
+    where
+        F: Fn(Api) -> Fut + 'static,
+        Fut: Future<Output = Result<T>> + 'static,
+        R: Fn(&Page, &T) + 'static,
+        T: 'static,
     {
         let Some(reload) = self.reload.upgrade() else {
             return;
@@ -418,7 +462,7 @@ impl Page {
             if !p.api.is_active() || p.serial.get() != serial || p.body.upgrade().is_none() {
                 return glib::ControlFlow::Break;
             }
-            if p.dialog.upgrade().is_some_and(|d| d.is_mapped()) && changed(&p) {
+            if p.overlay.upgrade().is_some_and(|w| w.is_mapped()) && changed(&p) {
                 p.refresh();
                 return glib::ControlFlow::Break;
             }
@@ -492,6 +536,8 @@ impl Page {
 }
 
 pub const ROUTES: &[Route] = &[
+    Route::Artifacts,
+    Route::Capabilities,
     Route::Import,
     Route::Archive,
     Route::Projects,

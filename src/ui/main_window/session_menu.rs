@@ -47,6 +47,7 @@ impl MainWindow {
         if stored.is_empty() {
             return;
         }
+        self.return_to_chat();
         let cached = {
             let s = self.state().borrow();
             s.live_sessions

@@ -1,5 +1,6 @@
 //! Desktop REST and JSON-RPC requests are bound to one live chat connection.
 //! A window opened on a previous connection cannot dispatch to its replacement.
+pub(crate) mod artifacts;
 pub(crate) mod sessions;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::{redirect::Policy, Client, Method, Url};

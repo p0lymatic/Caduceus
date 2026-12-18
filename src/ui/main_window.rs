@@ -53,6 +53,7 @@ struct MainWindowInner {
     root_stack: gtk4::Stack,
     welcome_view: welcome::WelcomeView,
     shell: adw::OverlaySplitView,
+    page_stack: gtk4::Stack,
     desktop_title: gtk4::Button,
     desktop_title_text: gtk4::Label,
     desktop_prefs: gtk4::Button,
@@ -309,7 +310,7 @@ impl MainWindow {
         agent_activity_box.append(&agent_spinner);
         agent_activity_box.append(&agent_status_lbl);
         let artifacts_btn = gtk4::Button::from_icon_name("folder-documents-symbolic");
-        artifacts_btn.set_tooltip_text(Some(tr(lang, "artifacts")));
+        artifacts_btn.set_tooltip_text(Some(lang.t("Экспорт чата", "Export chat", "Chat exportieren")));
         content_header.pack_end(&artifacts_btn);
         let desktop_prefs = gtk4::Button::from_icon_name("emblem-system-symbolic");
         content_header.pack_end(&desktop_prefs);
@@ -559,9 +560,14 @@ impl MainWindow {
         content_toolbar.set_hexpand(true);
         content_toolbar.set_vexpand(true);
 
+        let page_stack = gtk4::Stack::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        page_stack.add_named(&content_toolbar, Some("chat"));
         let main_shell = adw::OverlaySplitView::builder()
             .sidebar(&sidebar_shell)
-            .content(&content_toolbar)
+            .content(&page_stack)
             .show_sidebar(true)
             .min_sidebar_width(232.)
             .max_sidebar_width(275.)
@@ -613,6 +619,7 @@ impl MainWindow {
             root_stack: root_stack.clone(),
             welcome_view,
             shell: main_shell,
+            page_stack,
             desktop_title,
             desktop_title_text,
             desktop_prefs,
@@ -826,7 +833,7 @@ impl MainWindow {
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
         self.inner.status.translate(lang);
         self.inner.profiles_btn.set_tooltip_text(Some(desktop::Route::Profiles.label(lang)));
-        self.inner.artifacts_btn.set_tooltip_text(Some(tr(lang, "artifacts")));
+        self.inner.artifacts_btn.set_tooltip_text(Some(tr(lang, "export_chat")));
         self.inner
             .new_session_btn
             .set_tooltip_text(Some(tr(lang, "new_session")));
@@ -917,9 +924,39 @@ impl MainWindow {
         st.desktop_api.clone().filter(|api| api.is_active() && st.connection == ConnectionStatus::Connected)
     }
 
+    pub(super) fn uses_desktop_shell(&self) -> bool {
+        self.inner.state.borrow().config.appearance.ui_style != "classic"
+    }
+
+    pub(super) fn show_destination(&self, surface: &impl IsA<gtk4::Widget>) {
+        self.return_to_chat();
+        self.inner.page_stack.add_named(surface, Some("destination"));
+        self.inner.page_stack.set_visible_child(surface);
+        if self.inner.shell.is_collapsed() {
+            self.inner.shell.set_show_sidebar(false);
+        }
+    }
+
+    pub(super) fn close_destination(&self, surface: &impl IsA<gtk4::Widget>) {
+        if self.inner.page_stack.child_by_name("destination").as_ref() == Some(surface.as_ref()) {
+            self.return_to_chat();
+        }
+    }
+
+    fn return_to_chat(&self) {
+        if let Some(old) = self.inner.page_stack.child_by_name("destination") {
+            self.inner.page_stack.set_visible_child_name("chat");
+            self.inner.page_stack.remove(&old);
+        }
+    }
+
     pub(super) fn resume_from(&self, source: &crate::desktop_api::Api, id: &str) -> bool {
-        if id.is_empty() || !self.api().is_some_and(|api| api.same_connection(source)) { return false; }
-        self.inner.ui_tx.try_send(UiCommand::ResumeSession { stored_id: id.into(), for_spotlight: false }).is_ok()
+        if id.is_empty() || !self.api().is_some_and(|api| api.same_connection(source) && api.profile == source.profile) {
+            return false;
+        }
+        let result = self.inner.ui_tx.try_send(UiCommand::ResumeSession { stored_id: id.into(), for_spotlight: false }).is_ok();
+        if result { self.return_to_chat(); }
+        result
     }
 
     pub fn present(&self) {
@@ -1002,7 +1039,9 @@ impl MainWindow {
         });
 
         let tx_new = self.inner.ui_tx.clone();
+        let new_chat = self.clone();
         new_session_btn.connect_clicked(move |_| {
+            new_chat.return_to_chat();
             let _ = tx_new.send_blocking(UiCommand::CreateSession {
                 for_spotlight: false,
             });
@@ -1729,29 +1768,23 @@ impl MainWindow {
     fn desktop_navigation(&self, lang: crate::i18n::ResolvedLang) {
         let nav = &self.inner.desktop_nav;
         while let Some(c) = nav.first_child() { nav.remove(&c); }
-        for (name, symbol, target) in [
-            (tr(lang, "new_session"), "list-add-symbolic", Some(&self.inner.new_session_btn)),
-            (tr(lang, "skills"), "accessories-dictionary-symbolic", Some(&self.inner.skills_btn)),
-            (tr(lang, "tools"), "preferences-system-symbolic", Some(&self.inner.tools_btn)),
-            (desktop::Route::Messaging.label(lang), desktop::Route::Messaging.icon(), None),
-            (tr(lang, "artifacts"), "folder-documents-symbolic", Some(&self.inner.artifacts_btn)),
-        ] {
+        let add_nav = |symbol, name| {
             let (btn, lab) = desktop::labeled_button(symbol, name);
             lab.set_hexpand(true);
             lab.set_xalign(0.);
-            if target == Some(&self.inner.tools_btn) {
-                let mw = self.clone();
-                btn.connect_clicked(move |b| mw.open_tools_menu(b));
-            } else if let Some(target) = target {
-                let target = target.downgrade();
-                btn.connect_clicked(move |_| {
-                    if let Some(target) = target.upgrade() { target.emit_clicked(); }
-                });
-            } else {
-                let mw = self.clone();
-                btn.connect_clicked(move |_| desktop::Route::Messaging.open(&mw));
-            }
+            btn.set_tooltip_text(Some(name));
             nav.append(&btn);
+            btn
+        };
+        let target = self.inner.new_session_btn.downgrade();
+        let new_chat = add_nav("list-add-symbolic", tr(lang, "new_session"));
+        new_chat.connect_clicked(move |_| {
+            if let Some(target) = target.upgrade() { target.emit_clicked(); }
+        });
+        for route in [desktop::Route::Capabilities, desktop::Route::Artifacts, desktop::Route::Messaging] {
+            let btn = add_nav(route.icon(), route.label(lang));
+            let mw = self.clone();
+            btn.connect_clicked(move |_| route.open(&mw));
         }
     }
 
@@ -1763,6 +1796,7 @@ impl MainWindow {
             self.desktop_navigation(resolve_lang(&st.config.language));
         } else {
             self.window.remove_css_class("hermes-desktop");
+            self.return_to_chat();
         }
         self.inner.status.root.set_visible(desktop);
         self.inner.desktop_title.set_visible(desktop);
@@ -1832,7 +1866,7 @@ impl MainWindow {
             ("new_session", self.inner.new_session_btn.clone()),
             ("skills", self.inner.skills_btn.clone()),
             ("tools", self.inner.tools_btn.clone()),
-            ("artifacts", self.inner.artifacts_btn.clone()),
+            ("export_chat", self.inner.artifacts_btn.clone()),
             ("settings", self.inner.prefs_btn.clone()),
             ("select_model", self.inner.model_btn.clone()),
             ("select_instance", self.inner.instance_btn.clone()),

@@ -75,6 +75,31 @@ async fn mock(request: axum::extract::Request, requests: Requests) -> axum::Json
         ("POST", "/api/sessions/import") => {
             json!({"ok":true,"imported":1,"imported_ids":[v["sessions"][0]["id"]]})
         }
+        ("GET", "/api/profiles/sessions") => json!({"total":2,"sessions":[
+            {"id":"artifact-chat","title":"Подготовка релиза","profile":"default","started_at":1_777_789_000.0},
+            {"id":"unavailable","title":"Недоступный чат","profile":"default","started_at":1_777_789_000.0}
+        ]}),
+        ("GET", "/api/sessions/artifact%2Dchat/messages") => json!({
+            "profile":"default","messages":[
+                {"role":"user","content":"https://ignore.example/"},
+                {"role":"assistant","content":"Готов [отчёт](#media:%2Fworkspace%2FQ1%20report.csv)."}
+            ], "pagination":{"limit":64,"offset":0}
+        }),
+        ("GET", "/api/fs/read-text") => json!({"binary":false,"truncated":false,"text":"fixture,42\n","byteSize":11}),
+        ("GET", "/api/skills") => json!([
+            {"name":"release-note","description":"Draft release notes","enabled":true,"locked":false,"category":"writing"}
+        ]),
+        ("GET", "/api/skills/content") => json!({"name":"release-note","content":"# Fixture skill\n"}),
+        ("PUT", "/api/skills/content") => json!({"success":true}),
+        ("PUT", "/api/skills/lock") => json!({"ok":true,"locked":true}),
+        ("GET", "/api/tools/toolsets") => json!([
+            {"name":"files","label":"Files","configured":true,"enabled":true,"tools":["read_file"]}
+        ]),
+        ("GET", "/api/tools/toolsets/files/config") => json!({"has_category":false,"providers":[]}),
+        ("GET", "/api/mcp/servers") => json!({"servers":[
+            {"name":"fixture-server","transport":"http","enabled":true,"source":"config"}
+        ]}),
+        ("POST", "/api/mcp/servers/fixture%2Dserver/test") => json!({"ok":true,"tools":[{"name":"list_reports","description":"Lists reports"}]}),
         ("GET", "/api/messaging/platforms") => json!({"platforms":[
             {"id":"telegram","name":"Telegram","enabled":true,"configured":true,"state":"connected","env_vars":[
                 {"key":"TOKEN","is_password":true,"is_set":true,"prompt":"Bot token"},
@@ -128,6 +153,9 @@ fn desktop_workflows() {
                 "subagent.tail"=>json!({"available":true,"text":"fixture output"}),
                 "process.list"=>json!({"processes":[{"session_id":"job","command":"cargo test","status":"running","output_tail":"test 1 ok"}]}),
                 "inbox.list"=>json!({"items":[{"job_name":"Weekly brief","session_id":"fixture","preview":"Inbox test","unread":true}]}),
+                "plugins.manage" if call.params["action"] == "list" => json!({"plugins":[
+                    {"key":"example","name":"Example","source":"user","status":"enabled","version":"1.0"}
+                ]}),
                 _=>json!({"ok":true}),
             };
             let _=call.reply.send(Ok(value));
@@ -224,6 +252,77 @@ fn desktop_workflows() {
             event(BackendEvent::RequestCancelled{session_id:"draft".into(),request_id:"b".into()});
             assert!(st.borrow().live_sessions["draft"].prompts.is_empty());
         }
+        click(mw.window(), Route::Artifacts.label(mw.lang()));
+        settle().await;
+        assert!(mw.window().visible_dialog().is_none(), "Desktop route replaces the chat area");
+        shot(&mw, "artifacts");
+        click(mw.window(), "Предпросмотр");
+        settle().await;
+        let artifact = mw.window().visible_dialog().expect("Artifact preview");
+        let preview: Vec<gtk4::TextView> = descendants(&artifact);
+        let b = preview[0].buffer();
+        assert_eq!(b.text(&b.start_iter(), &b.end_iter(), false), "fixture,42\n");
+        assert!(requests.lock().unwrap().iter().any(|(m, u, _)| m == "GET"
+            && u == "/api/fs/read-text?path=%2Fworkspace%2FQ1%20report%2Ecsv&session_id=artifact%2Dchat&profile=default"));
+        shot(&mw, "artifact-preview");
+        click(&artifact, "Открыть исходный чат");
+        settle().await;
+        assert!(mw.window().visible_dialog().is_none());
+        let mut source = false;
+        while let Ok(command) = commands.try_recv() {
+            if let crate::state::UiCommand::ResumeSession { stored_id, .. } = command {
+                source |= stored_id == "artifact-chat";
+            }
+        }
+        assert!(source);
+        assert!(descendants::<gtk4::TextView>(mw.window()).iter().any(|w| w.is_mapped()));
+        click(mw.window(), Route::Capabilities.label(mw.lang()));
+        settle().await;
+        shot(&mw, "capabilities");
+        click(mw.window(), "Открыть навык");
+        settle().await;
+        let skill = mw.window().visible_dialog().expect("Skill details");
+        descendants::<gtk4::TextView>(&skill)[0].buffer().set_text("# Fixture skill edited\n");
+        click(&skill, "Сохранить");
+        settle().await;
+        assert!(requests.lock().unwrap().iter().any(|(m, u, v)| m == "PUT"
+            && u == "/api/skills/content?profile=default"
+            && v == &json!({"name":"release-note","content":"# Fixture skill edited\n"})));
+        assert!(mw.window().visible_dialog().is_none());
+        let tabs = descendants::<gtk4::DropDown>(mw.window()).into_iter()
+            .find(|tab| tab.tooltip_text().as_deref() == Some("Раздел")).unwrap();
+        tabs.set_selected(1);
+        settle().await;
+        click(mw.window(), "Настройка инструментов");
+        settle().await;
+        let settings = mw.window().visible_dialog().expect("Toolset settings");
+        assert!(descendants::<gtk4::Label>(&settings).iter().any(|l| l.text() == "read_file"));
+        settings.close();
+        settle().await;
+        tabs.set_selected(2);
+        settle().await;
+        click(mw.window(), "Открыть подключение");
+        settle().await;
+        let connector = mw.window().visible_dialog().expect("Connector");
+        click(&connector, "Проверить подключение");
+        settle().await;
+        let result = mw.window().visible_dialog().expect("MCP probe results");
+        assert!(descendants::<gtk4::Label>(&result).iter().any(|l| l.text() == "list_reports"));
+        result.close();
+        settle().await;
+        connector.close();
+        settle().await;
+        tabs.set_selected(3);
+        settle().await;
+        click(mw.window(), "Отключить");
+        settle().await;
+        assert!(requests.lock().unwrap().contains(&(
+            "RPC".into(), "plugins.manage".into(),
+            json!({"action":"toggle","key":"example","enable":false,"profile":"default"})
+        )));
+        click(mw.window(), "Назад в чат");
+        settle().await;
+        assert!(descendants::<gtk4::TextView>(mw.window()).iter().any(|w| w.is_mapped()));
         Route::Import.open(&mw);
         settle().await;
         click(&mw.window().visible_dialog().unwrap(),"Предпросмотр");

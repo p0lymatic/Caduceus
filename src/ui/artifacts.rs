@@ -51,7 +51,7 @@ pub fn show(parent: &impl IsA<gtk4::Window>, lang: ResolvedLang, messages: &[Cha
     let win = gtk4::Window::builder()
         .transient_for(parent)
         .destroy_with_parent(true)
-        .title(tr(lang, "artifacts"))
+        .title(tr(lang, "export_chat"))
         .default_width(680)
         .default_height(520)
         .build();
