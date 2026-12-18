@@ -19,17 +19,19 @@ tracks implementation, not a claim of feature parity.
 - Live interface selection in Appearance preferences.
 - Scoped desktop navigation and transcript styling.
 - Named navigation actions for new session, skills and tools.
+- Per-instance pinned conversations via the session context menu.
+- Markdown transcript export and assistant code preview, copy and save.
 - Searchable command palette (Ctrl+K); Enter invokes first match, Escape closes.
 - Existing chat streaming, tool/thinking details, approvals, model picker,
   attachments, session search and backend selection are shared by both shells.
 
 ## Still to port / verify
 
-- Shell: full-width status strip, session title menu, pinned chats, grouped
+- Shell: full-width status strip, session title menu, grouped
   history/projects, right-hand inspector, responsive proportions, empty state.
 - Capabilities: unified skills/tools page and upstream management workflows.
 - Messaging: platform connections, configuration and status.
-- Artifacts: discovery, previews, file navigation and opening/exporting files.
+- Artifacts: gateway file discovery, rich previews and file navigation.
 - Cron: list, inspect, create, edit, enable/disable, run and delete jobs.
 - Agents/profiles: management and scope-aware backend operations.
 - Voice input/output and playback controls.
