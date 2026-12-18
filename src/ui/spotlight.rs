@@ -1,4 +1,7 @@
 mod capture;
+mod chooser;
+mod design;
+use crate::config::spotlight::{Look, SpotlightConfig, BUILTINS};
 mod motion;
 use crate::i18n::{resolve_lang, tr};
 use crate::state::{
@@ -45,7 +48,12 @@ struct SpotlightInner {
     started: Cell<Option<std::time::Instant>>,
     stream_scheduled: Cell<bool>,
     follow: Cell<bool>,
-    status_dot: gtk4::Box,
+    status_dot: gtk4::Button,
+    skin: design::Skin,
+    look: RefCell<Look>,
+    input_row: gtk4::Box,
+    chooser: glib::WeakRef<gtk4::Popover>,
+    editing: Cell<bool>,
     entry: gtk4::Entry,
     send_btn: gtk4::Button,
     screenshot_toggle: gtk4::ToggleButton,
@@ -73,6 +81,7 @@ impl SpotlightWindow {
         ui_tx: async_channel::Sender<UiCommand>,
     ) -> Self {
         let lang = resolve_lang(&state.borrow().config.language);
+        state.borrow_mut().config.spotlight.normalize();
         let (width, max_height) = {
             let st = state.borrow();
             (st.config.spotlight.width, st.config.spotlight.max_height)
@@ -109,15 +118,14 @@ impl SpotlightWindow {
             .css_classes(["spotlight-input-row"])
             .build();
 
-        let status_dot = gtk4::Box::builder()
+        let status_dot = gtk4::Button::builder()
             .valign(gtk4::Align::Center)
-            .width_request(36)
-            .height_request(36)
-            .css_classes(["spotlight-orb"])
+            .css_classes(["flat", "spotlight-mark"])
             .build();
 
         let entry = gtk4::Entry::builder()
-            .placeholder_text(lang.t("Спросить Caduceus…", "Ask Caduceus…", "Caduceus fragen…"))
+            .width_chars(2)
+            .max_width_chars(2)
             .hexpand(true)
             .has_frame(false)
             .css_classes(["spotlight-entry"])
@@ -245,6 +253,11 @@ impl SpotlightWindow {
             stream_scheduled: Cell::new(false),
             follow: Cell::new(true),
             status_dot,
+            skin: design::Skin::new(&card),
+            look: Default::default(),
+            input_row,
+            chooser: Default::default(),
+            editing: Cell::new(false),
             entry,
             send_btn,
             screenshot_toggle,
@@ -272,19 +285,15 @@ impl SpotlightWindow {
         sp.connect_signals();
         sp.sync_preferences();
         sp.refresh_connection();
+        let weak_inner = Rc::downgrade(&inner);
         let weak = sp.window.downgrade();
-        let theme = adw::StyleManager::default();
-        let apply_theme = move |theme: &adw::StyleManager| {
-            if let Some(window) = weak.upgrade() {
-                if theme.is_dark() {
-                    window.add_css_class("dark-spotlight")
-                } else {
-                    window.remove_css_class("dark-spotlight")
-                }
+        adw::StyleManager::default().connect_dark_notify(move |_| {
+            if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak.upgrade()) {
+                let view = SpotlightWindow { inner, window };
+                view.sync_preferences();
+                view.refresh_status_only();
             }
-        };
-        apply_theme(&theme);
-        theme.connect_dark_notify(apply_theme);
+        });
 
         let weak_inner = Rc::downgrade(&inner);
         let weak_window = sp.window.downgrade();
@@ -301,11 +310,6 @@ impl SpotlightWindow {
     pub fn retranslate(&self) {
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
         self.sync_preferences();
-        self.inner.entry.set_placeholder_text(Some(lang.t(
-            "Спросить Caduceus…",
-            "Ask Caduceus…",
-            "Caduceus fragen…",
-        )));
         self.inner
             .screen_label
             .set_label(lang.t("Экран", "Screen", "Bildschirm"));
@@ -345,27 +349,75 @@ impl SpotlightWindow {
     }
 
     fn sync_preferences(&self) {
-        let enabled = self.motion();
         let st = self.inner.state.borrow();
-        self.window
-            .set_default_size(st.config.spotlight.width.clamp(480, 1600), -1);
+        let cfg = &st.config.spotlight;
+        let l = resolve_lang(&st.config.language);
+        let look = cfg.look();
+        self.inner.look.replace(look.clone());
+        let enabled = self.motion();
+        let colors = self.inner.skin.apply(&look, enabled);
+        self.inner.motion.configure(&look, &colors);
+        let width = cfg.width.clamp(420, 1600);
+        self.window.set_default_size(width, -1);
+        // Keep the frame and the entire action bar inside the configured height.
+        let header = look.controls_size.max(look.input_size * 3 / 2) + 2 * look.padding;
+        let overhead = 39 + header + 2 * look.border + 24 + 42;
         self.inner
             .response_scroll
-            .set_max_content_height((st.config.spotlight.max_height - 170).max(120));
+            .set_max_content_height((cfg.max_height - overhead).max(85));
+        self.inner.status_dot.set_visible(look.mark != "none");
+        self.inner.input_row.set_spacing(look.gap);
+        self.inner
+            .entry
+            .set_placeholder_text(Some(design::placeholder(&look, l)));
+        if look.placement == "bottom" {
+            self.inner
+                .card
+                .reorder_child_after(&self.inner.motion.root, Some(&self.inner.status_revealer));
+        } else {
+            self.inner
+                .card
+                .reorder_child_after(&self.inner.motion.root, gtk4::Widget::NONE);
+        }
         if enabled {
             self.inner.card.remove_css_class("no-motion")
         } else {
             self.inner.card.add_css_class("no-motion")
         }
+        let speed = if enabled { look.duration as u32 } else { 0 };
         self.inner
             .status_revealer
-            .set_transition_duration(if enabled { 190 } else { 0 });
-        self.inner
-            .response_revealer
-            .set_transition_duration(if enabled { 270 } else { 0 });
+            .set_transition_duration(speed * 2 / 3);
+        self.inner.response_revealer.set_transition_duration(speed);
         self.inner
             .screen_reveal
-            .set_transition_duration(if enabled { 175 } else { 0 });
+            .set_transition_duration(speed * 3 / 5);
+        // A crossfade revealer reserves its child's full height when hidden.
+        // Collapse the vertical reveals even for the window's fade animation.
+        let transition = if look.placement == "bottom" {
+            gtk4::RevealerTransitionType::SlideUp
+        } else {
+            gtk4::RevealerTransitionType::SlideDown
+        };
+        self.inner.response_revealer.set_transition_type(transition);
+        self.inner.status_revealer.set_transition_type(transition);
+        drop(st);
+        self.sync_camera();
+        self.update_send_button();
+    }
+
+    fn sync_camera(&self) {
+        let look = self.inner.look.borrow();
+        let active = self.inner.screenshot_toggle.is_active();
+        let width = self.inner.state.borrow().config.spotlight.width;
+        // An armed capture is always visible, including with a keyboard-only toggle.
+        self.inner
+            .screenshot_toggle
+            .set_visible(active || look.camera != "hidden");
+        let labels = look.camera == "label" || (active && look.camera == "auto");
+        self.inner
+            .screen_reveal
+            .set_reveal_child(labels && width >= 520);
     }
 
     fn dismiss(&self) {
@@ -378,13 +430,23 @@ impl SpotlightWindow {
         let close = move || {
             if sp.inner.opening.get() == token && sp.inner.closing.get() {
                 sp.window.set_visible(false);
+                let options = sp.inner.state.borrow().config.spotlight.clone();
+                if options.clear_on_close && !sp.is_generating() {
+                    sp.inner.state.borrow_mut().spotlight_session_id = None;
+                    sp.inner.notice.take();
+                }
+                if !options.remember_input {
+                    sp.inner.entry.set_text("")
+                }
+
                 sp.inner.card.remove_css_class("spotlight-closing");
                 sp.inner.closing.set(false)
             }
         };
         if self.motion() {
             self.inner.card.add_css_class("spotlight-closing");
-            glib::timeout_add_local_once(std::time::Duration::from_millis(145), close);
+            let ms = design::close_time(&self.inner.look.borrow());
+            glib::timeout_add_local_once(std::time::Duration::from_millis(ms + 5), close);
         } else {
             close()
         }
@@ -408,6 +470,10 @@ impl SpotlightWindow {
     }
 
     fn connect_signals(&self) {
+        let sp = self.clone();
+        self.inner
+            .status_dot
+            .connect_clicked(move |_| sp.choose_design());
         let sp = self.clone();
         self.inner.reset.connect_clicked(move |_| {
             sp.reset_session();
@@ -451,11 +517,8 @@ impl SpotlightWindow {
         });
 
         let sp_toggle = self.clone();
-        self.inner.screenshot_toggle.connect_toggled(move |btn| {
-            sp_toggle
-                .inner
-                .screen_reveal
-                .set_reveal_child(btn.is_active());
+        self.inner.screenshot_toggle.connect_toggled(move |_| {
+            sp_toggle.sync_camera();
             sp_toggle.inner.notice.take();
             sp_toggle.refresh_status_only();
             sp_toggle.inner.entry.grab_focus_without_selecting();
@@ -490,6 +553,30 @@ impl SpotlightWindow {
         key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let sp_key = self.clone();
         key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            if sp_key
+                .inner
+                .chooser
+                .upgrade()
+                .is_some_and(|p| p.is_visible())
+            {
+                return glib::Propagation::Proceed;
+            }
+            if mods.contains(gdk::ModifierType::ALT_MASK) {
+                if let Some(i) = key
+                    .to_unicode()
+                    .and_then(|c| c.to_digit(10))
+                    .and_then(|i| i.checked_sub(1))
+                {
+                    if let Some(id) = BUILTINS.get(i as usize) {
+                        sp_key.select_design(id);
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+            if mods.contains(gdk::ModifierType::CONTROL_MASK) && key == gdk::Key::comma {
+                sp_key.choose_design();
+                return glib::Propagation::Stop;
+            }
             if key == gdk::Key::Escape {
                 if sp_key.is_generating() {
                     sp_key.interrupt();
@@ -524,7 +611,14 @@ impl SpotlightWindow {
 
         let sp_focus = self.clone();
         self.window.connect_is_active_notify(move |win| {
-            if !win.is_active() {
+            if !win.is_active()
+                && !sp_focus.inner.editing.get()
+                && !sp_focus
+                    .inner
+                    .chooser
+                    .upgrade()
+                    .is_some_and(|p| p.is_visible())
+            {
                 let hide = sp_focus
                     .inner
                     .state
@@ -605,6 +699,11 @@ impl SpotlightWindow {
         let generating = self.is_generating();
         let has_text = !self.inner.entry.text().trim().is_empty() && !self.capturing();
         let st = self.inner.state.borrow();
+        let look = self.inner.look.borrow();
+        self.inner
+            .send_btn
+            .set_visible(generating || look.send == "show" || (look.send == "auto" && has_text));
+        self.inner.status_dot.set_sensitive(!self.capturing());
         self.inner.screenshot_toggle.set_sensitive(!generating);
         if st.connection != ConnectionStatus::Connected || st.pending_spotlight_user_msg.is_some() {
             self.inner.send_btn.set_sensitive(false);
@@ -705,12 +804,24 @@ impl SpotlightWindow {
             .config
             .appearance
             .animations_enabled
+            && self.inner.look.borrow().animation != "none"
             && self.window.settings().is_gtk_enable_animations()
     }
 
     fn dispatch_prompt(&self, text: String, atts: Vec<Attachment>) {
         self.inner.follow.set(true);
         self.inner.entry.set_text("");
+        if !atts.is_empty()
+            && self
+                .inner
+                .state
+                .borrow()
+                .config
+                .spotlight
+                .clear_screen_after_send
+        {
+            self.inner.screenshot_toggle.set_active(false);
+        }
 
         let live_id = {
             let mut st = self.inner.state.borrow_mut();
@@ -787,7 +898,13 @@ impl SpotlightWindow {
             }
             ConnectionStatus::Error(e) => format!("{}: {e}", tr(lang, "connection_error")),
         };
-        dot.set_tooltip_text(Some(&tip));
+        let customize = lang.t(
+            "Оформление Spotlight",
+            "Spotlight design",
+            "Spotlight-Design",
+        );
+        dot.set_tooltip_text(Some(&format!("{customize}  Ctrl+,\n{tip}")));
+        dot.update_property(&[gtk4::accessible::Property::Label(customize)]);
         drop(st);
         self.refresh_status_only();
     }
@@ -822,22 +939,30 @@ impl SpotlightWindow {
         } else {
             String::new()
         };
-        let has_content = sess.is_some_and(|s| !s.messages.is_empty());
-        let text = if text.is_empty() && has_content {
-            if st.current_model.is_empty() {
-                "Caduceus".into()
-            } else {
-                st.current_model.clone()
-            }
+        let look = self.inner.look.borrow();
+        let has_content = sess.is_some_and(|s| !s.messages.is_empty() || !s.prompts.is_empty());
+        let text = if text.is_empty() && has_content && look.show_model {
+            sess.and_then(|s| s.info["model"].as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(if st.current_model.is_empty() {
+                    "Caduceus"
+                } else {
+                    &st.current_model
+                })
+                .to_owned()
         } else {
             text
         };
         self.inner.status_lbl.set_label(&text);
         self.inner.status_lbl.set_tooltip_text(Some(&text));
+        let actions =
+            has_content && (look.show_open || look.show_copy || (!busy && look.show_reset));
         self.inner
             .status_revealer
-            .set_reveal_child(!text.is_empty());
-        self.inner.reset.set_visible(has_content && !busy);
+            .set_reveal_child(!text.is_empty() || actions);
+        self.inner
+            .reset
+            .set_visible(look.show_reset && has_content && !busy);
         self.inner.motion.update(
             &st.connection,
             busy,
@@ -845,8 +970,12 @@ impl SpotlightWindow {
             self.motion(),
         );
         self.update_elapsed(busy);
-        self.inner.spinner.set_spinning(busy);
-        self.inner.spinner.set_visible(busy);
+        self.inner
+            .spinner
+            .set_spinning(busy && look.show_spinner && self.motion());
+        self.inner
+            .spinner
+            .set_visible(busy && look.show_spinner && self.motion());
         if busy {
             self.inner.card.add_css_class("spotlight-generating")
         } else {
@@ -858,6 +987,11 @@ impl SpotlightWindow {
 
     fn update_elapsed(&self, busy: bool) {
         if !busy {
+            self.inner.started.set(None);
+            self.inner.elapsed.set_visible(false);
+            return;
+        }
+        if !self.inner.look.borrow().show_timer {
             self.inner.started.set(None);
             self.inner.elapsed.set_visible(false);
             return;
@@ -926,7 +1060,7 @@ impl SpotlightWindow {
             if reasoning.text() != msg.thinking {
                 reasoning.set_label(&msg.thinking)
             }
-        } else if !msg.thinking.trim().is_empty() {
+        } else if self.inner.look.borrow().show_reasoning && !msg.thinking.trim().is_empty() {
             return false;
         }
         let mut last = self.inner.last_answer.borrow_mut();
@@ -935,20 +1069,29 @@ impl SpotlightWindow {
             let lang = resolve_lang(&st.config.language);
             render_markdown_into(&view.body, &msg.text, lang);
             view.body.set_visible(!text.is_empty());
-            self.inner.copy_btn.set_visible(!text.is_empty());
+            if !text.is_empty() {
+                self.inner.response_revealer.set_reveal_child(true);
+            }
+            self.inner
+                .copy_btn
+                .set_visible(self.inner.look.borrow().show_copy && !text.is_empty());
             *last = (!text.is_empty()).then(|| text.to_owned());
         }
         true
     }
 
     fn append_user_bubble(&self, user_msg: &ChatMessage) {
+        let look = self.inner.look.borrow();
+        if look.question == "hidden" {
+            return;
+        }
         let bubble = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(10)
             .halign(gtk4::Align::Fill)
             .css_classes(["spotlight-user-bubble"])
             .build();
-        if !user_msg.attachments.is_empty() {
+        if !user_msg.attachments.is_empty() && look.show_thumbnails {
             let att_row = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Horizontal)
                 .spacing(6)
@@ -997,7 +1140,9 @@ impl SpotlightWindow {
                 self.inner.open_main_btn.set_visible(false);
                 self.inner.copy_btn.set_visible(false);
                 *self.inner.last_answer.borrow_mut() = None;
-                self.inner.response_revealer.set_reveal_child(true);
+                self.inner
+                    .response_revealer
+                    .set_reveal_child(self.inner.look.borrow().question != "hidden");
                 self.append_user_bubble(pending);
             } else {
                 self.inner.response_revealer.set_reveal_child(false);
@@ -1016,8 +1161,10 @@ impl SpotlightWindow {
         };
 
         let has_content = !sess.messages.is_empty() || !sess.prompts.is_empty();
-        self.inner.open_main_btn.set_visible(has_content);
-        self.inner.response_revealer.set_reveal_child(has_content);
+        let look = self.inner.look.borrow();
+        self.inner
+            .open_main_btn
+            .set_visible(look.show_open && has_content);
 
         let last_user_idx = sess
             .messages
@@ -1040,16 +1187,26 @@ impl SpotlightWindow {
                 .find(|m| m.role == MessageRole::Assistant),
         };
 
+        let visible = !sess.prompts.is_empty()
+            || (look.question != "hidden" && last_user_idx.is_some())
+            || last_assistant.is_some_and(|m| {
+                !m.text.trim().is_empty()
+                    || (look.show_reasoning && !m.thinking.trim().is_empty())
+                    || (look.show_tools && !m.tools.is_empty())
+            });
+        self.inner.response_revealer.set_reveal_child(visible);
         let answer_text = last_assistant
             .map(|m| m.text.trim().to_string())
             .filter(|t| !t.is_empty());
-        self.inner.copy_btn.set_visible(answer_text.is_some());
+        self.inner
+            .copy_btn
+            .set_visible(look.show_copy && answer_text.is_some());
         *self.inner.last_answer.borrow_mut() = answer_text;
 
         if let Some(last_assistant) = last_assistant {
             let msg_key = format!("{sid}:{}", last_assistant.id);
             let mut reasoning = None;
-            if !last_assistant.thinking.trim().is_empty() {
+            if look.show_reasoning && !last_assistant.thinking.trim().is_empty() {
                 let think_key = format!("{msg_key}:thinking");
                 let (card, label) = build_thinking_card_with_label(
                     &last_assistant.thinking,
@@ -1061,7 +1218,7 @@ impl SpotlightWindow {
                 box_ref.append(&card);
                 reasoning = Some(label);
             }
-            for tool in &last_assistant.tools {
+            for tool in last_assistant.tools.iter().filter(|_| look.show_tools) {
                 let tool_key = format!("{msg_key}:tool:{}", tool.tool_id);
                 box_ref.append(&build_tool_card(
                     tool,
@@ -1075,7 +1232,7 @@ impl SpotlightWindow {
                 let md_box = gtk4::Box::builder()
                     .orientation(gtk4::Orientation::Vertical)
                     .spacing(6)
-                    .css_classes(["assistant-text-body", "spotlight-assistant"])
+                    .css_classes(["spotlight-assistant"])
                     .build();
                 render_markdown_into(&md_box, &last_assistant.text, lang);
                 md_box.set_visible(!last_assistant.text.trim().is_empty());
@@ -1090,7 +1247,11 @@ impl SpotlightWindow {
             }
         }
         self.inner.prompts.append(
-            box_ref, &sess.prompts, lang, &self.inner.state, &self.inner.ui_tx,
+            box_ref,
+            &sess.prompts,
+            lang,
+            &self.inner.state,
+            &self.inner.ui_tx,
         );
     }
 }

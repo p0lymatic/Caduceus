@@ -22,6 +22,30 @@ impl SpotlightWindow {
         sp.toggle();
         settle().await;
         shot(&sp.window, "spotlight");
+        assert!(Config::config_path().starts_with(std::env::temp_dir()));
+        sp.inner.status_dot.emit_clicked();
+        settle().await;
+        let menu = sp.inner.chooser.upgrade().expect("preset menu");
+        assert!(menu.is_mapped());
+        menu.popdown();
+        settle().await;
+        let draft = "Черновик";
+        sp.inner.entry.set_text(draft);
+        for id in BUILTINS {
+            sp.select_design(id);
+            settle().await;
+            assert_eq!(sp.inner.look.borrow().base, *id);
+            assert_eq!(sp.inner.entry.text(), draft);
+            assert!(sp.window.is_mapped());
+            assert!(
+                sp.inner.card.height() < 85,
+                "idle {id} reserved {}px",
+                sp.inner.card.height()
+            );
+            shot(&sp.window, &format!("spotlight-{id}-input"));
+        }
+        sp.select_design("minimal");
+        assert_eq!(Config::load_or_create().spotlight.preset, "minimal");
         let entry = &sp.inner.entry;
         let send = &sp.inner.send_btn;
         let prompt = "Объясни, что изменилось на экране";
@@ -105,6 +129,17 @@ impl SpotlightWindow {
         settle().await;
         assert!(sp.inner.copy_btn.is_visible() && sp.inner.open_main_btn.is_visible());
         shot(&sp.window, "spotlight-answer");
+        for id in BUILTINS {
+            sp.select_design(id);
+            settle().await;
+            assert_eq!(sp.inner.look.borrow().base, *id);
+            assert!(
+                sp.inner.screenshot_toggle.is_active() && sp.inner.screenshot_toggle.is_visible()
+            );
+            assert!(sp.inner.last_answer.borrow().is_some());
+            shot(&sp.window, &format!("spotlight-{id}-answer"));
+        }
+        sp.select_design("minimal");
         let style = adw::StyleManager::default();
         style.set_color_scheme(adw::ColorScheme::ForceDark);
         settle().await;
