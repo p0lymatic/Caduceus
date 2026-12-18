@@ -231,6 +231,7 @@ pub enum UiCommand {
 
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
+    DesktopApi(crate::desktop_api::Api),
     ConnectionChanged(ConnectionStatus),
     ConnectionNote(String),
     SessionsLoaded(Vec<SessionSummary>),
@@ -393,6 +394,7 @@ pub struct SessionState {
 
 pub struct AppState {
     pub config: Config,
+    pub desktop_api: Option<crate::desktop_api::Api>,
     pub connection: ConnectionStatus,
     pub connection_note: String,
     pub sessions: Vec<SessionSummary>,
@@ -419,6 +421,7 @@ impl AppState {
     pub fn new(config: Config) -> Self {
         Self {
             config,
+            desktop_api: None,
             connection: ConnectionStatus::Disconnected,
             connection_note: String::new(),
             sessions: Vec::new(),

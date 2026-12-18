@@ -33,6 +33,8 @@ pub struct HermesInstance {
     pub acp_command: String,
     pub acp_args: Vec<String>,
     pub is_local: bool,
+    /// A named local Hermes home. Empty keeps automatic discovery.
+    pub profile: String,
 }
 
 impl Default for HermesInstance {
@@ -46,6 +48,7 @@ impl Default for HermesInstance {
             acp_command: String::new(),
             acp_args: Vec::new(),
             is_local: true,
+            profile: String::new(),
         }
     }
 }
@@ -299,6 +302,7 @@ impl Config {
                 acp_command: String::new(),
                 acp_args: Vec::new(),
                 is_local: true,
+                profile: String::new(),
             })
     }
 

@@ -25,6 +25,7 @@ pub fn handle_backend_event(
     ui_tx: &async_channel::Sender<UiCommand>,
 ) {
     match event {
+        BackendEvent::DesktopApi(api) => state.borrow_mut().desktop_api = Some(api),
         BackendEvent::ConnectionChanged(status) => {
             let connected = matches!(status, ConnectionStatus::Connected);
             {
@@ -34,6 +35,7 @@ pub fn handle_backend_event(
                     // Allow the next healthy connection to auto-open the
                     // most recent session again.
                     st.auto_resume_attempted = false;
+                    st.desktop_api = None;
                 }
             }
             main_win.refresh_connection();

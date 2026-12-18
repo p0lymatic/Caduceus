@@ -3446,6 +3446,7 @@ impl MainWindow {
                     acp_command: cmd,
                     acp_args: args,
                     is_local: false,
+                    profile: String::new(),
                 }
             } else {
                 let raw_url = u_e.text().trim().to_string();
@@ -3466,6 +3467,7 @@ impl MainWindow {
                     acp_command: String::new(),
                     acp_args: Vec::new(),
                     is_local: false,
+                    profile: String::new(),
                 }
             };
             {

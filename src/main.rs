@@ -1,3 +1,4 @@
+pub mod desktop_api;
 pub mod config;
 pub mod i18n;
 pub mod mcp_overlay;

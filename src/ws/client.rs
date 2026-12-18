@@ -47,6 +47,7 @@ struct AttachmentPlan {
 
 #[derive(Debug)]
 enum PendingRpc {
+    Desktop(tokio::sync::oneshot::Sender<crate::desktop_api::Result<serde_json::Value>>),
     Capabilities,
     Ping,
     SessionList,
@@ -182,11 +183,14 @@ fn find_session_token_in_html(bytes: &[u8]) -> Option<String> {
     }
 }
 
-async fn probe_hermes_gateway_attach() -> Option<(String, String)> {
+async fn probe_hermes_gateway_attach(profile: &str) -> Option<(String, String)> {
+    let mut command = tokio::process::Command::new("hermes");
+    if !profile.is_empty() {
+        command.args(["-p", profile]);
+    }
     let out = tokio::time::timeout(
         Duration::from_secs(4),
-        tokio::process::Command::new("hermes")
-            .args(["gateway", "attach", "--json"])
+        command.kill_on_drop(true).args(["gateway", "attach", "--json"])
             .output(),
     )
     .await
@@ -221,7 +225,7 @@ async fn resolve_connection_target(instance: &HermesInstance) -> ResolvedWsTarge
                 note: Some("Hermes serve".to_string()),
             };
         }
-        if let Some((url, protos)) = probe_hermes_gateway_attach().await {
+        if let Some((url, protos)) = probe_hermes_gateway_attach("").await {
             return ResolvedWsTarget {
                 url,
                 subprotocols: Some(protos),
@@ -320,7 +324,27 @@ pub async fn run_backend(
             AgentKind::Hermes => {}
         }
 
-        let target = resolve_connection_target(&active).await;
+        let target = if active.is_local && !active.profile.is_empty() {
+            // An explicit profile must never fall back to the default home.
+            let Some((url, protocols)) = probe_hermes_gateway_attach(&active.profile).await else {
+                let _ = ev_tx.send(BackendEvent::ConnectionChanged(ConnectionStatus::Error(
+                    format!("Hermes · {} · gateway unavailable", active.profile),
+                ))).await;
+                if !wait_reconnect_or_command(&ui_rx, &ev_tx, &mut config, backoff_secs).await {
+                    break;
+                }
+                backoff_secs = (backoff_secs * 2).min(30);
+                continue;
+            };
+            ResolvedWsTarget {
+                url,
+                subprotocols: Some(protocols),
+                bearer_token: None,
+                note: Some(format!("Hermes gateway · {}", active.profile)),
+            }
+        } else {
+            resolve_connection_target(&active).await
+        };
         if let Some(note) = &target.note {
             let _ = ev_tx
                 .send(BackendEvent::ConnectionNote(note.clone()))
@@ -369,8 +393,16 @@ pub async fn run_backend(
                 }
                 tracing::info!("Hermes transport ready ({}), verifying RPC…", active.name);
 
+                let (rpc_tx, rpc_rx) = mpsc::channel(64);
+                match crate::desktop_api::Api::new(
+                    &target.url, target.subprotocols.is_some(), target.bearer_token,
+                    &active.profile, rpc_tx,
+                ) {
+                    Ok(api) => { let _ = ev_tx.send(BackendEvent::DesktopApi(api)).await; }
+                    Err(error) => tracing::warn!("Hermes management API unavailable: {error}"),
+                }
                 let reconnect_now =
-                    handle_connection(ws_stream, &mut config, debug_ws, &ui_rx, &ev_tx).await;
+                    handle_connection(ws_stream, &mut config, debug_ws, &ui_rx, &ev_tx, rpc_rx).await;
 
                 let _ = ev_tx
                     .send(BackendEvent::ConnectionChanged(
@@ -467,6 +499,7 @@ async fn handle_connection<S>(
     debug_ws: bool,
     ui_rx: &async_channel::Receiver<UiCommand>,
     ev_tx: &async_channel::Sender<BackendEvent>,
+    mut desktop_rx: mpsc::Receiver<crate::desktop_api::Rpc>,
 ) -> bool
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -538,6 +571,14 @@ where
 
     loop {
         tokio::select! {
+            Some(call) = desktop_rx.recv() => {
+                if !call.reply.is_closed() {
+                    let req = JsonRpcRequest::new(next_id("desktop"), call.method, call.params);
+                    let line = req.to_json_line();
+                    pending.insert(req.id, PendingRpc::Desktop(call.reply));
+                    let _ = out_tx.send(line);
+                }
+            }
             Some(line) = out_rx.recv() => {
                 if let Err(err) = write.send(Message::Text(line.into())).await {
                     tracing::warn!("WS write failed: {err}");
@@ -545,6 +586,7 @@ where
                 }
             }
             _ = ping_interval.tick() => {
+                pending.retain(|_, rpc| !matches!(rpc, PendingRpc::Desktop(reply) if reply.is_closed()));
                 send_rpc(build_ping(&next_id("ping")), PendingRpc::Ping, &mut pending, &out_tx);
             }
             _ = &mut verify_deadline, if !verified => {
@@ -984,11 +1026,16 @@ async fn handle_incoming_frame(
             let Some(rpc) = pending.remove(&id) else {
                 return;
             };
+            if let PendingRpc::Desktop(reply) = rpc {
+                let _ = reply.send(match error {
+                    Some(err) => Err(err.message),
+                    None => Ok(result.unwrap_or(serde_json::Value::Null)),
+                });
+                return;
+            }
             if let Some(err) = error {
-                if !*verified {
-                    // The socket opened but the server rejected our first
-                    // RPC. This is not a healthy connection: surface the
-                    // error instead of a misleading green dot.
+                if !*verified && matches!(rpc, PendingRpc::SessionList) {
+                    // Chat readiness depends on the session API, not optional plugins.
                     *verified = true;
                     let _ = ev_tx
                         .send(BackendEvent::ConnectionChanged(ConnectionStatus::Error(
@@ -1046,13 +1093,14 @@ async fn handle_incoming_frame(
                 return;
             }
             let val = result.unwrap_or(serde_json::Value::Null);
-            if !*verified {
+            if !*verified && matches!(rpc, PendingRpc::SessionList) {
                 *verified = true;
                 let _ = ev_tx
                     .send(BackendEvent::ConnectionChanged(ConnectionStatus::Connected))
                     .await;
             }
             match rpc {
+                PendingRpc::Desktop(_) => unreachable!(),
                 PendingRpc::Capabilities
                 | PendingRpc::Ping
                 | PendingRpc::SimpleAck
