@@ -51,6 +51,29 @@ revision-checked mutations. It includes the selected message in a new child and
 does not edit, replay or resubmit the parent. Synthetic notices and streaming
 messages are never branch targets.
 
+## Compact chat and history selection
+
+The original native composer serves both shells. During a response an explicit
+Stop coexists with a text correction: the correction and slash-command protocols
+have no file argument, so unsent files stay with the chat draft. At most two file
+chips appear initially; a counted disclosure reaches every attachment. Offline
+submission does not clear a draft. The desktop sidebar filters the current list
+and keeps cross-history search separate. Its per-chat menu is reachable with
+Menu/Shift+F10 or the labeled row button. The current embedded page is marked.
+
+At compact widths only one drawer covers chat. Header and footer overflow menus
+invoke the same actions as the wide controls. The private GTK suite checks
+mapped send/input/attachment bounds at 410, 550, 768 and 1100 logical pixels
+with long non-Latin filenames and repeats the narrow layout after resizing.
+
+Opening a saved chat is a cancellable foreground read, not a send. Its local
+selection token never goes on the wire. Cancel, cached selection, a later
+history request, or disconnect prevents a late result from replacing the
+foreground conversation; the previous draft remains associated with its chat.
+Legacy gateways returning `inflight` can restore a partial response, error
+and corrections. Committed display text wins over related model-only snapshots.
+This does not implement full canonical owner-event replay or queued-turn recovery.
+
 ## Reproducing coverage
 
 Run `bash scripts/coverage.sh` (optionally followed by a report directory).
