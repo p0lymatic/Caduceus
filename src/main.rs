@@ -607,6 +607,11 @@ popover > contents {
     padding: 10px 14px;
 }
 
+.desktop-metric { background: alpha(@window_fg_color, 0.045); padding: 14px; border-radius: 10px; }
+.usage-input { background-color: @accent_color; }
+.usage-output { background-color: @success_color; }
+.usage-in-label { color: @accent_color; }
+.usage-out-label { color: @success_color; }
 .desktop-page-body { padding: 14px 24px 24px; }
 .desktop-item { padding: 10px 6px; border-bottom: 1px solid alpha(@window_fg_color, 0.075); }
 .desktop-editor { border: 1px solid @borders; border-radius: 9px; }

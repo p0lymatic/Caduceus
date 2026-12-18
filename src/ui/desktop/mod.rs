@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::future::Future;
 use std::rc::Rc;
 
+mod center;
 mod forms;
 use forms::Form;
 mod cron;
@@ -19,6 +20,10 @@ mod webhooks;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Route {
+    Updates,
+    Logs,
+    Analytics,
+    Center,
     Cron,
     Profiles,
     Webhooks,
@@ -34,6 +39,10 @@ impl Route {
             Self::Webhooks => l.t("Вебхуки", "Webhooks", "Webhooks"),
             Self::Messaging => l.t("Мессенджеры", "Messaging", "Messenger"),
             Self::Pairing => l.t("Доступ к боту", "Bot access", "Bot-Zugriff"),
+            Self::Center => l.t("Центр управления", "Command center", "Kontrollzentrum"),
+            Self::Analytics => l.t("Статистика", "Usage", "Nutzung"),
+            Self::Logs => l.t("Журнал", "Logs", "Protokolle"),
+            Self::Updates => l.t("Обновления Hermes", "Hermes updates", "Hermes-Updates"),
             Self::Cron => l.t("Расписание", "Scheduled jobs", "Zeitpläne"),
             Self::Inbox => l.t("Входящие", "Inbox", "Posteingang"),
         }
@@ -45,6 +54,10 @@ impl Route {
             Self::Webhooks => "insert-link-symbolic",
             Self::Messaging => "chat-message-new-symbolic",
             Self::Pairing => "system-users-symbolic",
+            Self::Center => "preferences-system-details-symbolic",
+            Self::Analytics => "view-list-symbolic",
+            Self::Logs => "utilities-terminal-symbolic",
+            Self::Updates => "system-software-install-symbolic",
             Self::Cron => "alarm-symbolic",
             Self::Inbox => "mail-unread-symbolic",
         }
@@ -71,6 +84,10 @@ impl Route {
             Self::Webhooks => webhooks::show(&page),
             Self::Messaging => messaging::platforms(&page),
             Self::Pairing => messaging::pairing(&page),
+            Self::Center => center::show(&page),
+            Self::Analytics => center::analytics(&page),
+            Self::Logs => center::logs(&page),
+            Self::Updates => center::updates(&page),
             Self::Cron => cron::jobs(&page),
             Self::Inbox => cron::inbox(&page),
         }
@@ -434,6 +451,10 @@ impl Page {
 }
 
 pub const ROUTES: &[Route] = &[
+    Route::Updates,
+    Route::Logs,
+    Route::Analytics,
+    Route::Center,
     Route::Cron,
     Route::Inbox,
     Route::Messaging,

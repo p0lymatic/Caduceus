@@ -1,6 +1,6 @@
 use super::*;
 
-fn state(v: &Value, l: Lang) -> String {
+pub(super) fn state(v: &Value, l: Lang) -> String {
     match txt(v, "state") {
         "connected" | "running" => tr(l, "connected"),
         "disabled" => l.t("Отключено", "Disabled", "Deaktiviert"),
