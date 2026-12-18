@@ -49,6 +49,31 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::En => "New chat",
             ResolvedLang::De => "Neuer Chat",
         },
+        "empty_title" => match lang {
+            ResolvedLang::Ru => "Чем помочь?",
+            ResolvedLang::En => "How can I help?",
+            ResolvedLang::De => "Wie kann ich helfen?",
+        },
+        "empty_subtitle" => match lang {
+            ResolvedLang::Ru => "Напишите сообщение или начните с готовой идеи",
+            ResolvedLang::En => "Type a message or start from an idea below",
+            ResolvedLang::De => "Schreiben Sie eine Nachricht oder starten Sie mit einer Idee",
+        },
+        "suggestion_1" => match lang {
+            ResolvedLang::Ru => "Кратко объясни, что умеет Hermes",
+            ResolvedLang::En => "Briefly explain what Hermes can do",
+            ResolvedLang::De => "Erkläre kurz, was Hermes kann",
+        },
+        "suggestion_2" => match lang {
+            ResolvedLang::Ru => "Проверь состояние проекта",
+            ResolvedLang::En => "Review the project status",
+            ResolvedLang::De => "Projektstatus prüfen",
+        },
+        "suggestion_3" => match lang {
+            ResolvedLang::Ru => "Составь план на день",
+            ResolvedLang::En => "Plan my day",
+            ResolvedLang::De => "Tag planen",
+        },
         "search" => match lang {
             ResolvedLang::Ru => "Поиск",
             ResolvedLang::En => "Search",
@@ -243,6 +268,11 @@ mod tests {
             "sessions",
             "new_session",
             "new_chat",
+            "empty_title",
+            "empty_subtitle",
+            "suggestion_1",
+            "suggestion_2",
+            "suggestion_3",
             "search",
             "skills",
             "tools",

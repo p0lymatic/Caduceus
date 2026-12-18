@@ -1872,6 +1872,70 @@ impl MainWindow {
         *self.inner.last_chat_sig.borrow_mut() = sig;
 
         let msg_count = sess.messages.len();
+        if msg_count == 0 && !sess.is_generating {
+            let lang = resolve_lang(&st.config.language);
+            let empty = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .halign(gtk4::Align::Center)
+                .valign(gtk4::Align::Center)
+                .spacing(10)
+                .margin_top(48)
+                .margin_bottom(48)
+                .css_classes(["empty-state"])
+                .build();
+            let badge = gtk4::Box::builder()
+                .halign(gtk4::Align::Center)
+                .valign(gtk4::Align::Center)
+                .css_classes(["empty-state-badge"])
+                .build();
+            let badge_icon = gtk4::Image::from_icon_name("accessories-text-editor-symbolic");
+            badge_icon.set_pixel_size(26);
+            badge.append(&badge_icon);
+            empty.append(&badge);
+            empty.append(
+                &gtk4::Label::builder()
+                    .label(tr(lang, "empty_title"))
+                    .css_classes(["empty-state-title"])
+                    .build(),
+            );
+            empty.append(
+                &gtk4::Label::builder()
+                    .label(tr(lang, "empty_subtitle"))
+                    .wrap(true)
+                    .justify(gtk4::Justification::Center)
+                    .css_classes(["dim-label", "empty-state-subtitle"])
+                    .build(),
+            );
+            let chips = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .halign(gtk4::Align::Center)
+                .spacing(8)
+                .margin_top(10)
+                .build();
+            for key in ["suggestion_1", "suggestion_2", "suggestion_3"] {
+                let prompt = tr(lang, key).to_string();
+                let chip = gtk4::Button::builder()
+                    .label(&prompt)
+                    .halign(gtk4::Align::Center)
+                    .css_classes(["flat", "empty-suggestion"])
+                    .build();
+                let mw_chip = self.clone();
+                let prompt_c = prompt.clone();
+                chip.connect_clicked(move |_| {
+                    let buf = mw_chip.inner.input_view.buffer();
+                    buf.set_text(&prompt_c);
+                    let end = buf.end_iter();
+                    buf.place_cursor(&end);
+                    mw_chip.inner.input_view.grab_focus();
+                });
+                chips.append(&chip);
+            }
+            empty.append(&chips);
+            container.append(&empty);
+            drop(st);
+            self.scroll_to_bottom_if_enabled();
+            return;
+        }
         for (idx, msg) in sess.messages.iter().enumerate() {
             let is_last = idx + 1 == msg_count;
             match msg.role {

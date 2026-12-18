@@ -525,6 +525,36 @@ popover > contents {
     opacity: 0.62;
 }
 
+.empty-state-badge {
+    background-color: alpha(@accent_bg_color, 0.14);
+    border: 1px solid alpha(@accent_bg_color, 0.28);
+    border-radius: 999px;
+    padding: 14px;
+    color: @accent_color;
+}
+
+.empty-state-title {
+    font-size: 1.45em;
+    font-weight: 700;
+}
+
+.empty-state-subtitle {
+    font-size: 0.95em;
+}
+
+.empty-suggestion {
+    border-radius: 999px;
+    padding: 6px 14px;
+    background-color: alpha(@card_bg_color, 0.72);
+    border: 1px solid @borders;
+    transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.empty-suggestion:hover {
+    background-color: alpha(@accent_bg_color, 0.14);
+    border-color: alpha(@accent_bg_color, 0.42);
+}
+
 .model-picker-btn,
 .instance-btn {
     transition: background-color 140ms ease;
