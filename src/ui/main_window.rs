@@ -2150,7 +2150,7 @@ impl MainWindow {
             }
             *self.inner.streaming_body_box.borrow_mut() = None;
             *self.inner.streaming_thinking_label.borrow_mut() = None;
-    
+
             self.inner.last_chat_sig.borrow_mut().clear();
         };
         let st = self.inner.state.borrow();
@@ -2179,13 +2179,17 @@ impl MainWindow {
                 sess.is_generating,
                 sess.title
             );
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut content = DefaultHasher::new();
             for m in &sess.messages {
+                m.text.hash(&mut content);
+                m.thinking.hash(&mut content);
                 h.push_str(&format!(
                     "|{}:{:?}:{}:{}:{}:{}/{}:{:?}",
                     m.id,
                     m.role,
-                    &m.text,
-                    &m.thinking,
+                    m.text.len(),
+                    m.thinking.len(),
                     m.tools.len(),
                     m.approvals.len(),
                     m.attachments.len(),
@@ -2198,6 +2202,7 @@ impl MainWindow {
                     h.push_str(&format!("{:?}{}", t.status, t.duration_s.unwrap_or(-1.0)));
                 }
             }
+            h.push_str(&format!("|{}", content.finish()));
             h
         };
         if *self.inner.last_chat_sig.borrow() == sig {
