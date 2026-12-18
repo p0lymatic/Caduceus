@@ -80,20 +80,37 @@ impl ToolSource {
         }
     }
 
-    pub(super) fn key(&self) -> String {
+    pub(super) fn key_prefix(&self) -> String {
         format!(
-            "tool-{}:{}:{:016x}:{}:{}:{}:{}",
+            "tool-{}:{}:{:016x}:{}:{}:",
             enc(&self.owner.instance),
             enc(&self.owner.profile),
             self.owner.endpoint_tag,
             enc(&self.session),
             enc(&self.message),
-            self.index,
-            enc(&self.id)
         )
     }
 
-    fn with_current_tool<R>(&self, f: impl FnOnce(&ToolCallItem) -> R) -> Option<R> {
+    pub(super) fn key(&self) -> String {
+        format!("{}{}:{}", self.key_prefix(), self.index, enc(&self.id))
+    }
+
+    pub(super) fn at(&self, index: usize, tool: &ToolCallItem) -> Self {
+        Self {
+            state: self.state.clone(),
+            owner: self.owner.clone(),
+            surface: self.surface,
+            session: self.session.clone(),
+            message: self.message.clone(),
+            index,
+            id: tool.tool_id.clone(),
+        }
+    }
+
+    pub(super) fn with_current_message<R>(
+        &self,
+        f: impl FnOnce(&crate::state::ChatMessage) -> R,
+    ) -> Option<R> {
         let state = self.state.upgrade()?;
         let state = state.try_borrow().ok()?;
         if self.owner != ToolOwner::from_state(&state) {
@@ -106,16 +123,16 @@ impl ToolSource {
         if active != Some(self.session.as_str()) {
             return None;
         }
-        let tool = state
-            .live_sessions
-            .get(&self.session)?
-            .messages
-            .iter()
-            .find(|m| m.id == self.message)?
-            .tools
-            .get(self.index)?;
-        (tool.tool_id == self.id).then(|| f(tool))
+        let msg = state.live_sessions.get(&self.session)?
+            .messages.iter().find(|m| m.id == self.message)?;
+        let tool = msg.tools.get(self.index)?;
+        (tool.tool_id == self.id && msg.role == crate::state::MessageRole::Assistant).then(|| f(msg))
     }
+
+    fn with_current_tool<R>(&self, f: impl FnOnce(&ToolCallItem) -> R) -> Option<R> {
+        self.with_current_message(|msg| f(&msg.tools[self.index]))
+    }
+
 }
 
 #[derive(Clone, Copy)]
@@ -369,7 +386,7 @@ pub(super) fn body(source: &Rc<ToolSource>, l: ResolvedLang, status: &ToolStatus
             copy.update_property(&[gtk4::accessible::Property::Label(copy_label)]);
             let source = source.clone();
             copy.connect_clicked(move |b| {
-                if b.is_mapped() {
+                if b.is_mapped() && b.is_sensitive() {
                     source.with_current_tool(|tool| {
                         if let Some(text) = side.text(tool) {
                             write_copy(b, text);

@@ -8,9 +8,11 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 mod tool_details;
+mod tool_steps;
 #[cfg(test)]
 pub(super) use tool_details::CopyTest as ToolCopyTest;
 pub(super) use tool_details::{ToolSource, ToolSurface};
+pub(super) use tool_steps::{StepDisclosures, ToolSteps};
 pub(super) fn tool_signature(state: &crate::state::AppState, digest: &mut impl std::hash::Hasher) {
     use std::hash::Hash;
     tool_details::ToolOwner::from_state(state).hash(digest);
@@ -341,6 +343,11 @@ impl ToolFocus {
         Some(focused)
     }
 
+    pub fn belongs_to(&self, tool_key: impl FnOnce(&str) -> bool) -> bool {
+        let key = self.key.as_str();
+        tool_key(key.strip_prefix("steps-").unwrap_or(key))
+    }
+
     pub fn restore(&self, container: &impl IsA<gtk4::Widget>) {
         fn find(
             w: &gtk4::Widget,
@@ -358,26 +365,41 @@ impl ToolFocus {
             }
             None
         }
-        if let Some(card) = find(container.as_ref(), &|w| {
-            w.has_css_class("tool-call-card") && w.widget_name() == self.key
-        }) {
+        let matches_key = |key: &str| {
+            find(container.as_ref(), &|w| is_tool_disclosure(w) && w.widget_name() == key)
+        };
+        if let Some(card) = matches_key(self.key.as_str()) {
             if let Some(action) = find(&card, &|w| w.has_css_class(self.action))
-                .or_else(|| find(&card, &|w| w.has_css_class("tool-disclosure")))
+                .or_else(|| card.first_child())
             {
                 action.grab_focus();
+            }
+        } else if let Some(first) = self.key.strip_prefix("steps-").and_then(matches_key) {
+            // A run can dissolve (or join an earlier run) after a live
+            // update. Its original first step is the nearest stable focus.
+            if let Some(button) = first.first_child() {
+                button.grab_focus();
             }
         }
     }
 }
 
-fn focused_tool(container: &impl IsA<gtk4::Widget>) -> Option<(gtk4::Widget, &'static str)> {
+fn is_tool_disclosure(w: &gtk4::Widget) -> bool {
+    w.has_css_class("tool-call-card") || w.has_css_class("tool-steps")
+}
+
+fn tool_focus_widget(container: &impl IsA<gtk4::Widget>) -> Option<gtk4::Widget> {
     let widget = container.root()?.focus()?;
-    if !widget.is_ancestor(container) {
-        return None;
-    }
+    widget.is_ancestor(container).then_some(widget)
+}
+
+fn focused_tool(container: &impl IsA<gtk4::Widget>) -> Option<(gtk4::Widget, &'static str)> {
     let mut action = "tool-disclosure";
-    let mut node = Some(widget);
+    let mut node = tool_focus_widget(container);
     while let Some(w) = node {
+        if w.has_css_class("tool-steps") {
+            return Some((w, "tool-steps-disclosure"));
+        }
         if w.has_css_class("tool-call-card") {
             return Some((w, action));
         }
@@ -392,24 +414,25 @@ fn focused_tool(container: &impl IsA<gtk4::Widget>) -> Option<(gtk4::Widget, &'s
     None
 }
 
-/// Called by the window capture controller before any interrupt/dismiss
-/// shortcut. Escape outside an open, focused card keeps its old meaning.
+/// Escape closes the deepest open disclosure that contains focus. Once an
+/// individual card is closed, Escape from its header can close its group.
+/// Outside a focused disclosure, the window's normal shortcut still wins.
 pub(super) fn collapse_focused_tool(container: &impl IsA<gtk4::Widget>) -> bool {
-    let Some((card, _)) = focused_tool(container) else {
-        return false;
-    };
-    let (Some(header), Some(revealer)) = (
-        card.first_child().and_downcast::<gtk4::Button>(),
-        card.last_child().and_downcast::<gtk4::Revealer>(),
-    ) else {
-        return false;
-    };
-    if revealer.reveals_child() {
-        header.emit_clicked();
-        true
-    } else {
-        false
+    let mut node = tool_focus_widget(container);
+    while let Some(w) = node {
+        if is_tool_disclosure(&w) {
+            let header = w.first_child().and_downcast::<gtk4::Button>();
+            let revealer = w.last_child().and_downcast::<gtk4::Revealer>();
+            if let (Some(header), Some(revealer)) = (header, revealer) {
+                if revealer.reveals_child() {
+                    header.emit_clicked();
+                    return true;
+                }
+            }
+        }
+        node = w.parent();
     }
+    false
 }
 
 pub fn build_thinking_card(

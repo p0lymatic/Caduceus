@@ -21,9 +21,8 @@ use crate::ui::skills;
 use crate::ui::tools;
 use crate::ui::welcome;
 use crate::ui::widgets::{
-    attachment_thumbnail, build_thinking_card_with_label, build_tool_card, collapse_focused_tool,
-    new_expanded_cards, tool_fingerprint, tool_signature, ExpandedCards, ToolFocus, ToolSource,
-    ToolSurface,
+    attachment_thumbnail, build_thinking_card_with_label, collapse_focused_tool, new_expanded_cards,
+    tool_fingerprint, tool_signature, ExpandedCards, StepDisclosures, ToolFocus, ToolSteps,
 };
 use base64::Engine;
 use chrono::{DateTime, Local, TimeZone};
@@ -137,6 +136,7 @@ struct MainWindowInner {
     slash_popover: RefCell<Option<gtk4::Popover>>,
     slash_list: RefCell<Option<gtk4::ListBox>>,
     expanded_cards: ExpandedCards,
+    step_disclosures: StepDisclosures,
     prompts: super::prompts::Cards,
     last_chat_sig: RefCell<String>,
     last_sessions_sig: RefCell<String>,
@@ -833,6 +833,7 @@ impl MainWindow {
             slash_popover: RefCell::new(None),
             slash_list: RefCell::new(None),
             expanded_cards: new_expanded_cards(),
+            step_disclosures: StepDisclosures::default(),
             prompts: Default::default(),
             last_chat_sig: RefCell::new(String::new()),
             last_sessions_sig: RefCell::new(String::new()),
@@ -3059,22 +3060,15 @@ impl MainWindow {
                         row.append(&card);
                     }
 
-                    for (index, tool) in msg.tools.iter().enumerate() {
-                        let source = ToolSource::new(
-                            &self.inner.state,
-                            ToolSurface::Chat,
-                            &sid,
-                            &msg.id,
-                            index,
-                            &tool.tool_id,
-                        );
-                        row.append(&build_tool_card(
-                            tool,
-                            lang,
-                            source,
-                            &self.inner.expanded_cards,
-                        ));
-                    }
+                    ToolSteps {
+                        state: &self.inner.state,
+                        session: &sid,
+                        message: msg,
+                        lang,
+                        expanded: &self.inner.expanded_cards,
+                        steps: &self.inner.step_disclosures,
+                        previous_focus: tool_focus.as_ref(),
+                    }.append(&row);
 
                     let body_box = gtk4::Box::builder()
                         .orientation(gtk4::Orientation::Vertical)
