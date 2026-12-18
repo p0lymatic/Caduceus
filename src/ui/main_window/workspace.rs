@@ -271,7 +271,11 @@ impl MainWindow {
             });
         // Closing emits a signal that also removes that dialog's registration.
         for dialog in stale {
-            dialog.force_close();
+            // Run the ordinary close transition and keep the dialog alive
+            // until GTK has unwound the current signal/frame.
+            dialog.set_can_close(true);
+            dialog.close();
+            glib::idle_add_local_once(move || drop(dialog));
         }
         self.inner
             .inspector

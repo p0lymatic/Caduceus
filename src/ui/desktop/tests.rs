@@ -210,6 +210,18 @@ async fn mock(
             json!({"branch":"outdated-fixture","changed":19,"files":[]})
         }
 
+        ("GET", "/api/git/status") if path=="/home/agent/track-race" => {
+            let tracked=requests.lock().unwrap().iter().any(|(_,u,_)|u.starts_with("/api/git/review/diff?path=%2Fhome%2Fagent%2Ftrack%2Drace"));
+            json!({"branch":"overhaul","changed":1,"files":[
+                {"path":"racy.txt","staged":tracked,"unstaged":!tracked,"untracked":!tracked,"conflicted":false}
+            ]})
+        }
+        ("GET", "/api/git/review/list") if path=="/home/agent/track-race" => json!({"base":null,"files":[
+            {"path":"racy.txt","status":"?","staged":false}
+        ]}),
+        ("GET", "/api/git/review/diff") if path=="/home/agent/track-race" => json!({
+            "diff":"diff --git a/racy b/racy\nnew file mode 100644\n--- /dev/null\n+++ b/racy\n+Not confirmed"
+        }),
         ("GET", "/api/git/status") if path=="/home/agent/clean-git" => json!({"branch":"clean","changed":0,"files":[]}),
         ("GET", "/api/git/status") => {
             json!({"branch":"overhaul","ahead":1,"behind":0,"changed":6,"files":[
@@ -398,7 +410,13 @@ async fn workspace_flows(
     assert_eq!(send_counts() - before, 4);
     click(rail, "Рабочее дерево · all-add-stale.txt");
     let refused = win.visible_dialog().unwrap();
-    wait_for(|| visible_label(&refused, "Состояние Git изменилось. Обновите просмотр.")).await;
+    wait_for(|| {
+        visible_label(
+            &refused,
+            "Шлюз не подтвердил точный diff. Обновите просмотр.",
+        )
+    })
+    .await;
     assert!(diff_text(&refused).is_none());
     refused.close();
     settle().await;
@@ -461,8 +479,6 @@ async fn workspace_flows(
     wait_for(|| visible_label(rail, MIXED_PATH)).await;
     click(rail, &format!("В индексе · {MIXED_PATH}"));
     wait_for(|| diff_ready("+Index fixture")).await;
-    settle().await;
-    shot(mw, "review-index-diff");
     let original = mw.active_id().unwrap();
     let st = mw.state();
     st.borrow_mut()
@@ -579,6 +595,17 @@ async fn workspace_flows(
         click(rail, "Закрыть панель");
         settle().await;
     }
+    select("track-race", "/home/agent/track-race");
+    click(&strip, "Изменения Git");
+    wait_for(|| visible_label(rail, "Новые файлы")).await;
+    click(rail, "Новые файлы · racy.txt");
+    let raced = win.visible_dialog().expect("untracked preview");
+    wait_for(|| visible_label(&raced, "Состояние Git изменилось. Обновите просмотр.")).await;
+    assert!(diff_text(&raced).is_none());
+    raced.close();
+    settle().await;
+    click(rail, "Закрыть панель");
+    settle().await;
     select("no-diff", "/home/agent/no-diff");
     click(&strip, "Изменения Git");
     wait_for(|| visible_label(rail, "В индексе")).await;

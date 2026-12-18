@@ -297,6 +297,12 @@ fn stale(l: Lang) -> &'static str {
     )
 }
 
+#[derive(Default)]
+struct Preview {
+    selected: Cell<u64>,
+    dialog: std::cell::RefCell<glib::WeakRef<adw::Dialog>>,
+}
+
 enum Snapshot {
     NoRepo,
     Review {
@@ -323,7 +329,7 @@ pub(super) fn show(p: &Page, cwd: String, backend: &str) {
     let mut p = p.clone();
     p.loading_label = Some(p.l.t("Проверяю Git…", "Checking Git…", "Git wird geprüft…"));
     let workspace = p.clone();
-    let preview = Rc::new(std::cell::RefCell::new(glib::WeakRef::<adw::Dialog>::new()));
+    let preview = Rc::new(Preview::default());
     p.load_typed(
         move |api| {
             let cwd = cwd.clone();
@@ -377,11 +383,7 @@ fn display_path(path: &str) -> String {
         .collect()
 }
 
-fn draw(
-    p: &Page,
-    snapshot: &Snapshot,
-    preview: &Rc<std::cell::RefCell<glib::WeakRef<adw::Dialog>>>,
-) {
+fn draw(p: &Page, snapshot: &Snapshot, preview: &Rc<Preview>) {
     let l = p.l;
     let Snapshot::Review {
         root,
@@ -580,18 +582,28 @@ fn exact_patch(side: Side, value: &str, l: Lang) -> Result<()> {
     if (side == Side::Worktree && all_add)
         || (side == Side::Untracked && !value.trim().is_empty() && !all_add)
     {
+        return Err(l
+            .t(
+                "Шлюз не подтвердил точный diff. Обновите просмотр.",
+                "The gateway did not confirm an exact diff. Refresh review.",
+                "Das Gateway hat kein genaues Diff bestätigt. Aktualisiere die Ansicht.",
+            )
+            .into());
+    }
+    Ok(())
+}
+
+async fn confirm_side(api: &Api, root: &str, path: &str, side: Side, l: Lang) -> Result<()> {
+    let status = api
+        .get(&format!("/api/git/status?path={}", enc(root)))
+        .await?;
+    if !status_rows(&status)?.get(path).is_some_and(|f| f.has(side)) {
         return Err(stale(l).into());
     }
     Ok(())
 }
 
-fn open_diff(
-    read: &Read,
-    root: &str,
-    path: &str,
-    side: Side,
-    preview: &Rc<std::cell::RefCell<glib::WeakRef<adw::Dialog>>>,
-) {
+fn open_diff(read: &Read, root: &str, path: &str, side: Side, preview: &Rc<Preview>) {
     let parent = &read.page;
     let l = parent.l;
     if let Err(message) = read.ensure() {
@@ -601,11 +613,15 @@ fn open_diff(
     let Some(route) = side.endpoint(root, path) else {
         return;
     };
-    if let Some(old) = preview.borrow().upgrade() {
-        old.force_close();
+    let selection = preview.selected.get().wrapping_add(1);
+    preview.selected.set(selection);
+    if let Some(old) = preview.dialog.borrow().upgrade() {
+        old.close();
+        glib::idle_add_local_once(move || drop(old));
     }
     let mut p = parent.child(&format!("{} · {}", side.title(l), display_path(path)));
-    preview.replace(p.dialog.clone());
+    preview.dialog.replace(p.dialog.clone());
+    let preview = preview.clone();
     p.loading_label = Some(l.t("Загружаю diff…", "Loading diff…", "Diff wird geladen…"));
     let child = p.clone();
     let (review, root, path) = (read.clone(), root.to_owned(), path.to_owned());
@@ -619,11 +635,12 @@ fn open_diff(
                 path.clone(),
             );
             let child_serial = child.serial.get();
+            let preview = preview.clone();
             async move {
                 let ensure = || -> Result<()> {
                     review.ensure()?;
                     child.require_workspace()?;
-                    if child.serial.get() != child_serial {
+                    if child.serial.get() != child_serial || preview.selected.get() != selection {
                         return Err(stale(l).into());
                     }
                     Ok(())
@@ -632,16 +649,8 @@ fn open_diff(
                 workspace::check_file_scope(&api, l, &root, "local").await?;
                 ensure()?;
                 if matches!(side, Side::Worktree | Side::Untracked) {
-                    let status = api
-                        .get(&format!("/api/git/status?path={}", enc(&root)))
-                        .await?;
+                    confirm_side(&api, &root, &path, side, l).await?;
                     ensure()?;
-                    if !status_rows(&status)?
-                        .get(path.as_str())
-                        .is_some_and(|f| f.has(side))
-                    {
-                        return Err(stale(l).into());
-                    }
                 }
                 let result = if side == Side::Combined {
                     api.get(&route).await?
@@ -661,6 +670,13 @@ fn open_diff(
                     .as_str()
                     .ok_or("Invalid Hermes Git diff response")?;
                 exact_patch(side, value, l)?;
+                if side == Side::Untracked && !value.trim().is_empty() {
+                    // The false endpoint can synthesize an all-add even
+                    // after this path became tracked. Verify both sides of
+                    // the read; Hermes does not provide an atomic revision.
+                    confirm_side(&api, &root, &path, side, l).await?;
+                    ensure()?;
+                }
                 Ok(value.to_owned())
             }
         },

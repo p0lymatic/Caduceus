@@ -104,7 +104,9 @@ Hermes reports the destination of a rename but does not supply its original
 path in this read contract. The destination can be reviewed and is marked as
 such. An untracked file is shown as additions. If Hermes' tracked worktree
 endpoint falls back to an entire-file addition after changes moved, that
-ambiguous patch is not displayed as an exact tracked diff.
+ambiguous patch is not displayed as an exact tracked diff. Untracked
+classification is checked before and after a non-empty diff; this is not an
+atomic filesystem snapshot.
 
 Older gateways only enter the separately marked combined HEAD comparison when
 their authenticated endpoint responds with the standard route-not-found
