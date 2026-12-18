@@ -21,6 +21,8 @@ No Electron, no X11 workarounds, and no simulated mouse or keyboard input. Caduc
 - **Get to a prompt quickly:** open Spotlight from a keyboard shortcut, send a prompt, attach a desktop screenshot, and move the conversation into the main window when you need more room.
 - **Connect the way you work:** use Hermes Agent or OpenClaw over WebSocket, or launch a local ACP-compatible agent.
 - **Manage your agent setup:** choose providers and models, use slash commands, and manage skills, tools, and plugins supported by the connected agent.
+- **Use native Hermes Desktop workflows:** discover and download chat artifacts, configure capabilities, explore the star map, and inspect workspace files or Git diffs without leaving GTK.
+- **Dictate and listen:** optionally record with PipeWire, transcribe through Hermes, and review the result before inserting it into the draft. Replies can be synthesized and played in GTK.
 - **Point things out on screen:** let an agent highlight a screen location through Caduceus's built-in MCP overlay. Screen capture uses the desktop portal.
 - **Make it yours:** follow the system GTK theme, choose appearance options in Settings, or add custom styles in `~/.config/caduceus/style.css`.
 
@@ -30,7 +32,7 @@ No Electron, no X11 workarounds, and no simulated mouse or keyboard input. Caduc
 - Rust toolchain with Cargo
 - A running Hermes Agent or OpenClaw WebSocket gateway, or a local ACP-compatible agent
 
-The app is designed for GNOME on Wayland. The screenshot feature relies on the desktop screenshot portal.
+The app is designed for GNOME on Wayland. The screenshot feature relies on the desktop screenshot portal. Voice capture needs PipeWire's `pw-record`; playback needs a GTK media backend. For the scope of the native port and test commands, see [Hermes Desktop → GTK](docs/hermes-desktop-port.md).
 
 ### Install build dependencies
 
@@ -116,6 +118,8 @@ Spotlight is a compact prompt window that can be toggled with `caduceus --spotli
 | `Ctrl+S` | Toggle screenshot attachment |
 | `Ctrl+L` | Start a fresh Spotlight conversation |
 | `Ctrl+O` | Open the conversation in the main window |
+| `Ctrl+,` | Open the presets and design editor menu |
+| `Alt+1`…`Alt+7` | Switch to a built-in design |
 
 ## Run in the background
 

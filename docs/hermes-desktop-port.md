@@ -1,55 +1,52 @@
 # Hermes Desktop → GTK
 
-Reference: official `NousResearch/hermes-agent`, `apps/desktop` (existing local
-checkout at `~/.hermes/hermes-agent`). The supplied screenshots define the visual
-direction; current upstream routes define the feature inventory. This document
-tracks implementation, not a claim of feature parity.
+Reference: official `NousResearch/hermes-agent`, `apps/desktop`, checked against
+installed source at revision `a6d60eda2a`. This is a GTK implementation of the
+documented workflows, not an Electron wrapper or a claim of full parity.
 
-## Constraints
+## Implemented
 
-- Preserve the Caduceus composer arrangement and attachment workflow.
-- Keep classic Caduceus selectable; switching must preserve the active chat and draft.
-- Native GTK widgets, localized in Russian, English and German.
-- Cursor-safe testing: no global pointer or keyboard injection.
-- Small commits; real functionality behind navigation entries.
+| Area | Native workflow |
+| --- | --- |
+| Chat | Desktop and Classic shells share the original composer, attachments, drafts, model picker, streaming, thinking, tools, approvals and clarification cards. |
+| Navigation | Full-width status strip, responsive sidebars, workspace/project grouping, Ctrl+K, archive, search, pins and history. |
+| Sessions | Codex/Claude/JSON imports with preview, durable row history, branches and revision-checked edits. |
+| Operations | Scheduled jobs, templates, run history, inbox, platform settings, pairing, webhooks, profiles, agents, logs, metrics and update checks. |
+| Spotlight | Seven presets in both themes; Ctrl+, or the leading icon opens the chooser and native design editor. Three-state local preview, named preset copies, rename/reset/delete, and TOML import/export; Apply changes the existing window without discarding the draft. |
+| Artifacts | Searchable, type-filtered index of saved replies on the active profile; gateway-authenticated text and raster preview, safe links, source chat, and bounded export. Text/HTML/SVG sources generated in a chat are also available as versioned previews in the inspector. |
+| Capabilities | Native Skills, Toolsets, Connectors and Plugins views. Skill source/lock/enable, available toolset settings, MCP add/test/enable/remove, and agent plugin toggles via canonical keys. |
+| Inspector | Toggleable right rail with model/context, recent operations, workspace files, Git changes, voice and exports. Local/SSH directories are browsable only when the gateway profile still matches the session's terminal backend. Git status/diff is read-only and requires a host-local workspace. |
+| Voice | Explicit PipeWire recording, profile-scoped transcription, review then insert into the original draft, and GTK playback controls for synthesized replies. No automatic recording or submission. |
+| Star map | Interactive GTK graph, time filter and searchable accessible list of skills/memories, with scoped detail, edit and delete. |
 
-## Implemented foundation
+## QA and safety
 
-- Persisted `appearance.ui_style`: `hermes` / `classic`.
-- Live interface selection in Appearance preferences.
-- Scoped desktop navigation and transcript styling.
-- Named navigation actions for new session, skills and tools.
-- Per-instance pinned conversations via the session context menu.
-- Markdown transcript export and assistant code preview, copy and save.
-- Searchable command palette (Ctrl+K); Enter invokes first match, Escape closes.
-- Existing chat streaming, tool/thinking details, approvals, model picker,
-  attachments, session search and backend selection are shared by both shells.
+`cargo test --locked` exercises parsers, scope and protocol invariants. Run
+`bash scripts/test-desktop.sh` for the GUI suite; it starts a private Wayland
+compositor, D-Bus session and XDG directories. It uses fake gateway responses
+and a synthetic audio fixture. Tests do not move the cursor, inject global
+input, record the physical microphone, or use live accounts. An optional
+`disposable_gateway` test is reserved for a loopback gateway under a throwaway
+Hermes home and validates the real session/file/capability protocol.
 
-## Native workflows added
+The app never interprets a gateway file path as an app-local file. External
+links are opened only on explicit request; HTML/SVG/code previews use source
+text rather than executing untrusted content. Changes are pinned to the
+gateway connection and profile from which the view was opened.
 
-- Full-width status strip, title menu, responsive sidebar, collapsible history,
-  Shift-click pins, project folders, archive, message search and chat branches.
-- Gateway grants, scoped RPC, revision-checked session edits and per-chat drafts.
-- Scheduled jobs, templates, run history, inbox, platform settings, pairing and webhooks.
-- Profiles, additional windows, agent activity, steer controls and process logs.
-- Command center, usage charts, logs, maintenance actions and update checks.
+## Not yet equivalent to upstream
 
-The private GTK run in `scripts/test-desktop.sh` uses fixture data. The separate
-ignored `disposable_gateway` test exercises session edits against an isolated
-Hermes home. Neither test establishes full parity with the upstream app.
+- Full provider onboarding/OAuth and every Skills/Plugins catalog install/update flow.
+- Loading Electron/JavaScript desktop contributions or providing an embedded browser,
+  active HTML previews, host terminal, all worktree/Git mutations, or per-session
+  container directory listing.
+- Streaming/live voice conversations, VAD and upstream's real-time provider modes.
+- All canonical chat recovery, regeneration and message editing cases, platform
+  combinations, and large-session/localization coverage.
 
-## Remaining work
-
-- Finish the canonical chat protocol, approvals, clarifications, recovery,
-  message editing, regeneration and keyboard navigation.
-- Unified capabilities management, provider setup, memory and preferences.
-- Right inspector, gateway artifacts, previews, file management, Git and terminal.
-- Voice input/output, session import, starmap and contributed extension pages.
-- Broader QA across languages, large sessions and backend types, then installation.
-
-Before each backend feature, inspect the matching upstream route and shared API
-contract, then compare it with the installed gateway. Account for unsupported
-operations explicitly instead of displaying successful empty results.
+Before adding a gateway operation, inspect the matching upstream contract and
+compare it with the installed runtime. An unsupported endpoint should surface
+an explicit error, not a successful empty result.
 
 ## Display type
 
