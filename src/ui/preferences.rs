@@ -339,9 +339,11 @@ pub fn open_preferences(
     win.add(&hermes_page);
 
     let hermes_loading = Rc::new(RefCell::new(false));
+    let extra_hermes_rows: Rc<RefCell<Vec<gtk4::Widget>>> = Rc::new(RefCell::new(Vec::new()));
     let sync_hermes = {
         let state = state.clone();
         let hl = hermes_loading.clone();
+        let extra_rows = extra_hermes_rows.clone();
         let hm = h_model_row.clone();
         let hp = h_provider_row.clone();
         let h_extra = h_extra_group.clone();
@@ -418,7 +420,7 @@ pub fn open_preferences(
             {
                 hc.set_text(cwd);
             }
-            rebuild_extra_hermes_rows(&h_extra, &cfg_val, tx_extra.clone());
+            rebuild_extra_hermes_rows(&h_extra, &extra_rows, &cfg_val, tx_extra.clone());
             *hl.borrow_mut() = false;
         })
     };
@@ -687,6 +689,7 @@ pub fn open_preferences(
 /// row sends `config.set` with the dotted path Hermes reported.
 fn rebuild_extra_hermes_rows(
     group: &adw::PreferencesGroup,
+    extra_rows: &Rc<RefCell<Vec<gtk4::Widget>>>,
     cfg: &serde_json::Value,
     ui_tx: async_channel::Sender<UiCommand>,
 ) {
@@ -735,8 +738,12 @@ fn rebuild_extra_hermes_rows(
         }
     }
 
-    while let Some(c) = group.first_child() {
-        group.remove(&c);
+    // Only remove rows we added ourselves. `first_child()` points at
+    // AdwPreferencesGroup's internal container, and passing that to
+    // `remove()` is a no-op that logs a critical warning forever.
+    let old_rows = std::mem::take(&mut *extra_rows.borrow_mut());
+    for row in old_rows {
+        group.remove(&row);
     }
 
     let mut leaves = Vec::new();
@@ -758,6 +765,7 @@ fn rebuild_extra_hermes_rows(
                     });
                 });
                 group.add(&row);
+                extra_rows.borrow_mut().push(row.upcast());
             }
             serde_json::Value::Number(n) => {
                 let row = adw::EntryRow::builder()
@@ -782,6 +790,7 @@ fn rebuild_extra_hermes_rows(
                     });
                 });
                 group.add(&row);
+                extra_rows.borrow_mut().push(row.upcast());
             }
             serde_json::Value::String(text) => {
                 let row = adw::EntryRow::builder().title(&path_key).text(text).build();
@@ -794,6 +803,7 @@ fn rebuild_extra_hermes_rows(
                     });
                 });
                 group.add(&row);
+                extra_rows.borrow_mut().push(row.upcast());
             }
             _ => {}
         }
