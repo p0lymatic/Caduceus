@@ -112,6 +112,29 @@ impl MainWindow {
                 raw_bytes: vec![],
             });
         }
+        assert!(self.inner.attachment_disclosure.is_visible());
+        assert_eq!(
+            self.inner.attachment_disclosure.label().as_deref(),
+            Some("Ещё вложения: 2")
+        );
+        let strip = &self.inner.attachments_strip;
+        assert!(strip.child_at_index(1).is_some() && strip.child_at_index(2).is_none());
+        self.inner.attachment_disclosure.emit_clicked();
+        assert!(strip.child_at_index(3).is_some() && strip.child_at_index(4).is_none());
+        let fourth = strip
+            .child_at_index(3)
+            .unwrap()
+            .child()
+            .unwrap()
+            .downcast::<gtk4::Box>()
+            .unwrap()
+            .last_child()
+            .unwrap()
+            .downcast::<gtk4::Button>()
+            .unwrap();
+        assert!(fourth.tooltip_text().unwrap().contains("attachment-3"));
+        self.inner.attachment_disclosure.emit_clicked();
+        assert!(strip.child_at_index(2).is_none());
         input.set_text("сохрани черновик");
         for (width, h) in [(410, 640), (550, 630), (768, 680), (1100, 740), (410, 640)] {
             self.window.set_default_size(width, h);

@@ -618,6 +618,7 @@ popover > contents {
 .composer-placeholder { color: alpha(@window_fg_color, 0.78); }
 .rail-action { padding: 6px 8px; }
 .rail-action:disabled { opacity: 0.62; }
+.attachment-disclosure { min-height: 20px; padding: 1px 6px; }
 .composer-note { color: @window_fg_color; margin: 3px 8px; }
 .gateway-notice { padding: 8px 12px; border-left: 2px solid alpha(@accent_color, 0.55); background: alpha(@window_fg_color, 0.035); }
 .desktop-navigation button.current-destination { background-color: alpha(@accent_color, 0.14); color: @accent_color; }

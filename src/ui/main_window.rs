@@ -106,6 +106,8 @@ struct MainWindowInner {
     auto_scroll: RefCell<bool>,
     attachments_strip: gtk4::FlowBox,
     attachment_notice: gtk4::Label,
+    attachment_disclosure: gtk4::Button,
+    attachments_expanded: std::cell::Cell<bool>,
     attachments_scroll: gtk4::ScrolledWindow,
     pending_attachments: RefCell<Vec<Attachment>>,
     input_scroll: gtk4::ScrolledWindow,
@@ -475,6 +477,11 @@ impl MainWindow {
             .column_spacing(4)
             .row_spacing(2)
             .build();
+        let attachment_disclosure = gtk4::Button::builder()
+            .halign(gtk4::Align::Start)
+            .css_classes(["flat", "caption", "attachment-disclosure"])
+            .visible(false)
+            .build();
         let attachment_notice = gtk4::Label::builder()
             .xalign(0.)
             .wrap(true)
@@ -510,6 +517,7 @@ impl MainWindow {
             .css_classes(["composer-box"])
             .build();
         composer_box.append(&attachments_scroll);
+        composer_box.append(&attachment_disclosure);
         composer_box.append(&attachment_notice);
 
         let add_menu_btn = gtk4::Button::builder()
@@ -786,6 +794,8 @@ impl MainWindow {
             auto_scroll: RefCell::new(true),
             attachments_strip,
             attachment_notice,
+            attachment_disclosure,
+            attachments_expanded: Default::default(),
             attachments_scroll,
             pending_attachments: RefCell::new(Vec::new()),
             input_scroll,
@@ -834,6 +844,16 @@ impl MainWindow {
                 let w = MainWindow { inner, window };
                 w.cancel_opening();
                 w.inner.input_view.grab_focus();
+            }
+        });
+        let weak = Rc::downgrade(&mw.inner);
+        let win = mw.window.downgrade();
+        mw.inner.attachment_disclosure.connect_clicked(move |_| {
+            if let (Some(inner), Some(window)) = (weak.upgrade(), win.upgrade()) {
+                inner
+                    .attachments_expanded
+                    .set(!inner.attachments_expanded.get());
+                MainWindow { inner, window }.refresh_attachments_strip();
             }
         });
         let style = adw::StyleManager::default();
@@ -1077,6 +1097,7 @@ impl MainWindow {
         self.refresh_appearance();
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
         self.inner.status.translate(lang);
+        self.refresh_attachments_strip();
         self.inner
             .opening_banner
             .set_button_label(Some(tr(lang, "cancel")));
@@ -1715,7 +1736,38 @@ impl MainWindow {
         self.inner.attachments_scroll.set_visible(!atts.is_empty());
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
 
-        for att in atts.iter() {
+        // A clipped third row used to be the only indication that more files
+        // were attached. Start with two whole chips and an exact count; every
+        // file (and its own Remove) remains reachable without losing the draft.
+        let count = atts.len();
+        if count <= 2 {
+            self.inner.attachments_expanded.set(false);
+        }
+        let expanded = self.inner.attachments_expanded.get();
+        let more = &self.inner.attachment_disclosure;
+        more.set_visible(count > 2);
+        more.update_state(&[gtk4::accessible::State::Expanded(Some(expanded))]);
+        let label = if expanded {
+            format!(
+                "{} · {count}",
+                lang.t(
+                    "Свернуть вложения",
+                    "Collapse attachments",
+                    "Anhänge einklappen"
+                )
+            )
+        } else {
+            format!(
+                "{}: {}",
+                lang.t("Ещё вложения", "More attachments", "Weitere Anhänge"),
+                count.saturating_sub(2)
+            )
+        };
+        more.set_label(&label);
+        self.inner
+            .attachments_scroll
+            .set_max_content_height(if expanded { 140 } else { 100 });
+        for att in atts.iter().take(if expanded { count } else { 2 }) {
             let chip = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Horizontal)
                 .spacing(6)
@@ -2736,6 +2788,7 @@ impl MainWindow {
         let next = drafts.remove(&key).unwrap_or_default();
         drop(drafts);
         self.inner.pending_attachments.replace(next.attachments);
+        self.inner.attachments_expanded.set(false);
         buf.set_text(&next.text);
         buf.place_cursor(&buf.iter_at_offset(next.cursor));
         self.hide_slash_popover();
