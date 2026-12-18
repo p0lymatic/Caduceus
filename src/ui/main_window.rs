@@ -388,16 +388,15 @@ impl MainWindow {
             .wrap_mode(gtk4::WrapMode::WordChar)
             .accepts_tab(false)
             .hexpand(true)
-            .top_margin(3)
-            .bottom_margin(3)
+            .top_margin(7)
+            .bottom_margin(7)
             .left_margin(8)
             .right_margin(8)
             .build();
-        // Placeholder is vertically centered in the input area, exactly
-        // like the text line itself: the TextView uses symmetric 2px
-        // top/bottom margins, so its single line sits centered in the
-        // input-area height, and the label is center-aligned into the
-        // same area (same left inset as the TextView).
+        // Placeholder is centered in the same 32px input area as the
+        // TextView: the 18px line plus symmetric 7px top/bottom margins
+        // fills the area, so the label's centered baseline lines up with
+        // the first input line (same left inset too).
         let input_placeholder = gtk4::Label::builder()
             .label(tr(lang, "message_placeholder"))
             .halign(gtk4::Align::Start)
@@ -414,7 +413,7 @@ impl MainWindow {
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
             .propagate_natural_height(true)
-            .min_content_height(24)
+            .min_content_height(32)
             .max_content_height(comp_max_h)
             .hexpand(true)
             .child(&input_overlay)
