@@ -5,16 +5,17 @@ use crate::state::{AppState, ConnectionStatus, UiCommand};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 thread_local! {
-    static ACTIVE_HERMES_SYNC: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    static ACTIVE_HERMES_SYNC: RefCell<Option<(u64, Rc<dyn Fn()>)>> = const { RefCell::new(None) };
+    static NEXT_SYNC_ID: Cell<u64> = const { Cell::new(1) };
 }
 
 pub fn notify_hermes_config_loaded() {
     ACTIVE_HERMES_SYNC.with(|c| {
-        if let Some(cb) = c.borrow().as_ref() {
+        if let Some((_, cb)) = c.borrow().as_ref() {
             cb();
         }
     });
@@ -99,26 +100,39 @@ fn json_path<'a>(val: &'a serde_json::Value, path: &str) -> Option<&'a serde_jso
 }
 
 pub fn open_preferences(
-    parent: &adw::ApplicationWindow,
+    parent: &impl IsA<gtk4::Window>,
     state: Rc<RefCell<AppState>>,
     ui_tx: async_channel::Sender<UiCommand>,
 ) {
+    open_preferences_inner(parent, state, ui_tx, None, None, None);
+}
+
+fn open_preferences_inner(
+    parent: &impl IsA<gtk4::Window>,
+    state: Rc<RefCell<AppState>>,
+    ui_tx: async_channel::Sender<UiCommand>,
+    initial_page: Option<String>,
+    initial_width: Option<i32>,
+    initial_height: Option<i32>,
+) {
+    let parent_win: gtk4::Window = parent.clone().upcast();
     let cfg = state.borrow().config.clone();
     let lang = resolve_lang(&cfg.language);
     let active_inst = cfg.active_instance();
 
     let win = adw::PreferencesWindow::builder()
-        .transient_for(parent)
+        .transient_for(&parent_win)
         .modal(true)
         .title(tr(lang, "settings"))
-        .default_width(640)
-        .default_height(700)
+        .default_width(initial_width.filter(|w| *w > 0).unwrap_or(640))
+        .default_height(initial_height.filter(|h| *h > 0).unwrap_or(700))
         .build();
 
     let hermes_loading = Rc::new(RefCell::new(false));
 
     // ── Page 1: Подключение ──────────────────────────────────────────────────
     let conn_page = adw::PreferencesPage::builder()
+        .name("connection")
         .title(tr(lang, "connection"))
         .icon_name("network-server-symbolic")
         .build();
@@ -235,6 +249,7 @@ pub fn open_preferences(
 
     // ── Page 2: Внешний вид ──────────────────────────────────────────────────
     let app_page = adw::PreferencesPage::builder()
+        .name("appearance")
         .title(tr(lang, "appearance"))
         .icon_name("starred-symbolic")
         .build();
@@ -388,6 +403,7 @@ pub fn open_preferences(
 
     // ── Page 3: Hermes ───────────────────────────────────────────────────────
     let hermes_page = adw::PreferencesPage::builder()
+        .name("hermes")
         .title("Hermes")
         .icon_name("emblem-system-symbolic")
         .build();
@@ -576,6 +592,9 @@ pub fn open_preferences(
     win.add(&conn_page);
     win.add(&app_page);
     win.add(&hermes_page);
+    if let Some(page) = initial_page.as_deref() {
+        win.set_visible_page_name(page);
+    }
 
     let sync_hermes = {
         let state = state.clone();
@@ -686,7 +705,12 @@ pub fn open_preferences(
         })
     };
 
-    ACTIVE_HERMES_SYNC.with(|c| *c.borrow_mut() = Some(sync_hermes.clone()));
+    let sync_id = NEXT_SYNC_ID.with(|c| {
+        let id = c.get();
+        c.set(id + 1);
+        id
+    });
+    ACTIVE_HERMES_SYNC.with(|c| *c.borrow_mut() = Some((sync_id, sync_hermes.clone())));
     sync_hermes();
     let _ = ui_tx.send_blocking(UiCommand::FetchHermesConfig);
 
@@ -791,9 +815,14 @@ pub fn open_preferences(
         }
     });
 
+    let win_weak = win.downgrade();
+    let parent_weak = parent_win.downgrade();
+
     let save_and_notify = {
         let state = state.clone();
         let ui_tx = ui_tx.clone();
+        let win_weak = win_weak.clone();
+        let parent_weak = parent_weak.clone();
         let ws_row = ws_row.clone();
         let token_row = token_row.clone();
         let acp_cmd_row = acp_cmd_row.clone();
@@ -823,7 +852,8 @@ pub fn open_preferences(
         let comp_max_h_row = comp_max_h_row.clone();
 
         Rc::new(move |reconnect: bool| {
-            let new_cfg = {
+            let old_lang = resolve_lang(&state.borrow().config.language);
+            let (new_cfg, lang_changed) = {
                 let mut st = state.borrow_mut();
                 let active_id = st.config.hermes.active_instance_id.clone();
                 let new_url = normalize_ws_url(&ws_row.text());
@@ -888,7 +918,8 @@ pub fn open_preferences(
                 if let Err(err) = st.config.save() {
                     tracing::warn!("Failed to save config: {err}");
                 }
-                st.config.clone()
+                let new_lang = resolve_lang(&st.config.language);
+                (st.config.clone(), new_lang != old_lang)
             };
             let cmd = if reconnect {
                 UiCommand::Reconnect(new_cfg)
@@ -896,6 +927,33 @@ pub fn open_preferences(
                 UiCommand::UpdateConfig(new_cfg)
             };
             let _ = ui_tx.send_blocking(cmd);
+
+            if lang_changed {
+                let state_next = state.clone();
+                let tx_next = ui_tx.clone();
+                let win_weak = win_weak.clone();
+                let parent_weak = parent_weak.clone();
+                gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(0), move || {
+                    crate::i18n::notify_language_changed();
+                    let (Some(win_ref), Some(parent_ref)) =
+                        (win_weak.upgrade(), parent_weak.upgrade())
+                    else {
+                        return;
+                    };
+                    let page = win_ref.visible_page_name().map(|s| s.to_string());
+                    let width = win_ref.width();
+                    let height = win_ref.height();
+                    open_preferences_inner(
+                        &parent_ref,
+                        state_next,
+                        tx_next,
+                        page,
+                        Some(width),
+                        Some(height),
+                    );
+                    win_ref.close();
+                });
+            }
         })
     };
 
@@ -938,7 +996,12 @@ pub fn open_preferences(
     wire_change!(comp_max_h_row, connect_value_notify);
 
     win.connect_close_request(move |_| {
-        ACTIVE_HERMES_SYNC.with(|c| *c.borrow_mut() = None);
+        ACTIVE_HERMES_SYNC.with(|c| {
+            let mut guard = c.borrow_mut();
+            if guard.as_ref().map(|(id, _)| *id) == Some(sync_id) {
+                *guard = None;
+            }
+        });
         gtk4::glib::Propagation::Proceed
     });
 

@@ -1,3 +1,24 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+thread_local! {
+    static RETRANSLATORS: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Register a callback that re-applies localized strings to live widgets.
+/// Called from the GTK main thread whenever the language setting changes.
+pub fn register_retranslator(cb: Rc<dyn Fn()>) {
+    RETRANSLATORS.with(|c| c.borrow_mut().push(cb));
+}
+
+/// Notify every registered window that the UI language changed.
+pub fn notify_language_changed() {
+    let callbacks: Vec<Rc<dyn Fn()>> = RETRANSLATORS.with(|c| c.borrow().clone());
+    for cb in callbacks {
+        cb();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResolvedLang {
     Ru,
@@ -849,6 +870,16 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::En => "Thinking",
             ResolvedLang::De => "Denken",
         },
+        "thinking_status" => match lang {
+            ResolvedLang::Ru => "Думает...",
+            ResolvedLang::En => "Thinking...",
+            ResolvedLang::De => "Denkt...",
+        },
+        "using_tool" => match lang {
+            ResolvedLang::Ru => "Использует",
+            ResolvedLang::En => "Using",
+            ResolvedLang::De => "Verwendet",
+        },
         _ => "",
     }
 }
@@ -952,6 +983,8 @@ mod tests {
             "choice_approve",
             "effort_xhigh",
             "steer_send",
+            "thinking_status",
+            "using_tool",
         ];
         for k in keys {
             assert!(!tr(ResolvedLang::Ru, k).is_empty(), "missing ru: {k}");

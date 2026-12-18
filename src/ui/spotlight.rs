@@ -204,7 +204,35 @@ impl SpotlightWindow {
         };
         sp.connect_signals();
         sp.update_send_button();
+
+        let weak_inner = Rc::downgrade(&inner);
+        let weak_window = sp.window.downgrade();
+        crate::i18n::register_retranslator(Rc::new(move || {
+            if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
+                let sp = SpotlightWindow { window, inner };
+                sp.retranslate();
+            }
+        }));
+
         sp
+    }
+
+    pub fn retranslate(&self) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        self.inner
+            .entry
+            .set_placeholder_text(Some(tr(lang, "message_placeholder")));
+        self.inner
+            .screenshot_toggle
+            .set_tooltip_text(Some(tr(lang, "screenshot")));
+        self.inner
+            .copy_btn
+            .set_tooltip_text(Some(tr(lang, "copy_answer")));
+        self.inner
+            .open_main_btn
+            .set_tooltip_text(Some(tr(lang, "open_in_window")));
+        self.refresh_connection();
+        self.refresh_response();
     }
 
     pub fn set_open_in_main_handler(&self, main_win: MainWindow) {
@@ -596,12 +624,13 @@ impl SpotlightWindow {
 
     pub fn refresh_status_only(&self) {
         let st = self.inner.state.borrow();
+        let lang = resolve_lang(&st.config.language);
         let Some(sid) = &st.spotlight_session_id else {
             // A new spotlight turn is still waiting for `session.create`;
             // show the Thinking state right away so sending a screenshot
             // transitions into the answer instead of blinking shut.
             if st.pending_spotlight_user_msg.is_some() {
-                self.inner.status_lbl.set_label("Thinking...");
+                self.inner.status_lbl.set_label(tr(lang, "thinking_status"));
                 self.inner.status_lbl.add_css_class("thinking-pulse");
                 self.inner.card.add_css_class("spotlight-generating");
                 self.inner.status_revealer.set_reveal_child(true);
@@ -632,14 +661,16 @@ impl SpotlightWindow {
                 self.inner.card.remove_css_class("spotlight-generating");
             }
             AgentStatus::Thinking => {
-                self.inner.status_lbl.set_label("Thinking...");
+                self.inner.status_lbl.set_label(tr(lang, "thinking_status"));
                 self.inner.status_lbl.add_css_class("thinking-pulse");
                 self.inner.card.add_css_class("spotlight-generating");
                 self.inner.status_revealer.set_reveal_child(true);
                 self.inner.spinner.start();
             }
             AgentStatus::Tool(name) => {
-                self.inner.status_lbl.set_label(&format!("Using: {name}"));
+                self.inner
+                    .status_lbl
+                    .set_label(&format!("{}: {name}", tr(lang, "using_tool")));
                 self.inner.status_lbl.add_css_class("thinking-pulse");
                 self.inner.card.add_css_class("spotlight-generating");
                 self.inner.status_revealer.set_reveal_child(true);

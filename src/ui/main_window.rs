@@ -45,6 +45,14 @@ struct MainWindowInner {
     status_host_lbl: gtk4::Label,
     status_detail_lbl: gtk4::Label,
     instance_btn: gtk4::Button,
+    prefs_btn: gtk4::Button,
+    new_session_btn: gtk4::Button,
+    skills_btn: gtk4::Button,
+    tools_btn: gtk4::Button,
+    search_toggle_btn: gtk4::ToggleButton,
+    toggle_sidebar_btn: gtk4::Button,
+    banner_btn: gtk4::Button,
+    add_menu_btn: gtk4::Button,
     connection_banner: gtk4::Revealer,
     connection_banner_lbl: gtk4::Label,
     chat_title_lbl: gtk4::Label,
@@ -550,6 +558,14 @@ impl MainWindow {
             status_host_lbl,
             status_detail_lbl,
             instance_btn: instance_btn.clone(),
+            prefs_btn: prefs_btn.clone(),
+            new_session_btn: new_session_btn.clone(),
+            skills_btn: skills_btn.clone(),
+            tools_btn: tools_btn.clone(),
+            search_toggle_btn: search_toggle_btn.clone(),
+            toggle_sidebar_btn: toggle_sidebar_btn.clone(),
+            banner_btn: banner_btn.clone(),
+            add_menu_btn: add_menu_btn.clone(),
             connection_banner,
             connection_banner_lbl,
             chat_title_lbl,
@@ -641,7 +657,66 @@ impl MainWindow {
             })),
         ));
         mw.window.add_controller(shortcut);
+
+        let weak_inner = Rc::downgrade(&inner);
+        let weak_window = mw.window.downgrade();
+        crate::i18n::register_retranslator(Rc::new(move || {
+            if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
+                let mw = MainWindow { window, inner };
+                mw.retranslate();
+            }
+        }));
+
         mw
+    }
+
+    /// Re-apply localized strings to all persistent widgets and rebuild the
+    /// dynamic views (sidebar, chat, status) after a language switch.
+    pub fn retranslate(&self) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        self.inner
+            .new_session_btn
+            .set_tooltip_text(Some(tr(lang, "new_session")));
+        self.inner
+            .skills_btn
+            .set_tooltip_text(Some(tr(lang, "skills")));
+        self.inner
+            .tools_btn
+            .set_tooltip_text(Some(tr(lang, "tools")));
+        self.inner
+            .search_toggle_btn
+            .set_tooltip_text(Some(tr(lang, "search")));
+        self.inner
+            .search_entry
+            .set_placeholder_text(Some(tr(lang, "search_placeholder")));
+        self.inner
+            .instance_btn
+            .set_tooltip_text(Some(tr(lang, "select_instance")));
+        self.inner
+            .prefs_btn
+            .set_tooltip_text(Some(tr(lang, "settings")));
+        self.inner.toggle_sidebar_btn.set_tooltip_text(Some(&format!(
+            "{} (F9)",
+            tr(lang, "sidebar")
+        )));
+        self.inner
+            .banner_btn
+            .set_label(tr(lang, "retry"));
+        self.inner
+            .add_menu_btn
+            .set_tooltip_text(Some(tr(lang, "add")));
+        self.inner
+            .input_placeholder
+            .set_label(tr(lang, "message_placeholder"));
+        self.inner
+            .model_btn
+            .set_tooltip_text(Some(tr(lang, "select_model")));
+        *self.inner.last_chat_sig.borrow_mut() = String::new();
+        *self.inner.last_sessions_sig.borrow_mut() = String::new();
+        self.refresh_connection();
+        self.refresh_model_selector();
+        self.refresh_sessions();
+        self.refresh_chat();
     }
 
     pub fn toggle_sidebar(&self) {
@@ -1365,8 +1440,10 @@ impl MainWindow {
     pub fn refresh_sessions(&self) {
         {
             let st = self.inner.state.borrow();
+            let lang = resolve_lang(&st.config.language);
             let mut sig = format!(
-                "{}|{}",
+                "{:?}|{}|{}",
+                lang,
                 self.inner.search_entry.text(),
                 st.main_session_id.clone().unwrap_or_default()
             );
@@ -1734,7 +1811,7 @@ impl MainWindow {
             AgentStatus::Tool(name) => {
                 self.inner
                     .agent_status_lbl
-                    .set_label(&format!("Tool: {name}"));
+                    .set_label(&format!("{}: {name}", tr(lang, "using_tool")));
                 self.inner.agent_activity_box.set_visible(true);
                 self.inner.agent_spinner.start();
             }
@@ -1919,7 +1996,8 @@ impl MainWindow {
         // (status/usage events also funnel through refresh_chat).
         let sig = {
             let mut h = format!(
-                "{sid}|{}|{}|{}",
+                "{sid}|{:?}|{}|{}|{}",
+                lang,
                 sess.messages.len(),
                 sess.is_generating,
                 sess.title
