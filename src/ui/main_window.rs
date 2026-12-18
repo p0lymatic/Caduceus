@@ -971,6 +971,18 @@ impl MainWindow {
         (cwd.to_string(), chat.stored_id.clone(), backend.to_string())
     }
 
+    pub(super) fn voice_scope_is_current(&self, source: &crate::desktop_api::Api, session: Option<&str>) -> bool {
+        self.active_id().as_deref() == session
+            && self.api().is_some_and(|api| api.same_connection(source) && api.profile == source.profile)
+    }
+
+    pub(super) fn insert_voice_draft(&self, source: &crate::desktop_api::Api, session: Option<&str>, text: &str) -> bool {
+        if !self.voice_scope_is_current(source, session) { return false; }
+        self.return_to_chat();
+        self.inner.input_view.buffer().insert_at_cursor(text);
+        true
+    }
+
     pub(super) fn uses_desktop_shell(&self) -> bool {
         self.inner.state.borrow().config.appearance.ui_style != "classic"
     }

@@ -22,6 +22,7 @@ use forms::Form;
 mod cron;
 mod messaging;
 mod profiles;
+mod voice;
 mod webhooks;
 mod workspace;
 
@@ -30,6 +31,7 @@ pub enum Route {
     Artifacts,
     Capabilities,
     Workspace,
+    Voice,
     Git,
     Import,
     Archive,
@@ -67,6 +69,7 @@ impl Route {
             Self::Capabilities => l.t("Возможности", "Capabilities", "Funktionen"),
             Self::Workspace => l.t("Файлы проекта", "Workspace files", "Projektdateien"),
             Self::Git => l.t("Изменения Git", "Git changes", "Git-Änderungen"),
+            Self::Voice => l.t("Голос", "Voice", "Sprache"),
             Self::Import => l.t("Импорт чатов", "Import chats", "Chats importieren"),
             Self::Cron => l.t("Расписание", "Scheduled jobs", "Zeitpläne"),
             Self::Inbox => l.t("Входящие", "Inbox", "Posteingang"),
@@ -91,6 +94,7 @@ impl Route {
             Self::Capabilities => "preferences-system-symbolic",
             Self::Workspace => "folder-symbolic",
             Self::Git => "vcs-normal-symbolic",
+            Self::Voice => "audio-input-microphone-symbolic",
             Self::Import => "document-open-symbolic",
             Self::Cron => "alarm-symbolic",
             Self::Inbox => "mail-unread-symbolic",
@@ -132,6 +136,7 @@ impl Route {
             Self::Archive => history::archive(&page),
             Self::Artifacts => artifacts::show(&page),
             Self::Capabilities => capabilities::show(&page),
+            Self::Voice => voice::show(&page),
             Self::Workspace => {
                 let (cwd, session, backend) = mw.workspace();
                 workspace::browse(&page, cwd, session, backend);
@@ -555,6 +560,7 @@ pub const ROUTES: &[Route] = &[
     Route::Capabilities,
     Route::Workspace,
     Route::Git,
+    Route::Voice,
     Route::Import,
     Route::Archive,
     Route::Projects,

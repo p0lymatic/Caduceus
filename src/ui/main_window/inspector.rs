@@ -12,6 +12,7 @@ pub(super) struct Inspector {
     tools: gtk4::Label,
     files: gtk4::Button,
     changes: gtk4::Button,
+    voice: gtk4::Button,
     export: gtk4::Button,
 }
 
@@ -66,8 +67,9 @@ impl Inspector {
         let tools = field();
         let files = gtk4::Button::new();
         let changes = gtk4::Button::new();
+        let voice = gtk4::Button::new();
         let export = gtk4::Button::new();
-        for b in [&files, &changes, &export] {
+        for b in [&files, &changes, &voice, &export] {
             b.add_css_class("flat");
             body.append(b);
         }
@@ -92,6 +94,7 @@ impl Inspector {
             tools,
             files,
             changes,
+            voice,
             export,
         }
     }
@@ -113,6 +116,9 @@ impl Inspector {
         let page = mw.clone();
         self.changes
             .connect_clicked(move |_| desktop::Route::Git.open(&page));
+        let page = mw.clone();
+        self.voice
+            .connect_clicked(move |_| desktop::Route::Voice.open(&page));
         let export = mw.inner.artifacts_btn.downgrade();
         self.export.connect_clicked(move |_| {
             if let Some(export) = export.upgrade() {
@@ -169,6 +175,7 @@ impl Inspector {
         }
         self.files.set_label(desktop::Route::Workspace.label(l));
         self.changes.set_label(desktop::Route::Git.label(l));
+        self.voice.set_label(desktop::Route::Voice.label(l));
         self.export.set_label(tr(l, "export_chat"));
         self.export
             .set_sensitive(session.is_some_and(|s| !s.messages.is_empty()));
@@ -178,5 +185,6 @@ impl Inspector {
             .set_sensitive(connected && !workspace.0.is_empty() && !workspace.1.is_empty());
         self.changes
             .set_sensitive(connected && !workspace.0.is_empty());
+        self.voice.set_sensitive(connected);
     }
 }
