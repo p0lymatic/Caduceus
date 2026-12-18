@@ -55,6 +55,21 @@ pub fn resolve_lang(setting: &str) -> ResolvedLang {
 
 pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
     match key {
+        "command_palette" => match lang {
+            ResolvedLang::Ru => "Палитра команд",
+            ResolvedLang::En => "Command palette",
+            ResolvedLang::De => "Befehlspalette",
+        },
+        "ui_style" => match lang {
+            ResolvedLang::Ru => "Интерфейс",
+            ResolvedLang::En => "Interface",
+            ResolvedLang::De => "Oberfläche",
+        },
+        "ui_classic" => match lang {
+            ResolvedLang::Ru => "Классический Caduceus",
+            ResolvedLang::En => "Classic Caduceus",
+            ResolvedLang::De => "Klassisches Caduceus",
+        },
         "sessions" => match lang {
             ResolvedLang::Ru => "Сессии",
             ResolvedLang::En => "Sessions",

@@ -38,6 +38,8 @@ struct MainWindowInner {
     root_stack: gtk4::Stack,
     welcome_view: welcome::WelcomeView,
     sidebar_revealer: gtk4::Revealer,
+    desktop_nav: gtk4::Box,
+    desktop_nav_labels: Vec<gtk4::Label>,
     session_list: gtk4::ListBox,
     search_entry: gtk4::SearchEntry,
     status_dot: gtk4::Box,
@@ -150,6 +152,31 @@ impl MainWindow {
             .sync_create()
             .build();
         sidebar_vbox.append(&search_bar);
+
+        let desktop_nav = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(2)
+            .css_classes(["desktop-navigation"])
+            .build();
+        let mut desktop_nav_labels = Vec::new();
+        for (key, icon, target) in [
+            ("new_session", "list-add-symbolic", &new_session_btn),
+            ("skills", "accessories-dictionary-symbolic", &skills_btn),
+            ("tools", "preferences-system-symbolic", &tools_btn),
+        ] {
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+            row.append(&gtk4::Image::from_icon_name(icon));
+            let label = gtk4::Label::builder().label(tr(lang, key)).xalign(0.0).build();
+            row.append(&label);
+            desktop_nav_labels.push(label);
+            let button = gtk4::Button::builder().child(&row).css_classes(["flat"]).build();
+            let target = target.downgrade();
+            button.connect_clicked(move |_| {
+                if let Some(target) = target.upgrade() { target.emit_clicked(); }
+            });
+            desktop_nav.append(&button);
+        }
+        sidebar_vbox.append(&desktop_nav);
 
         let session_list = gtk4::ListBox::builder()
             .selection_mode(gtk4::SelectionMode::Single)
@@ -550,6 +577,8 @@ impl MainWindow {
             root_stack: root_stack.clone(),
             welcome_view,
             sidebar_revealer: sidebar_revealer.clone(),
+            desktop_nav,
+            desktop_nav_labels,
             session_list,
             search_entry,
             status_dot,
@@ -657,6 +686,21 @@ impl MainWindow {
         ));
         mw.window.add_controller(shortcut);
 
+        let palette_shortcut = gtk4::ShortcutController::new();
+        palette_shortcut.set_scope(gtk4::ShortcutScope::Global);
+        let weak_inner = Rc::downgrade(&inner);
+        let weak_window = mw.window.downgrade();
+        palette_shortcut.add_shortcut(gtk4::Shortcut::new(
+            gtk4::ShortcutTrigger::parse_string("<Control>k"),
+            Some(gtk4::CallbackAction::new(move |_, _| {
+                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
+                    MainWindow { window, inner }.open_command_palette();
+                }
+                glib::Propagation::Stop
+            })),
+        ));
+        mw.window.add_controller(palette_shortcut);
+
         let weak_inner = Rc::downgrade(&inner);
         let weak_window = mw.window.downgrade();
         crate::i18n::register_retranslator(Rc::new(move || {
@@ -666,13 +710,18 @@ impl MainWindow {
             }
         }));
 
+        mw.refresh_appearance();
         mw
     }
 
     /// Re-apply localized strings to all persistent widgets and rebuild the
     /// dynamic views (sidebar, chat, status) after a language switch.
     pub fn retranslate(&self) {
+        self.refresh_appearance();
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        for (label, key) in self.inner.desktop_nav_labels.iter().zip(["new_session", "skills", "tools"]) {
+            label.set_label(tr(lang, key));
+        }
         self.inner
             .new_session_btn
             .set_tooltip_text(Some(tr(lang, "new_session")));
@@ -1680,6 +1729,16 @@ impl MainWindow {
 
     pub fn refresh_appearance(&self) {
         let st = self.inner.state.borrow();
+        let desktop = st.config.appearance.ui_style != "classic";
+        if desktop {
+            self.window.add_css_class("hermes-desktop");
+        } else {
+            self.window.remove_css_class("hermes-desktop");
+        }
+        self.inner.desktop_nav.set_visible(desktop);
+        self.inner.new_session_btn.set_visible(!desktop);
+        self.inner.skills_btn.set_visible(!desktop);
+        self.inner.tools_btn.set_visible(!desktop);
         let sp = match st.config.appearance.message_spacing.as_str() {
             "compact" => 8,
             "spacious" => 18,
@@ -1701,6 +1760,77 @@ impl MainWindow {
         if !st.config.appearance.composer_show_timer {
             self.inner.turn_timer_lbl.set_visible(false);
         }
+    }
+
+    fn open_command_palette(&self) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        let dialog = gtk4::Window::builder()
+            .title(tr(lang, "command_palette"))
+            .transient_for(&self.window)
+            .modal(true)
+            .default_width(460)
+            .default_height(360)
+            .build();
+        let content = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(8)
+            .margin_top(16).margin_bottom(16).margin_start(16).margin_end(16)
+            .build();
+        let search = gtk4::SearchEntry::builder()
+            .placeholder_text(tr(lang, "search_placeholder"))
+            .build();
+        let list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        let actions = [
+            ("new_session", self.inner.new_session_btn.clone()),
+            ("skills", self.inner.skills_btn.clone()),
+            ("tools", self.inner.tools_btn.clone()),
+            ("settings", self.inner.prefs_btn.clone()),
+            ("select_model", self.inner.model_btn.clone()),
+            ("select_instance", self.inner.instance_btn.clone()),
+            ("sidebar", self.inner.toggle_sidebar_btn.clone()),
+        ];
+        let mut rows = Vec::new();
+        for (key, target) in actions {
+            let text = tr(lang, key);
+            let button = gtk4::Button::builder().label(text).css_classes(["flat"]).build();
+            let weak_dialog = dialog.downgrade();
+            button.connect_clicked(move |_| {
+                if let Some(dialog) = weak_dialog.upgrade() { dialog.close(); }
+                target.emit_clicked();
+            });
+            let row = gtk4::ListBoxRow::builder().child(&button).build();
+            list.append(&row);
+            rows.push((text.to_lowercase(), row, button));
+        }
+        let rows = Rc::new(rows);
+        let filtered = rows.clone();
+        search.connect_search_changed(move |search| {
+            let query = search.text().to_lowercase();
+            for (name, row, _) in filtered.iter() { row.set_visible(name.contains(&query)); }
+        });
+        search.connect_activate(move |search| {
+            let query = search.text().to_lowercase();
+            if let Some((_, _, button)) = rows.iter().find(|(name, _, _)| name.contains(&query)) {
+                button.emit_clicked();
+            }
+        });
+        let escape = gtk4::EventControllerKey::new();
+        let weak_dialog = dialog.downgrade();
+        escape.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape {
+                if let Some(dialog) = weak_dialog.upgrade() { dialog.close(); }
+                glib::Propagation::Stop
+            } else { glib::Propagation::Proceed }
+        });
+        dialog.add_controller(escape);
+        content.append(&search);
+        content.append(&list);
+        dialog.set_child(Some(&content));
+        dialog.present();
+        search.grab_focus();
     }
 
     pub fn refresh_usage(&self) {

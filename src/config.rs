@@ -62,6 +62,10 @@ pub struct AppearanceConfig {
     pub bubble_style: String,
     pub accent_preset: String,
     pub animations_enabled: bool,
+    /// "hermes" (default) renders the Hermes Desktop-style shell; "classic"
+    /// keeps the original Caduceus layout. Stored as a plain string so older
+    /// config files stay forward/backward compatible.
+    pub ui_style: String,
     pub composer_two_row: bool,
     pub composer_show_model: bool,
     pub composer_show_timer: bool,
@@ -81,6 +85,7 @@ impl Default for AppearanceConfig {
             bubble_style: "filled".to_string(),
             accent_preset: "system".to_string(),
             animations_enabled: true,
+            ui_style: "hermes".to_string(),
             composer_two_row: true,
             composer_show_model: true,
             composer_show_timer: true,
@@ -456,6 +461,7 @@ mod tests {
         assert_eq!(parsed.hermes.active_instance_id, "local");
         assert_eq!(parsed.hermes.instances.len(), 1);
         assert_eq!(parsed.appearance.font_size, 14);
+        assert_eq!(parsed.appearance.ui_style, "hermes");
         assert_eq!(parsed.appearance.mono_font, "JetBrains Mono");
         assert!(!parsed.onboarding_completed);
         assert!(parsed.overlay.mcp_auth_token.is_empty());

@@ -270,6 +270,12 @@ fn open_preferences_inner(
         .selected(lang_idx)
         .build();
     lang_group.add(&lang_row);
+    let ui_style_row = adw::ComboRow::builder()
+        .title(tr(lang, "ui_style"))
+        .model(&gtk4::StringList::new(&["Hermes Desktop", tr(lang, "ui_classic")]))
+        .selected(if cfg.appearance.ui_style == "classic" { 1 } else { 0 })
+        .build();
+    lang_group.add(&ui_style_row);
     app_page.add(&lang_group);
 
     let typo_group = adw::PreferencesGroup::builder()
@@ -845,6 +851,7 @@ fn open_preferences_inner(
         let width_row = width_row.clone();
         let anim_row = anim_row.clone();
         let lang_row = lang_row.clone();
+        let ui_style_row = ui_style_row.clone();
         let comp_two_row = comp_two_row.clone();
         let comp_model_row = comp_model_row.clone();
         let comp_timer_row = comp_timer_row.clone();
@@ -853,6 +860,7 @@ fn open_preferences_inner(
 
         Rc::new(move |reconnect: bool| {
             let old_lang = resolve_lang(&state.borrow().config.language);
+            let old_style = state.borrow().config.appearance.ui_style.clone();
             let (new_cfg, lang_changed) = {
                 let mut st = state.borrow_mut();
                 let active_id = st.config.hermes.active_instance_id.clone();
@@ -904,6 +912,11 @@ fn open_preferences_inner(
                 st.config.appearance.card_radius = radius_row.value().round() as u32;
                 st.config.appearance.chat_max_width = width_row.value().round() as i32;
                 st.config.appearance.animations_enabled = anim_row.is_active();
+                st.config.appearance.ui_style = if ui_style_row.selected() == 1 {
+                    "classic".into()
+                } else {
+                    "hermes".into()
+                };
                 st.config.language = langs
                     .get(lang_row.selected() as usize)
                     .unwrap_or(&"auto")
@@ -927,6 +940,9 @@ fn open_preferences_inner(
                 UiCommand::UpdateConfig(new_cfg)
             };
             let _ = ui_tx.send_blocking(cmd);
+            if state.borrow().config.appearance.ui_style != old_style && !lang_changed {
+                crate::i18n::notify_language_changed();
+            }
 
             if lang_changed {
                 let state_next = state.clone();
@@ -989,6 +1005,7 @@ fn open_preferences_inner(
     wire_change!(width_row, connect_value_notify);
     wire_change!(anim_row, connect_active_notify);
     wire_change!(lang_row, connect_selected_notify);
+    wire_change!(ui_style_row, connect_selected_notify);
     wire_change!(comp_two_row, connect_active_notify);
     wire_change!(comp_model_row, connect_active_notify);
     wire_change!(comp_timer_row, connect_active_notify);

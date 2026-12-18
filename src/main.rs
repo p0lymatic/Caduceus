@@ -605,6 +605,41 @@ popover > contents {
     border-top: 1px solid @borders;
     padding: 10px 14px;
 }
+
+/* Desktop shell styling is scoped: switching to classic restores its exact
+   original rules, and the composer keeps its own layout in both modes. */
+.hermes-desktop .sidebar-shell {
+    background-color: alpha(@window_fg_color, 0.025);
+    border-right: 1px solid alpha(@window_fg_color, 0.09);
+}
+.desktop-navigation {
+    padding: 8px 12px 18px;
+}
+.desktop-navigation button {
+    padding: 10px 12px;
+    border-radius: 8px;
+    font-weight: 500;
+}
+.hermes-desktop .navigation-sidebar row {
+    border-radius: 6px;
+    margin: 2px 8px;
+}
+.hermes-desktop .empty-state-title {
+    font-family: serif;
+    font-size: 2.8em;
+    font-weight: 700;
+    letter-spacing: -1px;
+    color: @accent_color;
+}
+.hermes-desktop .empty-state-subtitle {
+    font-size: 1.05em;
+}
+.hermes-desktop .user-bubble {
+    background-color: alpha(@window_fg_color, 0.025);
+    border: 1px solid alpha(@window_fg_color, 0.12);
+    border-radius: 6px;
+    box-shadow: none;
+}
 "#;
 
 #[derive(Debug, Parser, Clone)]
