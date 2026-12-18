@@ -1,0 +1,208 @@
+use super::*;
+use crate::{
+    config::Config,
+    state::{AppState, ConnectionStatus, SessionState, SessionSummary},
+};
+use std::{
+    cell::RefCell,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+fn descendants<T: IsA<gtk4::Widget> + glib::types::StaticType>(
+    root: &impl IsA<gtk4::Widget>,
+) -> Vec<T> {
+    let mut result = vec![];
+    let mut cursor = root.first_child();
+    while let Some(w) = cursor {
+        if let Ok(child) = w.clone().downcast::<T>() {
+            result.push(child);
+        }
+        result.extend(descendants(&w));
+        cursor = w.next_sibling();
+    }
+    result
+}
+
+fn click(root: &impl IsA<gtk4::Widget>, label: &str) {
+    let buttons: Vec<gtk4::Button> = descendants(root);
+    let b = buttons
+        .iter()
+        .find(|b| b.label().as_deref() == Some(label) || b.tooltip_text().as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("Missing action {label}"));
+    assert!(b.is_sensitive());
+    b.emit_clicked();
+}
+async fn settle() {
+    glib::timeout_future(Duration::from_millis(330)).await;
+}
+fn shot(mw: &MainWindow, name: &str) {
+    let Some(dir) = std::env::var_os("CADUCEUS_QA_SHOTS") else {
+        return;
+    };
+    let w = mw.window();
+    let snapshot = gtk4::Snapshot::new();
+    gtk4::WidgetPaintable::new(Some(w)).snapshot(&snapshot, w.width() as f64, w.height() as f64);
+    let node = snapshot.to_node().expect("mapped GTK surface");
+    let texture = w.renderer().unwrap().render_texture(&node, None);
+    texture
+        .save_to_png(std::path::PathBuf::from(dir).join(format!("{name}.png")))
+        .unwrap();
+}
+
+type Requests = Arc<Mutex<Vec<(String, String, Value)>>>;
+async fn mock(request: axum::extract::Request, requests: Requests) -> axum::Json<Value> {
+    let url = request.uri().to_string();
+    let method = request.method().to_string();
+    assert_eq!(request.headers()["X-Hermes-Session-Token"], "fixture");
+    let body = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let v = serde_json::from_slice(&body).unwrap_or_default();
+    requests
+        .lock()
+        .unwrap()
+        .push((method.clone(), url.clone(), v));
+    let route = url.split('?').next().unwrap();
+    axum::Json(match (method.as_str(), route) {
+        ("GET", "/api/cron/jobs") => {
+            json!([{"id":"job-1","name":"Release notes","enabled":true,"schedule":{"expr":"0 9 * * 1"},"prompt":"Read commits","deliver":"local"}])
+        }
+        ("GET", "/api/cron/delivery-targets") => json!({"targets":[{"id":"local","name":"Local"}]}),
+        ("GET", "/api/cron/blueprints") => {
+            json!({"blueprints":[{"key":"brief","title":"Weekly brief","description":"Calendar summary","fields":[{"name":"time","label":"Time","default":"09:00"}]}]})
+        }
+        _ => json!({"ok":true}),
+    })
+}
+
+#[test]
+#[ignore = "runs on a private Wayland display using scripts/test-desktop.sh"]
+fn desktop_workflows() {
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .application_id("poly.caduceus.workflows")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let requests: Requests = Default::default();
+    let api=rt.block_on(async{
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr=listener.local_addr().unwrap();
+        let requests=requests.clone();
+        let server=axum::Router::new().fallback(move |req|mock(req,requests.clone()));
+        tokio::spawn(async move{axum::serve(listener,server).await.unwrap()});
+        let (tx,mut rx)=tokio::sync::mpsc::channel::<crate::desktop_api::Rpc>(32);
+        tokio::spawn(async move{while let Some(call)=rx.recv().await{
+            let value=match call.method {
+                "inbox.list"=>json!({"items":[{"job_name":"Weekly brief","session_id":"fixture","preview":"Inbox test","unread":true}]}),
+                _=>json!({"ok":true}),
+            };
+            let _=call.reply.send(Ok(value));
+        }});
+        Api::new(&format!("ws://{addr}/api/ws"),false,Some("fixture".into()),"default",tx).unwrap()
+    });
+    let config = Config {
+        onboarding_completed: true,
+        language: "ru".into(),
+        ..Default::default()
+    };
+    crate::load_css(&config.appearance);
+    let mut st = AppState::new(config);
+    st.connection = ConnectionStatus::Connected;
+    st.desktop_api = Some(api);
+    st.current_model = "Hermes 4".into();
+    st.connection_note = "Hermes gateway".into();
+    st.main_session_id = Some("draft".into());
+    st.live_sessions.insert(
+        "draft".into(),
+        SessionState {
+            live_id: "draft".into(),
+            stored_id: "draft".into(),
+            ..Default::default()
+        },
+    );
+    for (i, title) in [
+        "План на следующую неделю",
+        "Дизайн приложения",
+        "Результаты тестирования",
+        "Ревью изменений",
+        "Документация для команды",
+    ]
+    .iter()
+    .enumerate()
+    {
+        st.sessions.push(SessionSummary {
+            stored_id: format!("id{i}"),
+            title: title.to_string(),
+            preview: "Заметки к проекту".into(),
+            started_at: 1_777_789_000.,
+            message_count: 8,
+        });
+    }
+    let st = Rc::new(RefCell::new(st));
+    let (tx, _rx) = async_channel::unbounded();
+    let mw = MainWindow::new(&app, st.clone(), tx);
+    mw.present();
+    mw.retranslate();
+    glib::MainContext::default().block_on(async {
+        settle().await;
+        shot(&mw, "desktop");
+        Route::Cron.open(&mw);
+        settle().await;
+        shot(&mw, "cron");
+        let jobs = mw.window().visible_dialog().unwrap();
+        click(&jobs, "Изменить");
+        settle().await;
+        shot(&mw, "cron-edit");
+        let edit = mw.window().visible_dialog().unwrap();
+        let inputs: Vec<gtk4::Entry> = descendants(&edit);
+        let name = inputs.iter().find(|e| e.text() == "Release notes").unwrap();
+        name.set_text("Sprints");
+        click(&edit, "Сохранить");
+        settle().await;
+        assert!(requests.lock().unwrap().contains(&(
+            "PUT".into(),
+            "/api/cron/jobs/job%2D1?profile=default".into(),
+            json!({"updates":{"name":"Sprints"}})
+        )));
+        click(&jobs, "Приостановить");
+        settle().await;
+        assert!(requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(m, u, _)| m == "POST" && u.ends_with("/pause?profile=default")));
+        click(&jobs, "Шаблоны");
+        settle().await;
+        click(&mw.window().visible_dialog().unwrap(), "Настроить");
+        settle().await;
+        click(&mw.window().visible_dialog().unwrap(), "Создать");
+        settle().await;
+        assert!(requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, u, v)| u.contains("/instantiate?")
+                && v == &json!({"blueprint":"brief","values":{"time":"09:00"}})));
+        jobs.close();
+        settle().await;
+        Route::Inbox.open(&mw);
+        settle().await;
+        let inbox = mw.window().visible_dialog().unwrap();
+        click(&inbox, "Отметить прочитанным");
+        settle().await;
+        inbox.close();
+        settle().await;
+        st.borrow_mut().config.appearance.ui_style = "classic".into();
+        mw.retranslate();
+        settle().await;
+        shot(&mw, "classic");
+        mw.window().close();
+    });
+}
