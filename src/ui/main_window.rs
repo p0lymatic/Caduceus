@@ -1495,6 +1495,8 @@ impl MainWindow {
                 self.inner.search_entry.text(),
                 st.main_session_id.clone().unwrap_or_default()
             );
+            let backend = &st.config.hermes;
+            sig.push_str(&format!("{:?}{:?}", backend.active_instance_id, backend.pins.get(&backend.active_instance_id)));
             for s in &st.sessions {
                 sig.push_str(&format!(
                     "|{}{}{}{}{}",
@@ -1519,7 +1521,12 @@ impl MainWindow {
             .and_then(|lid| st.live_sessions.get(lid))
             .map(|s| s.stored_id.clone());
 
-        for sess in &st.sessions {
+        let backend = &st.config.hermes;
+        let pins = backend.pins.get(&backend.active_instance_id);
+        let mut sessions: Vec<_> = st.sessions.iter().collect();
+        sessions.sort_by_key(|s| !pins.is_some_and(|ids| ids.contains(&s.stored_id)));
+        for sess in sessions {
+            let pinned = pins.is_some_and(|ids| ids.contains(&sess.stored_id));
             if !query.is_empty()
                 && !sess.title.to_lowercase().contains(&query)
                 && !sess.preview.to_lowercase().contains(&query)
@@ -1567,6 +1574,9 @@ impl MainWindow {
                 .orientation(gtk4::Orientation::Horizontal)
                 .spacing(8)
                 .build();
+            if pinned {
+                top_row.append(&gtk4::Image::from_icon_name("starred-symbolic"));
+            }
             top_row.append(&title_lbl);
             top_row.append(&time_lbl);
 
@@ -1653,6 +1663,22 @@ impl MainWindow {
                     });
                 });
 
+                let pin = gtk4::Button::with_label(tr(lang, if pinned { "unpin_chat" } else { "pin_chat" }));
+                pin.add_css_class("flat");
+                let mw = mw_ctx.clone();
+                let id = stored_id.clone();
+                let popup = pop.downgrade();
+                pin.connect_clicked(move |_| {
+                    if let Some(pop) = popup.upgrade() { pop.popdown(); }
+                    let mut state = mw.inner.state.borrow_mut();
+                    let backend = &mut state.config.hermes;
+                    let ids = backend.pins.entry(backend.active_instance_id.clone()).or_default();
+                    if pinned { ids.retain(|v| v != &id); } else if !ids.contains(&id) { ids.push(id.clone()); }
+                    if let Err(err) = state.config.save() { eprintln!("{err}"); }
+                    drop(state);
+                    mw.refresh_sessions();
+                });
+                menu_box.append(&pin);
                 menu_box.append(&rename_btn);
                 menu_box.append(&del_btn);
                 pop.set_child(Some(&menu_box));

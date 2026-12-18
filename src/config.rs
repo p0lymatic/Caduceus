@@ -110,6 +110,7 @@ pub struct Config {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct HermesConfig {
+    pub pins: std::collections::BTreeMap<String, Vec<String>>,
     pub ws_url: String,
     pub auth_token: String,
     pub active_instance_id: String,
@@ -146,6 +147,7 @@ impl Default for HermesConfig {
         Self {
             ws_url: "ws://127.0.0.1:9119/api/ws".to_string(),
             auth_token: String::new(),
+            pins: Default::default(),
             active_instance_id: "local".to_string(),
             instances: vec![HermesInstance::default()],
         }

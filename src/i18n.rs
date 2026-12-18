@@ -55,6 +55,11 @@ pub fn resolve_lang(setting: &str) -> ResolvedLang {
 
 pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
     match key {
+        "pin_chat" => match lang { ResolvedLang::Ru => "Закрепить", ResolvedLang::En => "Pin chat", ResolvedLang::De => "Chat anheften" },
+        "unpin_chat" => match lang { ResolvedLang::Ru => "Открепить", ResolvedLang::En => "Unpin chat", ResolvedLang::De => "Chat lösen" },
+        "artifacts" => match lang { ResolvedLang::Ru => "Артефакты", ResolvedLang::En => "Artifacts", ResolvedLang::De => "Artefakte" },
+        "export_chat" => match lang { ResolvedLang::Ru => "Экспорт чата", ResolvedLang::En => "Export chat", ResolvedLang::De => "Chat exportieren" },
+        "no_code" => match lang { ResolvedLang::Ru => "В ответах пока нет блоков кода", ResolvedLang::En => "No code blocks in replies yet", ResolvedLang::De => "Noch keine Codeblöcke in Antworten" },
         "command_palette" => match lang {
             ResolvedLang::Ru => "Палитра команд",
             ResolvedLang::En => "Command palette",
