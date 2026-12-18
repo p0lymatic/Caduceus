@@ -388,6 +388,54 @@ window.background.transparent-window,
     opacity: 0.85;
 }
 
+
+/* Slash-command popover: keep corners round (the list inside must not
+   paint a square background over the popover's rounded contents). */
+popover.slash-popover > contents {
+    padding: 4px;
+    border-radius: 14px;
+    background-color: @window_bg_color;
+    transition: opacity 140ms ease;
+}
+
+.slash-scroll,
+.slash-scroll > viewport {
+    background: transparent;
+}
+
+.slash-command-list {
+    background: transparent;
+}
+
+.slash-command-list > row {
+    border-radius: 10px;
+    margin: 1px 2px;
+    transition: background-color 120ms ease;
+}
+
+.slash-command-list > row:hover {
+    background-color: alpha(@fg_color, 0.06);
+}
+
+.slash-command-list > row:selected {
+    background-color: alpha(@accent_bg_color, 0.22);
+}
+
+/* Generic popover entrance + row hover motion */
+popover > contents {
+    transition: opacity 140ms ease;
+}
+
+.navigation-sidebar > row {
+    border-radius: 8px;
+    transition: background-color 140ms ease;
+}
+
+.model-picker-btn,
+.instance-btn {
+    transition: background-color 140ms ease;
+}
+
 .spotlight-response-area {
     border-top: 1px solid @borders;
     padding: 10px 14px;

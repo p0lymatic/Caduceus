@@ -712,6 +712,24 @@ impl MainWindow {
             mw_buf.refresh_slash_popover();
         });
 
+        // Leaving the composer dismisses the slash popup.
+        let focus_ctrl = gtk4::EventControllerFocus::new();
+        let mw_focus = self.clone();
+        focus_ctrl.connect_is_focus_notify(move |ctrl| {
+            if !ctrl.contains_focus() {
+                // Defer: a click on a slash row moves focus into the
+                // popover first; only hide once focus has settled outside
+                // both the composer and the popover.
+                let mw_idle = mw_focus.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || {
+                    if !mw_idle.inner.input_view.has_focus() {
+                        mw_idle.hide_slash_popover();
+                    }
+                });
+            }
+        });
+        self.inner.input_view.add_controller(focus_ctrl);
+
         // Keyboard controller for composer (Enter send, Shift+Enter newline, Esc interrupt, Ctrl+V image)
         let key_ctrl = gtk4::EventControllerKey::new();
         key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
@@ -1927,7 +1945,12 @@ impl MainWindow {
         let pop = gtk4::Popover::new();
         pop.set_parent(&self.inner.input_view);
         pop.set_position(gtk4::PositionType::Top);
-        pop.set_autohide(true);
+        // Autohide popovers grab keyboard focus, which stole typing from
+        // the composer after every character. Keep focus in the TextView
+        // and manage dismissal ourselves (pattern break, Esc, complete,
+        // focus leaving the composer).
+        pop.set_autohide(false);
+        pop.add_css_class("slash-popover");
 
         let list = gtk4::ListBox::builder()
             .selection_mode(gtk4::SelectionMode::Single)
@@ -1940,6 +1963,7 @@ impl MainWindow {
             .propagate_natural_height(true)
             .child(&list)
             .width_request(520)
+            .css_classes(["slash-scroll"])
             .build();
         pop.set_child(Some(&scroll));
 
@@ -2040,6 +2064,7 @@ impl MainWindow {
                 pop.popup();
             }
         }
+        self.inner.input_view.grab_focus();
     }
 
     fn move_slash_selection(&self, down: bool) {
