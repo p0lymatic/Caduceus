@@ -238,7 +238,7 @@ impl MainWindow {
 
         let toggle_sidebar_btn = gtk4::Button::builder()
             .icon_name("sidebar-show-symbolic")
-            .tooltip_text("Панель")
+            .tooltip_text(format!("{} (F9)", tr(lang, "sidebar")))
             .build();
         content_header.pack_start(&toggle_sidebar_btn);
 
@@ -616,7 +616,26 @@ impl MainWindow {
             &add_menu_btn,
             &model_btn,
         );
+
+        // F9 toggles the sidebar, matching the GNOME convention.
+        let mw_f9 = mw.clone();
+        let shortcut = gtk4::ShortcutController::new();
+        shortcut.set_scope(gtk4::ShortcutScope::Global);
+        shortcut.add_shortcut(gtk4::Shortcut::new(
+            gtk4::ShortcutTrigger::parse_string("F9"),
+            Some(gtk4::CallbackAction::new(move |_, _| {
+                mw_f9.toggle_sidebar();
+                glib::Propagation::Stop
+            })),
+        ));
+        mw.window.add_controller(shortcut);
         mw
+    }
+
+    pub fn toggle_sidebar(&self) {
+        let mut visible = self.inner.sidebar_visible.borrow_mut();
+        *visible = !*visible;
+        self.inner.sidebar_revealer.set_reveal_child(*visible);
     }
 
     pub fn refresh_welcome_icons(&self) {
@@ -671,12 +690,7 @@ impl MainWindow {
     ) {
         let mw_side = self.clone();
         toggle_sidebar_btn.connect_clicked(move |_| {
-            let mut visible = mw_side.inner.sidebar_visible.borrow_mut();
-            *visible = !*visible;
-            mw_side
-                .inner
-                .sidebar_revealer
-                .set_reveal_child(*visible);
+            mw_side.toggle_sidebar();
         });
 
         let mw_sk = self.clone();
