@@ -361,10 +361,28 @@ impl MainWindow {
         event(BackendEvent::ConnectionChanged(
             ConnectionStatus::Disconnected,
         ));
-        assert!(bar.is_revealed() && bar.button_label().is_none());
+        let offline = || {
+            assert!(
+                bar.is_revealed(),
+                "the loss banner must survive without an API"
+            );
+            assert_eq!(
+                bar.title().as_str(),
+                "Связь с чатом потеряна. Для просмотра истории нужно подключение."
+            );
+            assert!(strip
+                .scope
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.api.is_none()));
+            // The AdwBanner string property may normalize an unset label
+            // to empty once set_button_label has assigned a value.
+            assert!(bar.button_label().as_deref().is_none_or(str::is_empty));
+        };
+        offline();
         open();
         event(BackendEvent::ConnectionChanged(ConnectionStatus::Connected));
-        assert!(bar.button_label().is_none());
+        offline();
         event(BackendEvent::DesktopApi(real_api.for_profile("foreign")));
         assert!(!bar.is_revealed());
         open();

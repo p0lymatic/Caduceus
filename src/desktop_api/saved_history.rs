@@ -90,6 +90,8 @@ pub struct Snapshot {
 
 #[derive(Deserialize)]
 struct WirePage {
+    #[serde(default)]
+    ok: Option<bool>,
     session_id: String,
     profile: String,
     messages: Vec<Value>,
@@ -109,6 +111,9 @@ fn decode(bytes: &[u8], id: &str, profile: &str) -> Result<Snapshot, Error> {
         return Err(Error::Invalid);
     }
     let page: WirePage = serde_json::from_slice(bytes).map_err(|_| Error::Invalid)?;
+    if page.ok == Some(false) {
+        return Err(Error::Read);
+    }
     if profile.trim().is_empty()
         || page.profile != profile
         || !valid_id(id)
@@ -287,6 +292,14 @@ mod tests {
             let mut invalid = fixture();
             invalid["messages"][1][key] = bad;
             assert_eq!(parse(invalid).unwrap_err(), Error::Invalid);
+        }
+        for (ok, expected) in [
+            (json!(false), Error::Read),
+            (json!("false"), Error::Invalid),
+        ] {
+            let mut rejected = fixture();
+            rejected["ok"] = ok;
+            assert_eq!(parse(rejected).unwrap_err(), expected);
         }
         let mut too_many = fixture();
         too_many["messages"] = json!(vec![json!({"id":1}); 121]);
