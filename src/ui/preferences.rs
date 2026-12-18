@@ -1,6 +1,6 @@
 use crate::apply_appearance_css;
 use crate::config::{normalize_ws_url, AgentKind};
-use crate::i18n::{resolve_lang, tr};
+use crate::i18n::{hermes_setting, resolve_lang, tr};
 use crate::state::{AppState, ConnectionStatus, UiCommand};
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -20,6 +20,84 @@ pub fn notify_hermes_config_loaded() {
     });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HermesKind {
+    Bool,
+    Number,
+    Choice,
+}
+
+struct HermesSpec {
+    group: &'static str,
+    key: &'static str,
+    kind: HermesKind,
+    choices: &'static [&'static str],
+}
+
+const HERMES_SPECS: &[HermesSpec] = &[
+    HermesSpec { group: "hermes_agent_behavior", key: "agent.max_turns", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_agent_behavior", key: "agent.run_budget_seconds", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_agent_behavior", key: "agent.gateway_timeout", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_agent_behavior", key: "agent.reasoning_echo", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_agent_behavior", key: "agent.verify_on_stop", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_approvals", key: "approvals.destructive_slash_confirm", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_approvals", key: "approvals.mcp_reload_confirm", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_approvals", key: "approvals.approvers_only", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_approvals", key: "approvals.timeout", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_approvals", key: "approvals.denial_breaker_threshold", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_approvals", key: "approvals.cron_mode", kind: HermesKind::Choice, choices: &["deny", "approve"] },
+    HermesSpec { group: "hermes_approvals", key: "approvals.unattended_mode", kind: HermesKind::Choice, choices: &["deny", "approve"] },
+    HermesSpec { group: "hermes_display", key: "display.show_reasoning", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_display", key: "display.reasoning_full", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_display", key: "display.bell_on_complete", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_display", key: "display.bell_on_prompt", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_display", key: "display.timestamps", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_display", key: "display.busy_input_mode", kind: HermesKind::Choice, choices: &["interrupt", "queue", "steer"] },
+    HermesSpec { group: "hermes_display", key: "display.interim_assistant_messages", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_display", key: "display.compact", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_compression", key: "compression.enabled", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_compression", key: "compression.threshold", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_compression", key: "compression.target_ratio", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_compression", key: "compression.protect_last_n", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_compression", key: "compression.max_attempts", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_compression", key: "compression.progress_notices", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_terminal", key: "terminal.timeout", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_terminal", key: "terminal.persistent_shell", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_terminal", key: "terminal.process_wait_auto_notify", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_web", key: "web.cache_enabled", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_web", key: "web.cache_ttl_minutes", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_web", key: "web.extract_char_limit", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_web", key: "web.keyless_fallback", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_browser", key: "browser.headed", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_browser", key: "browser.inactivity_timeout", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_browser", key: "browser.command_timeout", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_browser", key: "browser.allow_private_urls", kind: HermesKind::Bool, choices: &[] },
+    HermesSpec { group: "hermes_tools", key: "tool_output.max_bytes", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_tools", key: "tool_output.max_lines", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_tools", key: "file_read_max_chars", kind: HermesKind::Number, choices: &[] },
+    HermesSpec { group: "hermes_tools", key: "mcp_discovery_timeout", kind: HermesKind::Number, choices: &[] },
+];
+
+enum HermesRowHandle {
+    Bool {
+        key: &'static str,
+        row: adw::SwitchRow,
+    },
+    Entry {
+        key: &'static str,
+        row: adw::EntryRow,
+    },
+    Choice {
+        key: &'static str,
+        row: adw::ComboRow,
+        values: &'static [&'static str],
+    },
+}
+
+fn json_path<'a>(val: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    path.split('.').try_fold(val, |cur, part| cur.get(part))
+}
+
 pub fn open_preferences(
     parent: &adw::ApplicationWindow,
     state: Rc<RefCell<AppState>>,
@@ -37,40 +115,44 @@ pub fn open_preferences(
         .default_height(700)
         .build();
 
+    let hermes_loading = Rc::new(RefCell::new(false));
+
     // ── Page 1: Подключение ──────────────────────────────────────────────────
     let conn_page = adw::PreferencesPage::builder()
-        .title("Подключение")
+        .title(tr(lang, "connection"))
         .icon_name("network-server-symbolic")
         .build();
 
     let (conn_text, conn_tooltip) = match &state.borrow().connection {
-        ConnectionStatus::Connected => ("Подключено", None),
-        ConnectionStatus::Connecting => ("Подключение", None),
-        ConnectionStatus::Disconnected => ("Отключено", None),
-        ConnectionStatus::Error(e) => ("Ошибка", Some(e.clone())),
+        ConnectionStatus::Connected => (tr(lang, "connected"), None),
+        ConnectionStatus::Connecting => (tr(lang, "connecting"), None),
+        ConnectionStatus::Disconnected => (tr(lang, "disconnected"), None),
+        ConnectionStatus::Error(e) => (tr(lang, "error"), Some(e.clone())),
     };
 
     let conn_group = adw::PreferencesGroup::builder()
-        .title("Подключение")
+        .title(tr(lang, "connection"))
         .build();
 
     let ws_row = adw::EntryRow::builder()
-        .title("URL сервера")
+        .title(tr(lang, "ws_url"))
         .text(&active_inst.ws_url)
         .visible(active_inst.kind != AgentKind::Acp)
         .build();
     let token_row = adw::PasswordEntryRow::builder()
-        .title("Токен авторизации")
+        .title(tr(lang, "auth_token"))
         .text(&active_inst.auth_token)
         .visible(active_inst.kind != AgentKind::Acp)
         .build();
     let acp_cmd_row = adw::EntryRow::builder()
-        .title("Команда ACP")
+        .title(tr(lang, "acp_command"))
         .text(&active_inst.acp_command)
         .visible(active_inst.kind == AgentKind::Acp)
         .build();
 
-    let status_row = adw::ActionRow::builder().title("Статус").build();
+    let status_row = adw::ActionRow::builder()
+        .title(tr(lang, "status"))
+        .build();
     let status_lbl = gtk4::Label::builder()
         .label(conn_text)
         .valign(gtk4::Align::Center)
@@ -82,7 +164,7 @@ pub fn open_preferences(
         status_lbl.set_tooltip_text(Some(&tip));
     }
     let reconnect_btn = gtk4::Button::builder()
-        .label("Переподключить")
+        .label(tr(lang, "reconnect"))
         .valign(gtk4::Align::Center)
         .build();
     status_row.add_suffix(&status_lbl);
@@ -94,17 +176,19 @@ pub fn open_preferences(
     conn_group.add(&status_row);
     conn_page.add(&conn_group);
 
-    let shot_group = adw::PreferencesGroup::builder().title("Скриншоты").build();
+    let shot_group = adw::PreferencesGroup::builder()
+        .title(tr(lang, "screenshots"))
+        .build();
     let max_w_row = adw::SpinRow::with_range(320.0, 3840.0, 64.0);
-    max_w_row.set_title("Макс. ширина");
+    max_w_row.set_title(tr(lang, "screenshot_max_width"));
     max_w_row.set_value(cfg.screenshot.max_width as f64);
 
     let quality_row = adw::SpinRow::with_range(10.0, 100.0, 5.0);
-    quality_row.set_title("Качество JPEG");
+    quality_row.set_title(tr(lang, "jpeg_quality"));
     quality_row.set_value(cfg.screenshot.jpeg_quality as f64);
 
     let hide_shot_row = adw::SwitchRow::builder()
-        .title("Скрывать окно при захвате")
+        .title(tr(lang, "hide_on_capture"))
         .active(cfg.screenshot.hide_window_during_capture)
         .build();
     shot_group.add(&max_w_row);
@@ -112,19 +196,23 @@ pub fn open_preferences(
     shot_group.add(&hide_shot_row);
     conn_page.add(&shot_group);
 
-    let spot_group = adw::PreferencesGroup::builder().title("Spotlight").build();
+    let spot_group = adw::PreferencesGroup::builder()
+        .title("Spotlight")
+        .build();
     let hide_focus_row = adw::SwitchRow::builder()
-        .title("Скрывать при потере фокуса")
+        .title(tr(lang, "hide_on_focus_lost"))
         .active(cfg.spotlight.hide_on_focus_lost)
         .build();
     let spot_w_row = adw::SpinRow::with_range(480.0, 1200.0, 20.0);
-    spot_w_row.set_title("Ширина окна");
+    spot_w_row.set_title(tr(lang, "window_width"));
     spot_w_row.set_value(cfg.spotlight.width as f64);
     spot_group.add(&hide_focus_row);
     spot_group.add(&spot_w_row);
     conn_page.add(&spot_group);
 
-    let ov_group = adw::PreferencesGroup::builder().title("Оверлей").build();
+    let ov_group = adw::PreferencesGroup::builder()
+        .title(tr(lang, "overlay"))
+        .build();
     let mcp_bind_row = adw::EntryRow::builder()
         .title(tr(lang, "overlay_mcp_bind"))
         .text(&cfg.overlay.mcp_bind)
@@ -134,10 +222,10 @@ pub fn open_preferences(
         .text(&cfg.overlay.mcp_auth_token)
         .build();
     let top_off_row = adw::SpinRow::with_range(0.0, 128.0, 2.0);
-    top_off_row.set_title("Отступ верхней панели, px");
+    top_off_row.set_title(tr(lang, "top_bar_offset"));
     top_off_row.set_value(cfg.overlay.top_bar_offset_px as f64);
     let dur_row = adw::SpinRow::with_range(1.0, 60.0, 1.0);
-    dur_row.set_title("Таймаут показа, с");
+    dur_row.set_title(tr(lang, "display_duration"));
     dur_row.set_value(cfg.overlay.default_duration_sec as f64);
     ov_group.add(&mcp_bind_row);
     ov_group.add(&mcp_token_row);
@@ -153,7 +241,13 @@ pub fn open_preferences(
 
     let lang_group = adw::PreferencesGroup::new();
     let langs = ["auto", "ru", "en", "de"];
-    let lang_model = gtk4::StringList::new(&["Auto", "Русский", "English", "Deutsch"]);
+    let lang_labels = [
+        tr(lang, "auto_lang"),
+        "Русский",
+        "English",
+        "Deutsch",
+    ];
+    let lang_model = gtk4::StringList::new(&lang_labels);
     let lang_idx = langs.iter().position(|&s| s == cfg.language).unwrap_or(0) as u32;
     let lang_row = adw::ComboRow::builder()
         .title(tr(lang, "language"))
@@ -164,81 +258,94 @@ pub fn open_preferences(
     app_page.add(&lang_group);
 
     let typo_group = adw::PreferencesGroup::builder()
-        .title("Типографика")
+        .title(tr(lang, "typography"))
         .build();
     let font_sz_row = adw::SpinRow::with_range(11.0, 22.0, 1.0);
-    font_sz_row.set_title("Размер шрифта");
+    font_sz_row.set_title(tr(lang, "font_size"));
     font_sz_row.set_value(cfg.appearance.font_size as f64);
 
     let mono_font_row = adw::EntryRow::builder()
-        .title("Моноширинный шрифт")
+        .title(tr(lang, "mono_font"))
         .text(&cfg.appearance.mono_font)
         .build();
 
     let code_sz_row = adw::SpinRow::with_range(10.0, 20.0, 1.0);
-    code_sz_row.set_title("Размер кода");
+    code_sz_row.set_title(tr(lang, "code_font_size"));
     code_sz_row.set_value(cfg.appearance.code_font_size as f64);
     typo_group.add(&font_sz_row);
     typo_group.add(&mono_font_row);
     typo_group.add(&code_sz_row);
     app_page.add(&typo_group);
 
-    let style_group = adw::PreferencesGroup::builder().title("Стиль").build();
+    let style_group = adw::PreferencesGroup::builder()
+        .title(tr(lang, "style"))
+        .build();
 
     let accents = ["system", "amber", "blue", "green", "purple", "rose", "teal"];
-    let accent_model = gtk4::StringList::new(&[
-        "Системный",
-        "Янтарный",
-        "Синий",
-        "Зелёный",
-        "Фиолетовый",
-        "Розовый",
-        "Бирюзовый",
-    ]);
+    let accent_labels = [
+        tr(lang, "accent_system"),
+        tr(lang, "accent_amber"),
+        tr(lang, "accent_blue"),
+        tr(lang, "accent_green"),
+        tr(lang, "accent_purple"),
+        tr(lang, "accent_rose"),
+        tr(lang, "accent_teal"),
+    ];
+    let accent_model = gtk4::StringList::new(&accent_labels);
     let accent_idx = accents
         .iter()
         .position(|&s| s == cfg.appearance.accent_preset)
         .unwrap_or(0) as u32;
     let accent_row = adw::ComboRow::builder()
-        .title("Акцентный цвет")
+        .title(tr(lang, "accent_color"))
         .model(&accent_model)
         .selected(accent_idx)
         .build();
 
     let bubble_styles = ["filled", "outlined", "minimal"];
-    let bubble_model = gtk4::StringList::new(&["Карточка", "Контур", "Минимальный"]);
+    let bubble_labels = [
+        tr(lang, "bubble_filled"),
+        tr(lang, "bubble_outlined"),
+        tr(lang, "bubble_minimal"),
+    ];
+    let bubble_model = gtk4::StringList::new(&bubble_labels);
     let bubble_idx = bubble_styles
         .iter()
         .position(|&s| s == cfg.appearance.bubble_style)
         .unwrap_or(0) as u32;
     let bubble_row = adw::ComboRow::builder()
-        .title("Стиль сообщений")
+        .title(tr(lang, "bubble_style"))
         .model(&bubble_model)
         .selected(bubble_idx)
         .build();
 
     let spacings = ["compact", "normal", "spacious"];
-    let spacing_model = gtk4::StringList::new(&["Компактный", "Обычный", "Просторный"]);
+    let spacing_labels = [
+        tr(lang, "spacing_compact"),
+        tr(lang, "spacing_normal"),
+        tr(lang, "spacing_spacious"),
+    ];
+    let spacing_model = gtk4::StringList::new(&spacing_labels);
     let spacing_idx = spacings
         .iter()
         .position(|&s| s == cfg.appearance.message_spacing)
         .unwrap_or(1) as u32;
     let spacing_row = adw::ComboRow::builder()
-        .title("Интервал сообщений")
+        .title(tr(lang, "message_spacing"))
         .model(&spacing_model)
         .selected(spacing_idx)
         .build();
 
     let radius_row = adw::SpinRow::with_range(0.0, 24.0, 2.0);
-    radius_row.set_title("Скругление карточек");
+    radius_row.set_title(tr(lang, "card_radius"));
     radius_row.set_value(cfg.appearance.card_radius as f64);
 
     let width_row = adw::SpinRow::with_range(600.0, 1400.0, 20.0);
-    width_row.set_title("Ширина ленты");
+    width_row.set_title(tr(lang, "chat_width"));
     width_row.set_value(cfg.appearance.chat_max_width as f64);
 
     let anim_row = adw::SwitchRow::builder()
-        .title("Анимации")
+        .title(tr(lang, "animations"))
         .active(cfg.appearance.animations_enabled)
         .build();
 
@@ -251,7 +358,7 @@ pub fn open_preferences(
     app_page.add(&style_group);
 
     let comp_group = adw::PreferencesGroup::builder()
-        .title(tr(lang, "message_placeholder").trim_end_matches("..."))
+        .title(tr(lang, "composer"))
         .build();
     let comp_two_row = adw::SwitchRow::builder()
         .title(tr(lang, "composer_two_row"))
@@ -285,22 +392,47 @@ pub fn open_preferences(
         .icon_name("emblem-system-symbolic")
         .build();
 
-    let h_group = adw::PreferencesGroup::builder().title("Агент").build();
+    let h_group = adw::PreferencesGroup::builder()
+        .title(tr(lang, "agent"))
+        .build();
 
-    let h_provider_row = adw::EntryRow::builder().title("Провайдер").build();
-    let h_model_row = adw::EntryRow::builder().title("Модель").build();
+    let h_provider_row = adw::EntryRow::builder()
+        .title(tr(lang, "provider"))
+        .show_apply_button(true)
+        .build();
+    let h_model_row = adw::EntryRow::builder()
+        .title(tr(lang, "model"))
+        .show_apply_button(true)
+        .build();
 
     let efforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
-    let effort_model = gtk4::StringList::new(&efforts);
+    let effort_labels: Vec<&str> = [
+        "effort_none",
+        "effort_minimal",
+        "effort_low",
+        "effort_medium",
+        "effort_high",
+        "effort_xhigh",
+        "effort_max",
+    ]
+    .iter()
+    .map(|k| tr(lang, k))
+    .collect();
+    let effort_model = gtk4::StringList::new(&effort_labels);
     let h_effort_row = adw::ComboRow::builder()
-        .title("Уровень рассуждений")
+        .title(tr(lang, "reasoning_effort"))
         .model(&effort_model)
         .build();
 
     let approvals = ["manual", "smart", "yolo"];
-    let approval_model = gtk4::StringList::new(&["Ручной", "Умный", "Авто"]);
+    let approval_labels = [
+        tr(lang, "approval_manual"),
+        tr(lang, "approval_smart"),
+        tr(lang, "approval_auto"),
+    ];
+    let approval_model = gtk4::StringList::new(&approval_labels);
     let h_approval_row = adw::ComboRow::builder()
-        .title("Подтверждение действий")
+        .title(tr(lang, "approval_mode"))
         .model(&approval_model)
         .build();
 
@@ -309,13 +441,21 @@ pub fn open_preferences(
         .build();
 
     let thinking_modes = ["collapsed", "truncated", "full"];
-    let thinking_model = gtk4::StringList::new(&["Свёрнутый", "Сокращённый", "Полный"]);
+    let thinking_labels = [
+        tr(lang, "thinking_collapsed"),
+        tr(lang, "thinking_truncated"),
+        tr(lang, "thinking_full"),
+    ];
+    let thinking_model = gtk4::StringList::new(&thinking_labels);
     let h_thinking_row = adw::ComboRow::builder()
-        .title("Режим рассуждений")
+        .title(tr(lang, "thinking_mode"))
         .model(&thinking_model)
         .build();
 
-    let h_cwd_row = adw::EntryRow::builder().title("Рабочая директория").build();
+    let h_cwd_row = adw::EntryRow::builder()
+        .title(tr(lang, "working_dir"))
+        .show_apply_button(true)
+        .build();
 
     h_group.add(&h_provider_row);
     h_group.add(&h_model_row);
@@ -326,33 +466,128 @@ pub fn open_preferences(
     h_group.add(&h_cwd_row);
     hermes_page.add(&h_group);
 
-    // Dynamic group: every other scalar key Hermes reports in config.get
-    // ("full") gets an editable row, so new Hermes options are reachable
-    // from the GUI without editing config files by hand.
-    let h_extra_group = adw::PreferencesGroup::builder()
-        .title("Прочее (Hermes)")
-        .build();
-    hermes_page.add(&h_extra_group);
+    // Curated Hermes settings, grouped and localized, instead of dumping raw
+    // config keys. Every row maps back to the dotted Hermes config path.
+    let hermes_rows: Rc<RefCell<Vec<HermesRowHandle>>> = Rc::new(RefCell::new(Vec::new()));
+    let mut current_group_key = "";
+    let mut current_group: Option<adw::PreferencesGroup> = None;
+    for spec in HERMES_SPECS {
+        if spec.group != current_group_key {
+            let group = adw::PreferencesGroup::builder()
+                .title(tr(lang, spec.group))
+                .build();
+            hermes_page.add(&group);
+            current_group = Some(group);
+            current_group_key = spec.group;
+        }
+        let Some(group) = current_group.as_ref() else {
+            continue;
+        };
+        let (title, desc) = hermes_setting(lang, spec.key).unwrap_or((spec.key, ""));
+        match spec.kind {
+            HermesKind::Bool => {
+                let row = adw::SwitchRow::builder()
+                    .title(title)
+                    .subtitle(desc)
+                    .build();
+                let tx = ui_tx.clone();
+                let hl = hermes_loading.clone();
+                let key = spec.key;
+                row.connect_active_notify(move |r| {
+                    if *hl.borrow() {
+                        return;
+                    }
+                    let _ = tx.send_blocking(UiCommand::SetHermesConfig {
+                        key: key.to_string(),
+                        value: serde_json::json!(r.is_active()),
+                    });
+                });
+                group.add(&row);
+                hermes_rows.borrow_mut().push(HermesRowHandle::Bool { key, row });
+            }
+            HermesKind::Choice => {
+                let labels: Vec<&str> = spec
+                    .choices
+                    .iter()
+                    .map(|v| tr(lang, &format!("choice_{v}")))
+                    .collect();
+                let model = gtk4::StringList::new(&labels);
+                let row = adw::ComboRow::builder()
+                    .title(title)
+                    .subtitle(desc)
+                    .model(&model)
+                    .build();
+                let tx = ui_tx.clone();
+                let hl = hermes_loading.clone();
+                let key = spec.key;
+                let values = spec.choices;
+                row.connect_selected_notify(move |r| {
+                    if *hl.borrow() {
+                        return;
+                    }
+                    if let Some(val) = values.get(r.selected() as usize) {
+                        let _ = tx.send_blocking(UiCommand::SetHermesConfig {
+                            key: key.to_string(),
+                            value: serde_json::json!(val),
+                        });
+                    }
+                });
+                group.add(&row);
+                hermes_rows.borrow_mut().push(HermesRowHandle::Choice { key, row, values });
+            }
+            HermesKind::Number => {
+                let row = adw::EntryRow::builder()
+                    .title(title)
+                    .show_apply_button(true)
+                    .build();
+                if !desc.is_empty() {
+                    row.set_tooltip_text(Some(desc));
+                }
+                let tx = ui_tx.clone();
+                let hl = hermes_loading.clone();
+                let key = spec.key;
+                row.connect_apply(move |r| {
+                    if *hl.borrow() {
+                        return;
+                    }
+                    let raw = r.text().trim().to_string();
+                    if raw.is_empty() {
+                        return;
+                    }
+                    let value = raw
+                        .parse::<i64>()
+                        .map(|v| serde_json::json!(v))
+                        .unwrap_or_else(|_| {
+                            raw.parse::<f64>()
+                                .map(|f| serde_json::json!(f))
+                                .unwrap_or_else(|_| serde_json::json!(raw))
+                        });
+                    let _ = tx.send_blocking(UiCommand::SetHermesConfig {
+                        key: key.to_string(),
+                        value,
+                    });
+                });
+                group.add(&row);
+                hermes_rows.borrow_mut().push(HermesRowHandle::Entry { key, row });
+            }
+        }
+    }
 
     win.add(&conn_page);
     win.add(&app_page);
     win.add(&hermes_page);
 
-    let hermes_loading = Rc::new(RefCell::new(false));
-    let extra_hermes_rows: Rc<RefCell<Vec<gtk4::Widget>>> = Rc::new(RefCell::new(Vec::new()));
     let sync_hermes = {
         let state = state.clone();
         let hl = hermes_loading.clone();
-        let extra_rows = extra_hermes_rows.clone();
         let hm = h_model_row.clone();
         let hp = h_provider_row.clone();
-        let h_extra = h_extra_group.clone();
-        let tx_extra = ui_tx.clone();
         let he = h_effort_row.clone();
         let ha = h_approval_row.clone();
         let hf = h_fast_row.clone();
         let ht = h_thinking_row.clone();
         let hc = h_cwd_row.clone();
+        let rows = hermes_rows.clone();
         Rc::new(move || {
             let cfg_val = state.borrow().hermes_remote_config.clone();
             if cfg_val.is_null() {
@@ -420,7 +655,33 @@ pub fn open_preferences(
             {
                 hc.set_text(cwd);
             }
-            rebuild_extra_hermes_rows(&h_extra, &extra_rows, &cfg_val, tx_extra.clone());
+            for handle in rows.borrow().iter() {
+                match handle {
+                    HermesRowHandle::Bool { key, row } => {
+                        if let Some(b) = json_path(&cfg_val, key).and_then(|v| v.as_bool()) {
+                            row.set_active(b);
+                        }
+                    }
+                    HermesRowHandle::Entry { key, row } => {
+                        if let Some(v) = json_path(&cfg_val, key) {
+                            let text = match v {
+                                serde_json::Value::String(s) => s.clone(),
+                                serde_json::Value::Number(n) => n.to_string(),
+                                serde_json::Value::Bool(b) => b.to_string(),
+                                _ => String::new(),
+                            };
+                            row.set_text(&text);
+                        }
+                    }
+                    HermesRowHandle::Choice { key, row, values } => {
+                        if let Some(s) = json_path(&cfg_val, key).and_then(|v| v.as_str()) {
+                            if let Some(idx) = values.iter().position(|&x| x == s) {
+                                row.set_selected(idx as u32);
+                            }
+                        }
+                    }
+                }
+            }
             *hl.borrow_mut() = false;
         })
     };
@@ -682,130 +943,4 @@ pub fn open_preferences(
     });
 
     win.present();
-}
-
-/// Flatten scalar leaves of the Hermes "full" config into editable rows.
-/// Keys already covered by dedicated rows above are skipped. Applying a
-/// row sends `config.set` with the dotted path Hermes reported.
-fn rebuild_extra_hermes_rows(
-    group: &adw::PreferencesGroup,
-    extra_rows: &Rc<RefCell<Vec<gtk4::Widget>>>,
-    cfg: &serde_json::Value,
-    ui_tx: async_channel::Sender<UiCommand>,
-) {
-    use gtk4::prelude::*;
-
-    const SKIP: &[&str] = &[
-        "model",
-        "model.default",
-        "model.provider",
-        "provider",
-        "agent.reasoning_effort",
-        "approvals.mode",
-        "agent.fast",
-        "display.thinking_mode",
-        "terminal.cwd",
-    ];
-
-    fn collect(
-        path: &str,
-        val: &serde_json::Value,
-        depth: usize,
-        out: &mut Vec<(String, serde_json::Value)>,
-    ) {
-        if out.len() >= 40 || depth > 3 {
-            return;
-        }
-        match val {
-            serde_json::Value::Object(map) => {
-                for (k, v) in map {
-                    let p = if path.is_empty() {
-                        k.clone()
-                    } else {
-                        format!("{path}.{k}")
-                    };
-                    collect(&p, v, depth + 1, out);
-                }
-            }
-            serde_json::Value::String(_)
-            | serde_json::Value::Bool(_)
-            | serde_json::Value::Number(_)
-                if !SKIP.contains(&path) =>
-            {
-                out.push((path.to_string(), val.clone()));
-            }
-            _ => {}
-        }
-    }
-
-    // Only remove rows we added ourselves. `first_child()` points at
-    // AdwPreferencesGroup's internal container, and passing that to
-    // `remove()` is a no-op that logs a critical warning forever.
-    let old_rows = std::mem::take(&mut *extra_rows.borrow_mut());
-    for row in old_rows {
-        group.remove(&row);
-    }
-
-    let mut leaves = Vec::new();
-    collect("", cfg, 0, &mut leaves);
-
-    for (path_key, value) in leaves {
-        match &value {
-            serde_json::Value::Bool(b) => {
-                let row = adw::SwitchRow::builder()
-                    .title(&path_key)
-                    .active(*b)
-                    .build();
-                let tx = ui_tx.clone();
-                let key = path_key.clone();
-                row.connect_active_notify(move |r| {
-                    let _ = tx.send_blocking(UiCommand::SetHermesConfig {
-                        key: key.clone(),
-                        value: serde_json::json!(r.is_active()),
-                    });
-                });
-                group.add(&row);
-                extra_rows.borrow_mut().push(row.upcast());
-            }
-            serde_json::Value::Number(n) => {
-                let row = adw::EntryRow::builder()
-                    .title(&path_key)
-                    .text(n.to_string())
-                    .build();
-                let tx = ui_tx.clone();
-                let key = path_key.clone();
-                row.connect_apply(move |r| {
-                    let raw = r.text().trim().to_string();
-                    let parsed = raw
-                        .parse::<i64>()
-                        .map(|v| serde_json::json!(v))
-                        .unwrap_or_else(|_| {
-                            raw.parse::<f64>()
-                                .map(|f| serde_json::json!(f))
-                                .unwrap_or_else(|_| serde_json::json!(raw))
-                        });
-                    let _ = tx.send_blocking(UiCommand::SetHermesConfig {
-                        key: key.clone(),
-                        value: parsed,
-                    });
-                });
-                group.add(&row);
-                extra_rows.borrow_mut().push(row.upcast());
-            }
-            serde_json::Value::String(text) => {
-                let row = adw::EntryRow::builder().title(&path_key).text(text).build();
-                let tx = ui_tx.clone();
-                let key = path_key.clone();
-                row.connect_apply(move |r| {
-                    let _ = tx.send_blocking(UiCommand::SetHermesConfig {
-                        key: key.clone(),
-                        value: serde_json::json!(r.text().trim()),
-                    });
-                });
-                group.add(&row);
-                extra_rows.borrow_mut().push(row.upcast());
-            }
-            _ => {}
-        }
-    }
 }

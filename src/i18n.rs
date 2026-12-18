@@ -254,8 +254,497 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::En => "Get started",
             ResolvedLang::De => "Loslegen",
         },
+        "connected" => match lang {
+            ResolvedLang::Ru => "Подключено",
+            ResolvedLang::En => "Connected",
+            ResolvedLang::De => "Verbunden",
+        },
+        "connecting" => match lang {
+            ResolvedLang::Ru => "Подключение",
+            ResolvedLang::En => "Connecting",
+            ResolvedLang::De => "Verbinde…",
+        },
+        "disconnected" => match lang {
+            ResolvedLang::Ru => "Отключено",
+            ResolvedLang::En => "Disconnected",
+            ResolvedLang::De => "Getrennt",
+        },
+        "error" => match lang {
+            ResolvedLang::Ru => "Ошибка",
+            ResolvedLang::En => "Error",
+            ResolvedLang::De => "Fehler",
+        },
+        "status" => match lang {
+            ResolvedLang::Ru => "Статус",
+            ResolvedLang::En => "Status",
+            ResolvedLang::De => "Status",
+        },
+        "ws_url" => match lang {
+            ResolvedLang::Ru => "URL сервера",
+            ResolvedLang::En => "Server URL",
+            ResolvedLang::De => "Server-URL",
+        },
+        "auth_token" => match lang {
+            ResolvedLang::Ru => "Токен авторизации",
+            ResolvedLang::En => "Auth token",
+            ResolvedLang::De => "Auth-Token",
+        },
+        "acp_command" => match lang {
+            ResolvedLang::Ru => "Команда ACP",
+            ResolvedLang::En => "ACP command",
+            ResolvedLang::De => "ACP-Befehl",
+        },
+        "reconnect" => match lang {
+            ResolvedLang::Ru => "Переподключить",
+            ResolvedLang::En => "Reconnect",
+            ResolvedLang::De => "Neu verbinden",
+        },
+        "screenshots" => match lang {
+            ResolvedLang::Ru => "Скриншоты",
+            ResolvedLang::En => "Screenshots",
+            ResolvedLang::De => "Bildschirmfotos",
+        },
+        "screenshot_max_width" => match lang {
+            ResolvedLang::Ru => "Макс. ширина",
+            ResolvedLang::En => "Max width",
+            ResolvedLang::De => "Max. Breite",
+        },
+        "jpeg_quality" => match lang {
+            ResolvedLang::Ru => "Качество JPEG",
+            ResolvedLang::En => "JPEG quality",
+            ResolvedLang::De => "JPEG-Qualität",
+        },
+        "hide_on_capture" => match lang {
+            ResolvedLang::Ru => "Скрывать окно при захвате",
+            ResolvedLang::En => "Hide window while capturing",
+            ResolvedLang::De => "Fenster beim Aufnehmen ausblenden",
+        },
+        "hide_on_focus_lost" => match lang {
+            ResolvedLang::Ru => "Скрывать при потере фокуса",
+            ResolvedLang::En => "Hide when focus is lost",
+            ResolvedLang::De => "Bei Fokusverlust ausblenden",
+        },
+        "window_width" => match lang {
+            ResolvedLang::Ru => "Ширина окна",
+            ResolvedLang::En => "Window width",
+            ResolvedLang::De => "Fensterbreite",
+        },
+        "overlay" => match lang {
+            ResolvedLang::Ru => "Оверлей",
+            ResolvedLang::En => "Overlay",
+            ResolvedLang::De => "Overlay",
+        },
+        "top_bar_offset" => match lang {
+            ResolvedLang::Ru => "Отступ верхней панели, px",
+            ResolvedLang::En => "Top bar offset, px",
+            ResolvedLang::De => "Abstand der oberen Leiste, px",
+        },
+        "display_duration" => match lang {
+            ResolvedLang::Ru => "Таймаут показа, с",
+            ResolvedLang::En => "Display timeout, s",
+            ResolvedLang::De => "Anzeigedauer, s",
+        },
+        "typography" => match lang {
+            ResolvedLang::Ru => "Типографика",
+            ResolvedLang::En => "Typography",
+            ResolvedLang::De => "Typografie",
+        },
+        "font_size" => match lang {
+            ResolvedLang::Ru => "Размер шрифта",
+            ResolvedLang::En => "Font size",
+            ResolvedLang::De => "Schriftgröße",
+        },
+        "mono_font" => match lang {
+            ResolvedLang::Ru => "Моноширинный шрифт",
+            ResolvedLang::En => "Monospace font",
+            ResolvedLang::De => "Monospace-Schrift",
+        },
+        "code_font_size" => match lang {
+            ResolvedLang::Ru => "Размер кода",
+            ResolvedLang::En => "Code size",
+            ResolvedLang::De => "Codegröße",
+        },
+        "style" => match lang {
+            ResolvedLang::Ru => "Стиль",
+            ResolvedLang::En => "Style",
+            ResolvedLang::De => "Stil",
+        },
+        "accent_color" => match lang {
+            ResolvedLang::Ru => "Акцентный цвет",
+            ResolvedLang::En => "Accent color",
+            ResolvedLang::De => "Akzentfarbe",
+        },
+        "bubble_style" => match lang {
+            ResolvedLang::Ru => "Стиль сообщений",
+            ResolvedLang::En => "Message style",
+            ResolvedLang::De => "Nachrichtenstil",
+        },
+        "message_spacing" => match lang {
+            ResolvedLang::Ru => "Интервал сообщений",
+            ResolvedLang::En => "Message spacing",
+            ResolvedLang::De => "Nachrichtenabstand",
+        },
+        "card_radius" => match lang {
+            ResolvedLang::Ru => "Скругление карточек",
+            ResolvedLang::En => "Card corner radius",
+            ResolvedLang::De => "Eckenradius",
+        },
+        "chat_width" => match lang {
+            ResolvedLang::Ru => "Ширина ленты",
+            ResolvedLang::En => "Chat width",
+            ResolvedLang::De => "Chatbreite",
+        },
+        "animations" => match lang {
+            ResolvedLang::Ru => "Анимации",
+            ResolvedLang::En => "Animations",
+            ResolvedLang::De => "Animationen",
+        },
+        "composer" => match lang {
+            ResolvedLang::Ru => "Панель ввода",
+            ResolvedLang::En => "Composer",
+            ResolvedLang::De => "Eingabefeld",
+        },
+        "agent" => match lang {
+            ResolvedLang::Ru => "Агент",
+            ResolvedLang::En => "Agent",
+            ResolvedLang::De => "Agent",
+        },
+        "provider" => match lang {
+            ResolvedLang::Ru => "Провайдер",
+            ResolvedLang::En => "Provider",
+            ResolvedLang::De => "Anbieter",
+        },
+        "reasoning_effort" => match lang {
+            ResolvedLang::Ru => "Уровень рассуждений",
+            ResolvedLang::En => "Reasoning effort",
+            ResolvedLang::De => "Denkaufwand",
+        },
+        "approval_mode" => match lang {
+            ResolvedLang::Ru => "Подтверждение действий",
+            ResolvedLang::En => "Action approval",
+            ResolvedLang::De => "Aktionsbestätigung",
+        },
+        "thinking_mode" => match lang {
+            ResolvedLang::Ru => "Режим рассуждений",
+            ResolvedLang::En => "Thinking display",
+            ResolvedLang::De => "Denkmodus",
+        },
+        "working_dir" => match lang {
+            ResolvedLang::Ru => "Рабочая директория",
+            ResolvedLang::En => "Working directory",
+            ResolvedLang::De => "Arbeitsverzeichnis",
+        },
+        "auto_lang" => match lang {
+            ResolvedLang::Ru => "Авто",
+            ResolvedLang::En => "Auto",
+            ResolvedLang::De => "Automatisch",
+        },
+        "accent_system" => match lang {
+            ResolvedLang::Ru => "Системный",
+            ResolvedLang::En => "System",
+            ResolvedLang::De => "System",
+        },
+        "accent_amber" => match lang {
+            ResolvedLang::Ru => "Янтарный",
+            ResolvedLang::En => "Amber",
+            ResolvedLang::De => "Bernstein",
+        },
+        "accent_blue" => match lang {
+            ResolvedLang::Ru => "Синий",
+            ResolvedLang::En => "Blue",
+            ResolvedLang::De => "Blau",
+        },
+        "accent_green" => match lang {
+            ResolvedLang::Ru => "Зелёный",
+            ResolvedLang::En => "Green",
+            ResolvedLang::De => "Grün",
+        },
+        "accent_purple" => match lang {
+            ResolvedLang::Ru => "Фиолетовый",
+            ResolvedLang::En => "Purple",
+            ResolvedLang::De => "Violett",
+        },
+        "accent_rose" => match lang {
+            ResolvedLang::Ru => "Розовый",
+            ResolvedLang::En => "Rose",
+            ResolvedLang::De => "Rosé",
+        },
+        "accent_teal" => match lang {
+            ResolvedLang::Ru => "Бирюзовый",
+            ResolvedLang::En => "Teal",
+            ResolvedLang::De => "Türkis",
+        },
+        "bubble_filled" => match lang {
+            ResolvedLang::Ru => "Карточка",
+            ResolvedLang::En => "Card",
+            ResolvedLang::De => "Karte",
+        },
+        "bubble_outlined" => match lang {
+            ResolvedLang::Ru => "Контур",
+            ResolvedLang::En => "Outline",
+            ResolvedLang::De => "Umriss",
+        },
+        "bubble_minimal" => match lang {
+            ResolvedLang::Ru => "Минимальный",
+            ResolvedLang::En => "Minimal",
+            ResolvedLang::De => "Minimal",
+        },
+        "spacing_compact" => match lang {
+            ResolvedLang::Ru => "Компактный",
+            ResolvedLang::En => "Compact",
+            ResolvedLang::De => "Kompakt",
+        },
+        "spacing_normal" => match lang {
+            ResolvedLang::Ru => "Обычный",
+            ResolvedLang::En => "Normal",
+            ResolvedLang::De => "Normal",
+        },
+        "spacing_spacious" => match lang {
+            ResolvedLang::Ru => "Просторный",
+            ResolvedLang::En => "Spacious",
+            ResolvedLang::De => "Geräumig",
+        },
+        "approval_manual" => match lang {
+            ResolvedLang::Ru => "Ручной",
+            ResolvedLang::En => "Manual",
+            ResolvedLang::De => "Manuell",
+        },
+        "approval_smart" => match lang {
+            ResolvedLang::Ru => "Умный",
+            ResolvedLang::En => "Smart",
+            ResolvedLang::De => "Intelligent",
+        },
+        "approval_auto" => match lang {
+            ResolvedLang::Ru => "Авто",
+            ResolvedLang::En => "Auto",
+            ResolvedLang::De => "Automatisch",
+        },
+        "thinking_collapsed" => match lang {
+            ResolvedLang::Ru => "Свёрнутый",
+            ResolvedLang::En => "Collapsed",
+            ResolvedLang::De => "Eingeklappt",
+        },
+        "thinking_truncated" => match lang {
+            ResolvedLang::Ru => "Сокращённый",
+            ResolvedLang::En => "Truncated",
+            ResolvedLang::De => "Gekürzt",
+        },
+        "thinking_full" => match lang {
+            ResolvedLang::Ru => "Полный",
+            ResolvedLang::En => "Full",
+            ResolvedLang::De => "Vollständig",
+        },
+        "effort_none" => match lang {
+            ResolvedLang::Ru => "Нет",
+            ResolvedLang::En => "None",
+            ResolvedLang::De => "Keine",
+        },
+        "effort_minimal" => match lang {
+            ResolvedLang::Ru => "Минимальный",
+            ResolvedLang::En => "Minimal",
+            ResolvedLang::De => "Minimal",
+        },
+        "effort_low" => match lang {
+            ResolvedLang::Ru => "Низкий",
+            ResolvedLang::En => "Low",
+            ResolvedLang::De => "Niedrig",
+        },
+        "effort_medium" => match lang {
+            ResolvedLang::Ru => "Средний",
+            ResolvedLang::En => "Medium",
+            ResolvedLang::De => "Mittel",
+        },
+        "effort_high" => match lang {
+            ResolvedLang::Ru => "Высокий",
+            ResolvedLang::En => "High",
+            ResolvedLang::De => "Hoch",
+        },
+        "effort_xhigh" => match lang {
+            ResolvedLang::Ru => "Очень высокий",
+            ResolvedLang::En => "Extra high",
+            ResolvedLang::De => "Sehr hoch",
+        },
+        "effort_max" => match lang {
+            ResolvedLang::Ru => "Максимум",
+            ResolvedLang::En => "Max",
+            ResolvedLang::De => "Maximum",
+        },
+        "hermes_agent_behavior" => match lang {
+            ResolvedLang::Ru => "Поведение агента",
+            ResolvedLang::En => "Agent behavior",
+            ResolvedLang::De => "Agentenverhalten",
+        },
+        "hermes_approvals" => match lang {
+            ResolvedLang::Ru => "Подтверждения",
+            ResolvedLang::En => "Approvals",
+            ResolvedLang::De => "Genehmigungen",
+        },
+        "hermes_display" => match lang {
+            ResolvedLang::Ru => "Отображение",
+            ResolvedLang::En => "Display",
+            ResolvedLang::De => "Anzeige",
+        },
+        "hermes_compression" => match lang {
+            ResolvedLang::Ru => "Сжатие контекста",
+            ResolvedLang::En => "Context compression",
+            ResolvedLang::De => "Kontextkomprimierung",
+        },
+        "hermes_terminal" => match lang {
+            ResolvedLang::Ru => "Терминал",
+            ResolvedLang::En => "Terminal",
+            ResolvedLang::De => "Terminal",
+        },
+        "hermes_web" => match lang {
+            ResolvedLang::Ru => "Веб-инструменты",
+            ResolvedLang::En => "Web tools",
+            ResolvedLang::De => "Web-Werkzeuge",
+        },
+        "hermes_browser" => match lang {
+            ResolvedLang::Ru => "Браузер",
+            ResolvedLang::En => "Browser",
+            ResolvedLang::De => "Browser",
+        },
+        "hermes_tools" => match lang {
+            ResolvedLang::Ru => "Инструменты и вывод",
+            ResolvedLang::En => "Tools & output",
+            ResolvedLang::De => "Werkzeuge & Ausgabe",
+        },
+        "steer_send" => match lang {
+            ResolvedLang::Ru => "Отправить без прерывания",
+            ResolvedLang::En => "Send without interrupting",
+            ResolvedLang::De => "Ohne Unterbrechen senden",
+        },
+        "context_label" => match lang {
+            ResolvedLang::Ru => "Контекст",
+            ResolvedLang::En => "Context",
+            ResolvedLang::De => "Kontext",
+        },
+        "compact" => match lang {
+            ResolvedLang::Ru => "Компакт",
+            ResolvedLang::En => "Compact",
+            ResolvedLang::De => "Kompakt",
+        },
+        "compact_hint" => match lang {
+            ResolvedLang::Ru => "Компактировать контекст (session.compress)",
+            ResolvedLang::En => "Compact context (session.compress)",
+            ResolvedLang::De => "Kontext komprimieren (session.compress)",
+        },
+        "retry" => match lang {
+            ResolvedLang::Ru => "Повторить",
+            ResolvedLang::En => "Retry",
+            ResolvedLang::De => "Erneut versuchen",
+        },
+        "no_connection" => match lang {
+            ResolvedLang::Ru => "Нет подключения",
+            ResolvedLang::En => "Not connected",
+            ResolvedLang::De => "Keine Verbindung",
+        },
+        "no_link" => match lang {
+            ResolvedLang::Ru => "Нет связи",
+            ResolvedLang::En => "Offline",
+            ResolvedLang::De => "Keine Verbindung",
+        },
+        "connection_error" => match lang {
+            ResolvedLang::Ru => "Ошибка подключения",
+            ResolvedLang::En => "Connection error",
+            ResolvedLang::De => "Verbindungsfehler",
+        },
+        "hermes_unavailable" => match lang {
+            ResolvedLang::Ru => "Hermes недоступен — проверьте, что сервер запущен",
+            ResolvedLang::En => "Hermes is unavailable — check that the server is running",
+            ResolvedLang::De => "Hermes ist nicht erreichbar — läuft der Server?",
+        },
+        "hermes_unavailable_err" => match lang {
+            ResolvedLang::Ru => "Hermes недоступен",
+            ResolvedLang::En => "Hermes unavailable",
+            ResolvedLang::De => "Hermes nicht erreichbar",
+        },
+        "select_model" => match lang {
+            ResolvedLang::Ru => "Выбрать модель",
+            ResolvedLang::En => "Select model",
+            ResolvedLang::De => "Modell auswählen",
+        },
+        "choice_deny" => match lang {
+            ResolvedLang::Ru => "Запрещать",
+            ResolvedLang::En => "Block",
+            ResolvedLang::De => "Blockieren",
+        },
+        "choice_approve" => match lang {
+            ResolvedLang::Ru => "Разрешать",
+            ResolvedLang::En => "Allow",
+            ResolvedLang::De => "Erlauben",
+        },
+        "choice_interrupt" => match lang {
+            ResolvedLang::Ru => "Прервать",
+            ResolvedLang::En => "Interrupt",
+            ResolvedLang::De => "Unterbrechen",
+        },
+        "choice_queue" => match lang {
+            ResolvedLang::Ru => "В очередь",
+            ResolvedLang::En => "Queue",
+            ResolvedLang::De => "In Warteschlange",
+        },
+        "choice_steer" => match lang {
+            ResolvedLang::Ru => "Подсказать",
+            ResolvedLang::En => "Steer",
+            ResolvedLang::De => "Steuern",
+        },
         _ => "",
     }
+}
+
+
+/// Localized title and description for a curated Hermes config key.
+pub fn hermes_setting(lang: ResolvedLang, key: &str) -> Option<(&'static str, &'static str)> {
+    let (ru, en, de) = match key {
+        "agent.max_turns" => (("Лимит ходов агента", "Пусто или 0 — без ограничения"), ("Agent turn limit", "Empty or 0 — unlimited"), ("Max. Agentenschritte", "Leer oder 0 — unbegrenzt")),
+        "agent.run_budget_seconds" => (("Бюджет времени на ход, с", "Максимальная длительность ответа"), ("Turn time budget, s", "Max duration of a turn"), ("Zeitbudget pro Zug, s", "Maximale Dauer eines Zuges")),
+        "agent.gateway_timeout" => (("Таймаут простоя шлюза, с", "Сбрасывает только полностью простаивающий ход"), ("Gateway idle timeout, s", "Only aborts a fully idle turn"), ("Gateway-Leerlauf-Timeout, s", "Bricht nur völlig inaktive Züge ab")),
+        "agent.reasoning_echo" => (("Возвращать рассуждения модели", "Эхо reasoning в ответе API"), ("Echo model reasoning", "Return reasoning in the API response"), ("Modell-Denkweise zurückspiegeln", "Reasoning in der API-Antwort ausgeben")),
+        "agent.verify_on_stop" => (("Проверка перед завершением", "Агент проверяет результат перед остановкой"), ("Verify before stopping", "Agent verifies its result before finishing"), ("Prüfen vor dem Beenden", "Agent prüft das Ergebnis vor Abschluss")),
+        "approvals.destructive_slash_confirm" => (("Подтверждать опасные команды", "Спрашивать перед /clear, /new и /undo"), ("Confirm destructive commands", "Ask before /clear, /new and /undo"), ("Destruktive Befehle bestätigen", "Vor /clear, /new und /undo fragen")),
+        "approvals.mcp_reload_confirm" => (("Подтверждать перезагрузку MCP", "Спрашивать перед пересборкой MCP-инструментов"), ("Confirm MCP reload", "Ask before rebuilding MCP tools"), ("MCP-Neuladen bestätigen", "Vor dem Neuaufbau der MCP-Werkzeuge fragen")),
+        "approvals.approvers_only" => (("Только назначенные подтверждающие", "Подтверждать могут только approvers и админы"), ("Approvers only", "Only listed approvers/admins can approve"), ("Nur Genehmiger", "Nur gelistete Genehmiger/Admins dürfen bestätigen")),
+        "approvals.timeout" => (("Таймаут подтверждения, с", "Сколько ждать ответа на запрос"), ("Approval timeout, s", "How long to wait for an answer"), ("Genehmigungs-Timeout, s", "Wartezeit auf eine Antwort")),
+        "approvals.denial_breaker_threshold" => (("Порог последовательных отказов", "0 — отключено"), ("Consecutive denials threshold", "0 — disabled"), ("Schwelle aufeinanderfolgender Ablehnungen", "0 — deaktiviert")),
+        "approvals.cron_mode" => (("Опасные команды в cron", "deny — запрещать, approve — разрешать"), ("Dangerous commands in cron", "deny — block, approve — allow"), ("Gefährliche Befehle in Cron", "deny — blockieren, approve — erlauben")),
+        "approvals.unattended_mode" => (("Опасные команды без оператора", "deny — запрещать, approve — разрешать"), ("Dangerous commands unattended", "deny — block, approve — allow"), ("Gefährliche Befehle unbeaufsichtigt", "deny — blockieren, approve — erlauben")),
+        "display.show_reasoning" => (("Показывать рассуждения", "Потоковый вывод размышлений модели"), ("Show reasoning", "Stream the model's reasoning"), ("Reasoning anzeigen", "Denkprozess des Modells streamen")),
+        "display.reasoning_full" => (("Полные рассуждения", "Не сворачивать итоговый блок рассуждений"), ("Full reasoning", "Do not collapse the final reasoning block"), ("Vollständiges Reasoning", "Abschließenden Reasoning-Block nicht einklappen")),
+        "display.bell_on_complete" => (("Звуковой сигнал по завершении", "Терминальный bell после ответа"), ("Bell on completion", "Terminal bell after a reply"), ("Signalton bei Abschluss", "Terminal-Signalton nach der Antwort")),
+        "display.bell_on_prompt" => (("Звуковой сигнал при запросе", "Bell при открытии подтверждения или вопроса"), ("Bell on prompt", "Bell when an approval or question opens"), ("Signalton bei Nachfrage", "Signalton bei Bestätigung oder Frage")),
+        "display.timestamps" => (("Время сообщений", "Показывать метки времени"), ("Message timestamps", "Show timestamps"), ("Nachrichten-Zeitstempel", "Zeitstempel anzeigen")),
+        "display.busy_input_mode" => (("Ввод во время ответа", "interrupt — прервать, queue — в очередь, steer — подсказать"), ("Input while busy", "interrupt, queue or steer"), ("Eingabe während Antwort", "interrupt, queue oder steer")),
+        "display.interim_assistant_messages" => (("Промежуточные сообщения", "Показывать реплики между вызовами инструментов"), ("Interim assistant messages", "Show messages between tool calls"), ("Zwischennachrichten", "Nachrichten zwischen Werkzeugaufrufen anzeigen")),
+        "display.compact" => (("Компактный режим", "Меньше отступов в интерфейсе Hermes"), ("Compact mode", "Tighter spacing in the Hermes UI"), ("Kompaktmodus", "Engere Abstände in der Hermes-Oberfläche")),
+        "compression.enabled" => (("Автосжатие контекста", "Сжимать историю при приближении к лимиту"), ("Auto context compression", "Compress history near the context limit"), ("Automatische Kontextkomprimierung", "Verlauf nahe am Limit komprimieren")),
+        "compression.threshold" => (("Порог сжатия", "Доля заполнения контекста (0–1)"), ("Compression threshold", "Context fill ratio (0–1)"), ("Komprimierungsschwelle", "Kontextfüllgrad (0–1)")),
+        "compression.target_ratio" => (("Целевая доля после сжатия", "Доля контекста, остающаяся после сжатия"), ("Target ratio after compression", "Context share left after compression"), ("Zielanteil nach Komprimierung", "Verbleibender Kontextanteil")),
+        "compression.protect_last_n" => (("Защищать последние сообщений", "Сколько последних сообщений не сжимать"), ("Protect last messages", "Number of recent messages to keep"), ("Letzte Nachrichten schützen", "Anzahl der zuletzt zu behaltenden Nachrichten")),
+        "compression.max_attempts" => (("Макс. попыток сжатия", "Число повторов при неудаче"), ("Max compression attempts", "Retries on failure"), ("Max. Komprimierungsversuche", "Wiederholungen bei Fehlern")),
+        "compression.progress_notices" => (("Уведомления о сжатии", "Показывать прогресс сжатия"), ("Compression progress notices", "Show compression progress"), ("Hinweise zur Komprimierung", "Fortschritt der Komprimierung anzeigen")),
+        "terminal.timeout" => (("Таймаут команд, с", "Максимальное время выполнения команды"), ("Command timeout, s", "Max command run time"), ("Befehls-Timeout, s", "Maximale Ausführungszeit")),
+        "terminal.persistent_shell" => (("Постоянная оболочка", "Сохранять состояние shell между командами"), ("Persistent shell", "Keep shell state between commands"), ("Dauerhafte Shell", "Shell-Zustand zwischen Befehlen behalten")),
+        "terminal.process_wait_auto_notify" => (("Уведомлять о фоновых процессах", "Сообщать о завершении фоновых команд"), ("Notify about background processes", "Report when background commands finish"), ("Über Hintergrundprozesse informieren", "Abschluss von Hintergrundbefehlen melden")),
+        "web.cache_enabled" => (("Кэшировать веб-результаты", "Повторно использовать загрузки и поиск"), ("Cache web results", "Reuse fetches and searches"), ("Web-Ergebnisse cachen", "Abrufe und Suchen wiederverwenden")),
+        "web.cache_ttl_minutes" => (("Время жизни кэша, мин", "Сколько хранить результаты"), ("Cache TTL, min", "How long to keep results"), ("Cache-Dauer, min", "Wie lange Ergebnisse aufbewahrt werden")),
+        "web.extract_char_limit" => (("Лимит символов страницы", "Максимум текста из одной страницы"), ("Page text limit", "Max characters extracted per page"), ("Textlimit pro Seite", "Maximale Zeichen pro Seite")),
+        "web.keyless_fallback" => (("Поиск без ключа API", "Использовать резервный поиск"), ("Keyless fallback", "Use fallback search without a key"), ("Schlüsselloser Fallback", "Alternativsuche ohne API-Schlüssel")),
+        "browser.headed" => (("Показывать окно браузера", "Открывать видимое окно вместо headless"), ("Show browser window", "Open a visible window instead of headless"), ("Browserfenster anzeigen", "Sichtbares Fenster statt Headless")),
+        "browser.inactivity_timeout" => (("Таймаут неактивности, с", "Закрывать браузер после простоя"), ("Inactivity timeout, s", "Close the browser after idle time"), ("Inaktivitäts-Timeout, s", "Browser nach Leerlauf schließen")),
+        "browser.command_timeout" => (("Таймаут команд браузера, с", "Максимальное время одного действия"), ("Browser command timeout, s", "Max time for one action"), ("Browser-Befehls-Timeout, s", "Maximale Zeit pro Aktion")),
+        "browser.allow_private_urls" => (("Разрешить локальные адреса", "Доступ к localhost и частным сетям"), ("Allow private URLs", "Access localhost and private networks"), ("Private URLs erlauben", "Zugriff auf localhost und private Netze")),
+        "tool_output.max_bytes" => (("Макс. размер вывода, байт", "Обрезка результата инструмента"), ("Max output size, bytes", "Truncate tool results"), ("Max. Ausgabegröße, Bytes", "Werkzeugergebnisse kürzen")),
+        "tool_output.max_lines" => (("Макс. строк вывода", "Обрезка результата по строкам"), ("Max output lines", "Truncate tool results by line"), ("Max. Ausgabezeilen", "Werkzeugergebnisse nach Zeilen kürzen")),
+        "file_read_max_chars" => (("Макс. символов при чтении файла", "Лимит на один вызов чтения"), ("Max chars per file read", "Limit for one read call"), ("Max. Zeichen beim Lesen", "Limit pro Leseaufruf")),
+        "mcp_discovery_timeout" => (("Таймаут обнаружения MCP, с", "Сколько ждать ответа MCP-серверов"), ("MCP discovery timeout, s", "How long to wait for MCP servers"), ("MCP-Erkennungs-Timeout, s", "Wartezeit auf MCP-Server")),
+        _ => return None,
+    };
+    Some(match lang {
+        ResolvedLang::Ru => ru,
+        ResolvedLang::En => en,
+        ResolvedLang::De => de,
+    })
 }
 
 #[cfg(test)]
@@ -286,12 +775,50 @@ mod tests {
             "overlay_mcp_token",
             "composer_two_row",
             "start_working",
+            "connected",
+            "reconnect",
+            "screenshots",
+            "typography",
+            "composer",
+            "hermes_agent_behavior",
+            "hermes_approvals",
+            "hermes_display",
+            "hermes_compression",
+            "hermes_terminal",
+            "hermes_web",
+            "hermes_browser",
+            "hermes_tools",
+            "choice_deny",
+            "choice_approve",
+            "effort_xhigh",
+            "steer_send",
         ];
         for k in keys {
             assert!(!tr(ResolvedLang::Ru, k).is_empty(), "missing ru: {k}");
             assert!(!tr(ResolvedLang::En, k).is_empty(), "missing en: {k}");
             assert!(!tr(ResolvedLang::De, k).is_empty(), "missing de: {k}");
         }
+        let settings = [
+            "agent.max_turns",
+            "agent.gateway_timeout",
+            "approvals.destructive_slash_confirm",
+            "approvals.cron_mode",
+            "display.busy_input_mode",
+            "compression.enabled",
+            "terminal.timeout",
+            "web.cache_enabled",
+            "browser.headed",
+            "tool_output.max_bytes",
+            "mcp_discovery_timeout",
+        ];
+        for k in settings {
+            for lang in [ResolvedLang::Ru, ResolvedLang::En, ResolvedLang::De] {
+                let (title, desc) = hermes_setting(lang, k).expect("missing hermes setting");
+                assert!(!title.is_empty(), "empty title for {k}");
+                assert!(!desc.is_empty(), "empty description for {k}");
+            }
+        }
+        assert!(hermes_setting(ResolvedLang::Ru, "unknown.key").is_none());
         assert_eq!(resolve_lang("de"), ResolvedLang::De);
         assert_eq!(resolve_lang("ru"), ResolvedLang::Ru);
         assert_eq!(resolve_lang("en"), ResolvedLang::En);
