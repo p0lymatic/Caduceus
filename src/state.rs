@@ -95,9 +95,18 @@ pub enum ToolStatus {
     Error,
 }
 
+/// A presentation grouping boundary, not a persisted id or mutation target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ToolRunScope {
+    Live,
+    HistoryAssistant(usize),
+    Unbound,
+}
+
 #[derive(Debug, Clone)]
 pub struct ToolCallItem {
     pub tool_id: String,
+    pub run_scope: ToolRunScope,
     pub name: String,
     pub args_text: String,
     pub result_text: Option<String>,

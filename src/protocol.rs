@@ -1,7 +1,7 @@
 use crate::state::{
     ChatMessage, ContextUsage, FrameOrder, McpServerRow, MessageRole, PluginRow, ProviderOption,
-    SessionSummary, SkillCategory, SkillSearchHit, SlashCommand, ToolCallItem, ToolUpdate,
-    TurnStamp,
+    SessionSummary, SkillCategory, SkillSearchHit, SlashCommand, ToolCallItem, ToolRunScope,
+    ToolUpdate, TurnStamp,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -608,11 +608,19 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
         return Vec::new();
     };
     let mut out: Vec<ChatMessage> = Vec::new();
+    let mut declared_calls = None;
     for (idx, row) in arr.iter().enumerate() {
-        let role_str = row
-            .get("role")
-            .and_then(|v| v.as_str())
-            .unwrap_or("assistant");
+        let wire_role = row["role"].as_str();
+        match wire_role {
+            // Record the raw Assistant row's declarations even if its text
+            // is blank/hidden and the projection has no separate bubble.
+            Some("assistant") => {
+                declared_calls = row["tool_calls"].as_array().map(|calls| (idx, calls))
+            }
+            Some("tool") => {}
+            _ => declared_calls = None,
+        }
+        let role_str = wire_role.unwrap_or("assistant");
         let text = extract_content_text(row);
         let reasoning = row
             .get("display_reasoning")
@@ -674,8 +682,19 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
                     .map(|a| serde_json::to_string_pretty(a).unwrap_or_default())
                     .unwrap_or_default();
                 let receipt = tool_status::history_receipt(row, text);
+                let run_scope = declared_calls
+                    .filter(|(_, calls)| {
+                        !tool_id.is_empty()
+                            && calls
+                                .iter()
+                                .any(|call| call["id"].as_str() == Some(tool_id.as_str()))
+                    })
+                    .map_or(ToolRunScope::Unbound, |(idx, _)| {
+                        ToolRunScope::HistoryAssistant(idx)
+                    });
                 let tc = ToolCallItem {
                     tool_id,
+                    run_scope,
                     name,
                     args_text,
                     status: tool_status::reported_status(row, receipt.as_deref()),

@@ -290,7 +290,9 @@ pub(super) fn build_tool_card(
         };
         let open = !rev.reveals_child();
         if open {
-            if rev.child().is_none() {
+            if let Some(body) = rev.child() {
+                body.set_sensitive(true);
+            } else {
                 rev.set_child(Some(&tool_details::body(&source, lang, &status)));
             }
             expanded.borrow_mut().insert(key.clone());
@@ -298,6 +300,9 @@ pub(super) fn build_tool_card(
         } else {
             // Esc from an inner copy/preview returns to the disclosure.
             header.grab_focus();
+            if let Some(body) = rev.child() {
+                body.set_sensitive(false);
+            }
             expanded.borrow_mut().remove(&key);
             chevron.remove_css_class("expanded");
         }

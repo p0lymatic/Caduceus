@@ -1,5 +1,7 @@
 //! Track the tool receipts of the current response, not globally by tool id.
-use super::{AgentStatus, ChatMessage, MessageRole, SessionState, ToolCallItem, ToolStatus};
+use super::{
+    AgentStatus, ChatMessage, MessageRole, SessionState, ToolCallItem, ToolRunScope, ToolStatus,
+};
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
@@ -346,6 +348,7 @@ impl SessionState {
             }
             row.tools.push(ToolCallItem {
                 tool_id: update.id,
+                run_scope: ToolRunScope::Live,
                 name: String::new(),
                 args_text: String::new(),
                 result_text: None,

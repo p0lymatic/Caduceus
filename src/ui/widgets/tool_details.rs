@@ -170,6 +170,7 @@ impl ToolSurface {
 /// card even when its status and duration didn't change.
 pub(super) fn fingerprint_tool(tool: &ToolCallItem, digest: &mut impl Hasher) {
     tool.tool_id.hash(digest);
+    tool.run_scope.hash(digest);
     let mut prefix = |text: &str| {
         text.len().hash(digest);
         let sample = ToolSurface::Chat.budget().bytes + 32;
@@ -493,6 +494,7 @@ mod tests {
             let mut msg = ChatMessage::plain("msg".into(), MessageRole::Assistant, String::new());
             msg.tools.push(ToolCallItem {
                 tool_id: "call".into(),
+                run_scope: crate::state::ToolRunScope::Live,
                 name: "fixture tool".into(),
                 args_text: "display".into(),
                 result_text: None,

@@ -158,8 +158,10 @@ Failure, active/unknown status, unverified history, empty or missing output,
 edits and request cards stay visible. Expanding creates the ordinary per-tool
 cards and retains their individual input/output and copy actions. Escape
 closes an inner card before the group. Spotlight keeps its flat, compact view.
-Groups never span assistant messages or infer a boundary for orphaned
-tool-only history. Caduceus stores text and tool rows separately, so this preserves the order of the stored tools, not an
+Groups never span assistant messages. Saved tools must be explicitly named
+by the same raw assistant row, even when that row has no visible text;
+legacy receipts lacking that association stay individual. Caduceus stores
+text and tool rows separately, so this preserves the order of the stored tools, not an
 interleaving of text and calls that the local transcript doesn't record.
 
 ## Reproducing coverage

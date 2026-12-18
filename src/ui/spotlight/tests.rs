@@ -312,6 +312,7 @@ impl SpotlightWindow {
                 .unwrap();
             msg.tools.push(crate::state::ToolCallItem {
                 tool_id: "spot-tool".into(),
+                run_scope: crate::state::ToolRunScope::Live,
                 name: "fixture spotlight tool".into(),
                 args_text: "literal input".into(),
                 result_text: Some("reply\\n".repeat(2000)),
@@ -368,6 +369,7 @@ impl SpotlightWindow {
             for name in ["read_file", "search_files"] {
                 tools.push(crate::state::ToolCallItem {
                     tool_id: name.into(),
+                    run_scope: crate::state::ToolRunScope::Live,
                     name: name.into(),
                     args_text: String::new(),
                     result_text: Some("received".into()),

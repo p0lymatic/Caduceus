@@ -56,7 +56,8 @@ impl MainWindow {
         let live_id = "steps-live";
         let history = || {
             parse_transcript_messages(&json!({"messages":[
-                {"row_id":11,"role":"assistant","content":"first response"},
+                {"row_id":11,"role":"assistant","content":"first response",
+                "tool_calls":[{"id":"read"},{"id":"search"},{"id":"error"},{"id":"neutral"},{"id":"denied"},{"id":"no"},{"id":"more"}]},
                 {"role":"tool","tool_call_id":"read","name":"read_file","is_error":false,"content":"first fixture"},
                 {"role":"tool","tool_call_id":"search","name":"search_files","is_error":false,"content":"second fixture"},
                 {"role":"tool","tool_call_id":"error","name":"read_file","is_error":true,"content":"failure fixture"},
@@ -64,7 +65,10 @@ impl MainWindow {
                 {"role":"tool","tool_call_id":"denied","name":"clarify","is_error":false,"content":"kept visible"},
                 {"role":"tool","tool_call_id":"no","name":"search_files","is_error":false},
                 {"role":"tool","tool_call_id":"more","name":"skill_view","is_error":false,"content":"another single"},
-                {"row_id":12,"role":"assistant","content":"separate response"},
+                {"row_id":21,"role":"assistant","content":null,"tool_calls":[{"id":"after-blank"}]},
+            {"role":"tool","tool_call_id":"after-blank","name":"web_search","is_error":false,"content":"separately declared step"},
+            {"row_id":12,"role":"assistant","content":"separate response",
+                "tool_calls":[{"id":"read"},{"id":"search"}]},
                 {"role":"tool","tool_call_id":"read","name":"read_file","is_error":false,"content":"third fixture"},
                 {"role":"tool","tool_call_id":"search","name":"search_files","is_error":false,"content":"fourth fixture"}
             ]}))
@@ -131,7 +135,8 @@ impl MainWindow {
                     "read_file",
                     "clarify",
                     "search_files",
-                    "skill_view"
+                    "skill_view",
+                    "web_search"
                 ]
             );
             assert!(heads.iter().any(|h| h.contains(match lang {
@@ -277,7 +282,10 @@ impl MainWindow {
                 ],
             )
         };
+        let inner_disappearing = button(after, "tool-copy-output");
         assert!(escape());
+        inner_disappearing.emit_clicked();
+        assert!(copy.take().is_empty());
         assert!(focused_class("tool-disclosure") && revealer(after).reveals_child());
         assert!(escape());
         settle().await;
