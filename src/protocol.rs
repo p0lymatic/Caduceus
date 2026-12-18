@@ -767,17 +767,32 @@ pub fn build_file_attach(id: &str, live_id: &str, data_url: &str, name: &str) ->
 }
 
 pub fn build_prompt_submit(id: &str, live_id: &str, text: &str) -> JsonRpcRequest {
+    build_prompt_submit_with_attachments(id, live_id, text, &[])
+}
+
+pub fn build_prompt_submit_with_attachments(
+    id: &str,
+    live_id: &str,
+    text: &str,
+    attachments: &[(String, String)],
+) -> JsonRpcRequest {
     // The gateway requires a per-admission `submission_id` for idempotent
     // prompt admission; without it the request is refused as invalid_params.
-    JsonRpcRequest::new(
-        id,
-        "prompt.submit",
-        json!({
-            "session_id": live_id,
-            "text": text,
-            "submission_id": uuid::Uuid::new_v4().to_string()
-        }),
-    )
+    // Images staged via `image.attach_bytes` must be referenced here as
+    // `{path, mime}` or the agent never receives them.
+    let mut params = json!({
+        "session_id": live_id,
+        "text": text,
+        "submission_id": uuid::Uuid::new_v4().to_string()
+    });
+    if !attachments.is_empty() {
+        let rows: Vec<Value> = attachments
+            .iter()
+            .map(|(path, mime)| json!({ "path": path, "mime": mime }))
+            .collect();
+        params["attachments"] = Value::Array(rows);
+    }
+    JsonRpcRequest::new(id, "prompt.submit", params)
 }
 
 pub fn build_session_interrupt(id: &str, live_id: &str) -> JsonRpcRequest {

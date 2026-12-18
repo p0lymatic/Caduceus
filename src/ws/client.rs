@@ -5,7 +5,8 @@ use crate::protocol::{
     build_image_attach_bytes, build_mcp_servers_add, build_mcp_servers_list,
     build_mcp_servers_remove, build_mcp_servers_status, build_mcp_servers_test,
     build_model_options, build_ping, build_plugins_list, build_plugins_manage_toggle,
-    build_prompt_submit, build_reload_mcp, build_server_request_reply, build_session_active_list,
+    build_prompt_submit, build_prompt_submit_with_attachments, build_reload_mcp,
+    build_server_request_reply, build_session_active_list,
     build_session_close, build_session_compress, build_session_create, build_session_delete,
     build_session_interrupt, build_session_list, build_session_resume, build_session_steer,
     build_session_title, build_skills_manage, build_skills_reload, build_slash_exec,
@@ -33,6 +34,15 @@ static RPC_SEQ: AtomicU64 = AtomicU64::new(1);
 fn next_id(prefix: &str) -> String {
     let n = RPC_SEQ.fetch_add(1, Ordering::Relaxed);
     format!("{prefix}-{n}")
+}
+
+#[derive(Debug, Clone)]
+struct AttachmentPlan {
+    session_id: String,
+    text: String,
+    remaining: Vec<Attachment>,
+    staged: Vec<(String, String)>,
+    current_is_image: bool,
 }
 
 #[derive(Debug)]
@@ -84,8 +94,8 @@ enum PendingRpc {
     },
     PluginsList,
     PluginsToggle,
-    AttachBeforePrompt {
-        session_id: String,
+    AttachStep {
+        plan: AttachmentPlan,
     },
     PromptSubmit {
         session_id: String,
@@ -876,63 +886,75 @@ fn queue_attachments_and_prompt(
     out_tx: &mpsc::UnboundedSender<String>,
     debug_ws: bool,
 ) {
-    let mut prompt_text = text.to_string();
-    for att in attachments {
-        if att.is_image {
-            let ext = att
-                .name
-                .rsplit('.')
-                .next()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("jpg");
-            let req = build_image_attach_bytes(
-                &next_id("img"),
-                live_id,
-                &att.base64_data,
-                &att.name,
-                ext,
-            );
-            let line = req.to_json_line();
-            if debug_ws {
-                eprintln!("[WS ->] {line}");
-            }
-            pending.insert(
-                req.id,
-                PendingRpc::AttachBeforePrompt {
-                    session_id: live_id.to_string(),
-                },
-            );
-            let _ = out_tx.send(line);
-        } else {
-            let data_url = format!("data:{};base64,{}", att.mime, att.base64_data);
-            let req = build_file_attach(&next_id("file"), live_id, &data_url, &att.name);
-            let line = req.to_json_line();
-            if debug_ws {
-                eprintln!("[WS ->] {line}");
-            }
-            pending.insert(
-                req.id,
-                PendingRpc::AttachBeforePrompt {
-                    session_id: live_id.to_string(),
-                },
-            );
-            let _ = out_tx.send(line);
+    let plan = AttachmentPlan {
+        session_id: live_id.to_string(),
+        text: text.to_string(),
+        remaining: attachments.to_vec(),
+        staged: Vec::new(),
+        current_is_image: false,
+    };
+    continue_attachment_plan(plan, pending, out_tx, debug_ws);
+}
+
+/// Stage attachments one at a time, then submit the prompt. Image staging returns
+/// a `{path, mime}` pair that must ride on `prompt.submit`; files return an
+/// `@file:` ref that must be appended to the prompt text.
+fn continue_attachment_plan(
+    mut plan: AttachmentPlan,
+    pending: &mut HashMap<String, PendingRpc>,
+    out_tx: &mpsc::UnboundedSender<String>,
+    debug_ws: bool,
+) {
+    if plan.remaining.is_empty() {
+        let mut prompt_text = plan.text;
+        if prompt_text.trim().is_empty() && !plan.staged.is_empty() {
+            prompt_text = " ".to_string();
         }
+        let req = build_prompt_submit_with_attachments(
+            &next_id("prompt"),
+            &plan.session_id,
+            &prompt_text,
+            &plan.staged,
+        );
+        let line = req.to_json_line();
+        if debug_ws {
+            eprintln!("[WS ->] {line}");
+        }
+        pending.insert(
+            req.id,
+            PendingRpc::PromptSubmit {
+                session_id: plan.session_id,
+            },
+        );
+        let _ = out_tx.send(line);
+        return;
     }
-    if prompt_text.trim().is_empty() && !attachments.is_empty() {
-        prompt_text = " ".to_string();
-    }
-    let req = build_prompt_submit(&next_id("prompt"), live_id, &prompt_text);
+
+    let att = plan.remaining.remove(0);
+    plan.current_is_image = att.is_image;
+    let req = if att.is_image {
+        let ext = att
+            .name
+            .rsplit('.')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("jpg");
+        build_image_attach_bytes(
+            &next_id("img"),
+            &plan.session_id,
+            &att.base64_data,
+            &att.name,
+            ext,
+        )
+    } else {
+        let data_url = format!("data:{};base64,{}", att.mime, att.base64_data);
+        build_file_attach(&next_id("file"), &plan.session_id, &data_url, &att.name)
+    };
     let line = req.to_json_line();
     if debug_ws {
         eprintln!("[WS ->] {line}");
     }
-    pending.insert(
-        req.id,
-        PendingRpc::PromptSubmit {
-            session_id: live_id.to_string(),
-        },
-    );
+    pending.insert(req.id, PendingRpc::AttachStep { plan });
     let _ = out_tx.send(line);
 }
 
@@ -983,11 +1005,18 @@ async fn handle_incoming_frame(
                             })
                             .await;
                     }
-                    PendingRpc::PromptSubmit { session_id }
-                    | PendingRpc::AttachBeforePrompt { session_id } => {
+                    PendingRpc::PromptSubmit { session_id } => {
                         let _ = ev_tx
                             .send(BackendEvent::BackendError {
                                 session_id: Some(session_id),
+                                message: err.message,
+                            })
+                            .await;
+                    }
+                    PendingRpc::AttachStep { plan } => {
+                        let _ = ev_tx
+                            .send(BackendEvent::BackendError {
+                                session_id: Some(plan.session_id),
                                 message: err.message,
                             })
                             .await;
@@ -1014,8 +1043,40 @@ async fn handle_incoming_frame(
                 PendingRpc::Capabilities
                 | PendingRpc::Ping
                 | PendingRpc::SimpleAck
-                | PendingRpc::AttachBeforePrompt { .. }
                 | PendingRpc::PromptSubmit { .. } => {}
+                PendingRpc::AttachStep { mut plan } => {
+                    if plan.current_is_image {
+                        let path = val
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let mime = val
+                            .get("mime")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if path.is_empty() || mime.is_empty() {
+                            let _ = ev_tx
+                                .send(BackendEvent::BackendError {
+                                    session_id: Some(plan.session_id.clone()),
+                                    message: "Не удалось прикрепить изображение".to_string(),
+                                })
+                                .await;
+                        } else {
+                            plan.staged.push((path, mime));
+                            continue_attachment_plan(plan, pending, out_tx, debug_ws);
+                        }
+                    } else {
+                        if let Some(ref_text) = val.get("ref_text").and_then(|v| v.as_str()) {
+                            if !plan.text.trim().is_empty() {
+                                plan.text.push(' ');
+                            }
+                            plan.text.push_str(ref_text);
+                        }
+                        continue_attachment_plan(plan, pending, out_tx, debug_ws);
+                    }
+                }
                 PendingRpc::SessionList => {
                     let sessions = parse_session_list(&val);
                     let _ = ev_tx.send(BackendEvent::SessionsLoaded(sessions)).await;
