@@ -440,6 +440,8 @@ window.background.transparent-window,
     transition: box-shadow 220ms ease, border-color 220ms ease;
 }
 
+.spotlight-card.capturing { opacity: 0; }
+
 .spotlight-card.spotlight-generating {
     border-color: alpha(@accent_bg_color, 0.55);
     box-shadow: 0 10px 32px rgba(0, 0, 0, 0.40), 0 0 0 1px alpha(@accent_bg_color, 0.18);

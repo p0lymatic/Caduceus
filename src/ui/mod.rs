@@ -27,6 +27,7 @@ pub fn handle_backend_event(
     ui_tx: &async_channel::Sender<UiCommand>,
 ) {
     match event {
+        BackendEvent::SpotlightStartFailed(message) => spotlight.failed_to_start(&message),
         BackendEvent::ManagementError(message) => main_win.show_error(&message),
         BackendEvent::SessionsChanged => main_win.reload_history(),
         BackendEvent::SessionInfo { session_id, data } => {
@@ -639,15 +640,15 @@ pub fn handle_backend_event(
                 main_win.present();
                 main_win.add_attachment(attachment);
             }
-            CaptureTarget::Spotlight => {
-                spotlight.complete_captured_prompt(Some(attachment));
+            CaptureTarget::Spotlight(id) => {
+                spotlight.complete_captured_prompt(id, Some(attachment));
             }
         },
         BackendEvent::ScreenshotFailed { target, error } => {
             tracing::warn!("Screenshot failed: {error}");
             match target {
                 CaptureTarget::MainWindow => main_win.present(),
-                CaptureTarget::Spotlight => spotlight.complete_captured_prompt(None),
+                CaptureTarget::Spotlight(id) => spotlight.complete_captured_prompt(id, None),
             }
         }
         BackendEvent::ShowPointer {

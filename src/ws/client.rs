@@ -1058,6 +1058,9 @@ async fn handle_incoming_frame(
                 }
                 match rpc {
                     PendingRpc::Ping | PendingRpc::Capabilities => {}
+                    PendingRpc::SessionCreate {for_spotlight:true,..} => {
+                        let _ = ev_tx.send(BackendEvent::SpotlightStartFailed(err.message)).await;
+                    }
                     PendingRpc::SessionCloseBeforeDelete {
                         stored_id,
                         remaining_closes,

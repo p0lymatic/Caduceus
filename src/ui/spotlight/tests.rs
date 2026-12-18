@@ -1,0 +1,125 @@
+use super::*;
+use crate::{config::Config, state::SessionState};
+use std::time::Duration;
+
+async fn settle() {
+    glib::timeout_future(Duration::from_millis(365)).await;
+}
+
+impl SpotlightWindow {
+    /// Runs on the GTK workflow's private display. The channel emulates the
+    /// screenshot portal, so no host screen or agent account is accessed.
+    pub(crate) async fn exercise(app: &adw::Application, shot: impl Fn(&gtk4::Window, &str)) {
+        let config = Config {
+            language: "ru".into(),
+            ..Default::default()
+        };
+        let mut state = AppState::new(config);
+        state.connection = ConnectionStatus::Connected;
+        let st = Rc::new(RefCell::new(state));
+        let (tx, rx) = async_channel::unbounded();
+        let sp = Self::new(app, st.clone(), tx);
+        sp.toggle();
+        settle().await;
+        shot(&sp.window, "spotlight");
+        let entry = &sp.inner.entry;
+        let send = &sp.inner.send_btn;
+        let prompt = "Объясни, что изменилось на экране";
+        entry.set_text(prompt);
+        sp.inner.screenshot_toggle.set_active(true);
+        settle().await;
+        shot(&sp.window, "spotlight-screen");
+        send.emit_clicked();
+        settle().await;
+        let UiCommand::CaptureScreenshot {
+            target: CaptureTarget::Spotlight(first),
+            ..
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("capture expected")
+        };
+        assert!(sp.window.is_mapped());
+        sp.complete_captured_prompt(first, None);
+        settle().await;
+        assert!(sp.window.is_mapped() && entry.is_editable() && send.is_sensitive());
+        assert_eq!(entry.text(), prompt);
+        assert!(rx.try_recv().is_err());
+        shot(&sp.window, "spotlight-failed");
+        send.emit_clicked();
+        settle().await;
+        let UiCommand::CaptureScreenshot {
+            target: CaptureTarget::Spotlight(second),
+            ..
+        } = rx.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        sp.interrupt();
+        send.emit_clicked();
+        settle().await;
+        let UiCommand::CaptureScreenshot {
+            target: CaptureTarget::Spotlight(third),
+            ..
+        } = rx.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        sp.complete_captured_prompt(second, None);
+        assert!(sp.capturing() && rx.try_recv().is_err());
+        let img = image::RgbImage::from_pixel(100, 50, image::Rgb([120, 130, 220]));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        let att = Attachment {
+            id: "fixture".into(),
+            name: "screen.png".into(),
+            mime: "image/png".into(),
+            is_image: true,
+            base64_data: String::new(),
+            raw_bytes: bytes.into_inner(),
+        };
+        sp.complete_captured_prompt(third, Some(att));
+        settle().await;
+        assert!(sp.window.is_mapped() && sp.inner.status_revealer.reveals_child());
+        assert!(!sp.inner.card.has_css_class("capturing"));
+        assert!(
+            matches!(rx.try_recv(),Ok(UiCommand::SubmitPrompt{for_spotlight:true, text,attachments,..}) if text==prompt && attachments.len()==1)
+        );
+        shot(&sp.window, "spotlight-thinking");
+        let user = st.borrow_mut().pending_spotlight_user_msg.take().unwrap();
+        let mut answer = user.clone();
+        answer.id = "test".into();
+        answer.role = MessageRole::Assistant;
+        answer.attachments.clear();
+        answer.text="**Появилось новое меню проекта.**\n\nТеперь можно открыть чат в новом окне или создать ветку, сохранив исходную переписку.".to_string();
+        st.borrow_mut().live_sessions.insert(
+            "sample".into(),
+            SessionState {
+                live_id: "sample".into(),
+                stored_id: "sample".into(),
+                messages: vec![user, answer],
+                ..Default::default()
+            },
+        );
+        st.borrow_mut().spotlight_session_id = Some("sample".into());
+        sp.refresh_response();
+        settle().await;
+        assert!(sp.inner.copy_btn.is_visible() && sp.inner.open_main_btn.is_visible());
+        shot(&sp.window, "spotlight-answer");
+        let style = adw::StyleManager::default();
+        style.set_color_scheme(adw::ColorScheme::ForceDark);
+        settle().await;
+        shot(&sp.window, "spotlight-dark");
+        st.borrow_mut().config.appearance.animations_enabled = false;
+        sp.reset_session();
+        st.borrow_mut().connection = ConnectionStatus::Disconnected;
+        sp.refresh_connection();
+        entry.set_text("unsent");
+        send.emit_clicked();
+        assert_eq!(entry.text(), "unsent");
+        assert!(rx.try_recv().is_err() && !send.is_sensitive());
+        settle().await;
+        shot(&sp.window, "spotlight-offline");
+        sp.window.set_visible(false);
+        style.set_color_scheme(adw::ColorScheme::ForceLight);
+    }
+}

@@ -21,7 +21,7 @@ pub enum AgentStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureTarget {
     MainWindow,
-    Spotlight,
+    Spotlight(u64),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -245,6 +245,7 @@ pub enum BackendEvent {
     ConnectionChanged(ConnectionStatus),
     ConnectionNote(String),
     ManagementError(String),
+    SpotlightStartFailed(String),
     SessionsLoaded(Vec<SessionSummary>),
     SessionsChanged,
     SessionInfo { session_id: String, data: serde_json::Value },

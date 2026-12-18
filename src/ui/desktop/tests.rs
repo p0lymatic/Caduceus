@@ -37,10 +37,12 @@ async fn settle() {
     glib::timeout_future(Duration::from_millis(330)).await;
 }
 fn shot(mw: &MainWindow, name: &str) {
+    photograph(mw.window().upcast_ref(), name);
+}
+fn photograph(w: &gtk4::Window, name: &str) {
     let Some(dir) = std::env::var_os("CADUCEUS_QA_SHOTS") else {
         return;
     };
-    let w = mw.window();
     let snapshot = gtk4::Snapshot::new();
     gtk4::WidgetPaintable::new(Some(w)).snapshot(&snapshot, w.width() as f64, w.height() as f64);
     let node = snapshot.to_node().expect("mapped GTK surface");
@@ -285,6 +287,7 @@ fn desktop_workflows() {
         mw.retranslate();
         settle().await;
         shot(&mw, "classic");
+        crate::ui::spotlight::SpotlightWindow::exercise(&app, photograph).await;
         mw.window().close();
     });
 }
