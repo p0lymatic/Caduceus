@@ -332,6 +332,8 @@ const BASE_CSS: &str = r#"
     font-size: 0.92em;
 }
 
+.tool-status-label { color: alpha(@window_fg_color, 0.82); }
+
 .tool-status-ok {
     color: @success_color;
 }

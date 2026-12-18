@@ -164,7 +164,7 @@ fn tool_label(
                 "Result received, outcome unconfirmed",
                 "Ergebnis empfangen, Ausgang unbestätigt",
             ),
-            lang.t("Без оценки", "Unconfirmed", "Unbestätigt"),
+            lang.t("Не подтверждён", "Unconfirmed", "Unbestätigt"),
             "dialog-information-symbolic",
             "tool-status-neutral",
         ),
@@ -245,7 +245,7 @@ pub(super) fn build_tool_card(
             .label(short_status)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .max_width_chars(17)
-            .css_classes(["caption", "dim-label", "tool-status-label"])
+            .css_classes(["caption", "tool-status-label"])
             .build(),
     );
     if icon.is_empty() {

@@ -466,7 +466,9 @@ impl MainWindow {
             .revealed(false)
             .build();
         content_vbox.append(&opening_banner);
-        content_vbox.append(&messages_scroll);
+        let notices = adw::ToastOverlay::new();
+        notices.set_child(Some(&messages_scroll));
+        content_vbox.append(&notices);
 
         // ── Composer ─────────────────────────────────────────────────────────
         let composer_outer = gtk4::Box::builder()
@@ -744,9 +746,7 @@ impl MainWindow {
             root_stack.set_visible_child_name("welcome");
         }
 
-        let notices = adw::ToastOverlay::new();
-        notices.set_child(Some(&root_stack));
-        window.set_content(Some(&notices));
+        window.set_content(Some(&root_stack));
 
         let inner = Rc::new(MainWindowInner {
             history_serial: Default::default(),
