@@ -472,7 +472,7 @@ impl MainWindow {
             .build();
         content_vbox.append(&opening_banner);
         let saved_history = saved_history::Strip::new();
-        content_vbox.append(&saved_history.banner);
+        content_vbox.append(&saved_history.root);
         let notices = adw::ToastOverlay::new();
         notices.set_child(Some(&messages_scroll));
         content_vbox.append(&notices);
@@ -1018,7 +1018,7 @@ impl MainWindow {
                 m.inner.toggle_sidebar_btn.grab_focus();
                 return glib::Propagation::Stop;
             }
-            if collapse_focused_tool(&m.inner.messages_box) {
+            if m.close_focused_saved_history() || collapse_focused_tool(&m.inner.messages_box) {
                 return glib::Propagation::Stop;
             }
             if m.inner.opening.get().is_some() {

@@ -78,7 +78,7 @@ This does not implement full canonical owner-event replay or queued-turn recover
 
 A previously confirmed saved chat shows when its connection or subscription
 was lost. When the same gateway/profile is ready, **Refresh saved history**
-opens a separate read-only preview of text from up to 120 latest saved rows.
+opens a separate inline read-only preview of text from up to 120 latest saved rows.
 It does not replace the chat, resend a prompt, or reattach a live viewer;
 local draft text, attachments, and unconfirmed messages stay in place.
 The lost-live notice remains after a read. A new chat without a proven

@@ -182,17 +182,14 @@ impl MainWindow {
         };
         let request_count = || log.lock().unwrap().len();
         let open = || bar.emit_by_name::<()>("button-clicked", &[]);
-        let active_dialog = || {
-            self.window
-                .visible_dialog()
-                .filter(|d| d.has_css_class("saved-history-preview"))
-        };
+        let strip = &self.inner.saved_history;
+        let close = || strip.close.emit_clicked();
+        let visible = || strip.panel.is_visible();
         let has = |text: &str| {
-            active_dialog().is_some_and(|d| {
-                labels(&d)
+            visible()
+                && labels(&strip.panel)
                     .iter()
                     .any(|l| l.text() == text && l.is_mapped() && !l.uses_markup())
-            })
         };
         let enqueue = |reply| replies.lock().unwrap().push_back(reply);
         let draft = || {
@@ -293,26 +290,30 @@ impl MainWindow {
         open();
         open();
         wait_for(|| request_count() == 1 && has("Загружаю снимок…")).await;
+        assert!(self.inner.input_view.is_editable() && self.inner.input_view.is_sensitive());
+        assert!(self.inner.input_view.grab_focus());
         wait.notify_one();
         wait_for(|| has("<b>latest saved reply</b> https://example.invalid/")).await;
+        assert!(self.inner.input_view.has_focus());
         assert!(!has("model-only fixture") && !has("not in preview"));
+        glib::timeout_future(Duration::from_millis(210)).await;
         shot("saved-history-snapshot-410");
         assert!(
             bar.is_revealed(),
             "reading the snapshot does not recover the stream"
         );
-        active_dialog().unwrap().close();
-        wait_for(|| active_dialog().is_none()).await;
+        close();
+        wait_for(|| !visible()).await;
         preserve();
 
         let stale = Arc::new(Notify::new());
         enqueue(Reply::Held(stale.clone(), page(Some("stale A response"))));
         open();
         wait_for(|| request_count() == 2).await;
-        let retired = active_dialog().unwrap();
+        let retired = strip.serial.get();
         self.select_history(OTHER);
         self.select_history(STORED);
-        wait_for(|| active_dialog().is_none() && !retired.is_mapped()).await;
+        wait_for(|| !visible() && strip.serial.get() > retired).await;
         enqueue(Reply::Json(page(Some("only the second A reply"))));
         open();
         wait_for(|| has("only the second A reply")).await;
@@ -320,8 +321,23 @@ impl MainWindow {
         glib::timeout_future(Duration::from_millis(220)).await;
         assert!(has("only the second A reply") && !has("stale A response"));
         assert_eq!(request_count(), 3);
-        active_dialog().unwrap().close();
-        wait_for(|| active_dialog().is_none()).await;
+        close();
+        wait_for(|| !visible()).await;
+        preserve();
+
+        let closed_early = Arc::new(Notify::new());
+        enqueue(Reply::Held(
+            closed_early.clone(),
+            page(Some("closed preview text")),
+        ));
+        open();
+        wait_for(|| request_count() == 4 && visible()).await;
+        assert!(strip.close.grab_focus());
+        close();
+        wait_for(|| !visible()).await;
+        closed_early.notify_one();
+        glib::timeout_future(Duration::from_millis(170)).await;
+        assert!(self.inner.input_view.has_focus() && !visible());
         preserve();
 
         // A replacement connection at the same endpoint cannot consume
@@ -332,12 +348,12 @@ impl MainWindow {
             page(Some("stale connection text")),
         ));
         open();
-        wait_for(|| request_count() == 4).await;
+        wait_for(|| request_count() == 5).await;
         event(BackendEvent::DesktopApi(api()));
-        wait_for(|| active_dialog().is_none()).await;
+        wait_for(|| !visible()).await;
         prior_connection.notify_one();
         glib::timeout_future(Duration::from_millis(220)).await;
-        assert!(active_dialog().is_none() && bar.is_revealed());
+        assert!(!visible() && bar.is_revealed());
         preserve();
 
         // A transport loss hides the HTTP action until an API for the same
@@ -352,7 +368,7 @@ impl MainWindow {
         event(BackendEvent::DesktopApi(real_api.for_profile("foreign")));
         assert!(!bar.is_revealed());
         open();
-        assert_eq!(request_count(), 4);
+        assert_eq!(request_count(), 5);
         let foreign_host = {
             let _context = rt.enter();
             Api::new(
@@ -367,10 +383,10 @@ impl MainWindow {
         event(BackendEvent::DesktopApi(foreign_host));
         assert!(!bar.is_revealed());
         open();
-        assert_eq!(request_count(), 4);
+        assert_eq!(request_count(), 5);
         event(BackendEvent::DesktopApi(api()));
         assert!(bar.is_revealed());
-        assert_eq!(request_count(), 4);
+        assert_eq!(request_count(), 5);
         for (style, lang, text, action, width) in [
             (
                 "classic",
@@ -399,8 +415,8 @@ impl MainWindow {
             open();
             wait_for(|| has(text)).await;
             shot(&format!("saved-history-empty-{lang}"));
-            active_dialog().unwrap().close();
-            wait_for(|| active_dialog().is_none()).await;
+            close();
+            wait_for(|| !visible()).await;
             preserve();
         }
         let mut foreign = page(Some("must not show foreign data"));
@@ -409,14 +425,14 @@ impl MainWindow {
         open();
         wait_for(||has("Hermes hat diesen Chat und das Profil nicht bestätigt. Der Verlauf wurde nicht geöffnet.")).await;
         assert!(!has("must not show foreign data"));
-        active_dialog().unwrap().close();
-        wait_for(|| active_dialog().is_none()).await;
+        close();
+        wait_for(|| !visible()).await;
         enqueue(Reply::Redirect);
         open();
-        wait_for(||has("Der gespeicherte Verlauf konnte nicht geladen werden. Fenster schließen und erneut versuchen.")).await;
-        active_dialog().unwrap().close();
-        wait_for(|| active_dialog().is_none()).await;
-        assert_eq!(request_count(), 8);
+        wait_for(||has("Der gespeicherte Verlauf konnte nicht geladen werden. Vorschau schließen und erneut versuchen.")).await;
+        close();
+        wait_for(|| !visible()).await;
+        assert_eq!(request_count(), 9);
         assert!(log.lock().unwrap().iter().all(|(m, _)| m == "GET"));
         assert!(replies.lock().unwrap().is_empty());
         preserve();

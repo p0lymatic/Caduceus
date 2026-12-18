@@ -308,6 +308,11 @@ const BASE_CSS: &str = r#"
     padding: 6px 10px;
 }
 
+.saved-history-preview {
+    background-color: @view_bg_color;
+    border-bottom: 1px solid @borders;
+    padding: 6px 12px 8px;
+}
 .saved-history-row {
     background-color: @card_bg_color;
     border-radius: 10px;

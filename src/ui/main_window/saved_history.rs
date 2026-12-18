@@ -34,26 +34,68 @@ impl Scope {
 }
 
 pub(super) struct Strip {
-    pub banner: adw::Banner,
+    pub root: gtk4::Box,
+    banner: adw::Banner,
+    panel: gtk4::Box,
+    title: gtk4::Label,
+    close: gtk4::Button,
+    body: gtk4::Box,
     scope: RefCell<Option<Scope>>,
     serial: std::cell::Cell<u64>,
+    loading: std::cell::Cell<bool>,
     rendered_lang: std::cell::Cell<Option<Lang>>,
-    dialog: RefCell<Option<glib::WeakRef<adw::Dialog>>>,
 }
 
 impl Strip {
     pub fn new() -> Self {
+        let root = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         let banner = adw::Banner::builder()
             .use_markup(false)
             .revealed(false)
             .build();
         banner.add_css_class("saved-history-loss");
+        root.append(&banner);
+        let panel = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(5)
+            .visible(false)
+            .css_classes(["saved-history-preview"])
+            .build();
+        let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let title = caption("");
+        title.add_css_class("heading");
+        title.set_hexpand(true);
+        top.append(&title);
+        let close = gtk4::Button::builder()
+            .icon_name("window-close-symbolic")
+            .css_classes(["flat", "saved-history-close"])
+            .build();
+        top.append(&close);
+        panel.append(&top);
+        let body = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(8)
+            .css_classes(["saved-history-content"])
+            .build();
+        let scroll = gtk4::ScrolledWindow::builder()
+            .max_content_height(180)
+            .propagate_natural_height(true)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .child(&body)
+            .build();
+        panel.append(&scroll);
+        root.append(&panel);
         Self {
+            root,
             banner,
+            panel,
+            title,
+            close,
+            body,
             scope: Default::default(),
             serial: Default::default(),
+            loading: Default::default(),
             rendered_lang: Default::default(),
-            dialog: Default::default(),
         }
     }
 
@@ -63,6 +105,14 @@ impl Strip {
         self.banner.connect_button_clicked(move |_| {
             if let (Some(inner), Some(window)) = (inner.upgrade(), window.upgrade()) {
                 MainWindow { inner, window }.open_saved_snapshot();
+            }
+        });
+        let inner = Rc::downgrade(&mw.inner);
+        let window = mw.window.downgrade();
+        self.close.connect_clicked(move |_| {
+            if let (Some(inner), Some(window)) = (inner.upgrade(), window.upgrade()) {
+                let mw = MainWindow { inner, window };
+                mw.inner.saved_history.retire(&mw.inner.input_view);
             }
         });
         let inner = Rc::downgrade(&mw.inner);
@@ -84,15 +134,31 @@ impl Strip {
         n
     }
 
-    fn retire(&self) {
-        self.next_serial();
-        let old = self.dialog.borrow_mut().take();
-        if let Some(old) = old
-            .and_then(|w| w.upgrade())
-            .filter(|d| d.parent().is_some())
-        {
-            old.force_close();
+    fn contains_focus(&self) -> bool {
+        self.root
+            .root()
+            .and_then(|root| root.focus())
+            .is_some_and(|w| w.is_ancestor(&self.root))
+    }
+
+    fn clear_body(&self) {
+        while let Some(w) = self.body.first_child() {
+            self.body.remove(&w);
         }
+    }
+
+    fn retire(&self, editor: &gtk4::TextView) {
+        self.next_serial();
+        self.loading.set(false);
+        // GTK must not retain a focus pointer into a disappearing preview
+        // or banner action. Do not steal focus from any other control.
+        if self.contains_focus() && !editor.grab_focus() {
+            if let Some(root) = self.root.root() {
+                root.set_focus(None::<&gtk4::Widget>);
+            }
+        }
+        self.panel.set_visible(false);
+        self.clear_body();
     }
 }
 
@@ -155,13 +221,27 @@ impl MainWindow {
         };
         if changed {
             strip.scope.replace(scope.clone());
-            strip.retire();
+            strip.retire(&self.inner.input_view);
         }
         let l = self.lang();
         let language_changed = strip.rendered_lang.replace(Some(l)) != Some(l);
         if !changed && !language_changed {
             return;
         }
+        strip.title.set_label(l.t(
+            "Сохранённая история",
+            "Saved history",
+            "Gespeicherter Verlauf",
+        ));
+        let close = l.t(
+            "Закрыть сохранённую историю",
+            "Close saved history",
+            "Gespeicherten Verlauf schließen",
+        );
+        strip.close.set_tooltip_text(Some(close));
+        strip
+            .close
+            .update_property(&[gtk4::accessible::Property::Label(close)]);
         if let Some(scope) = scope {
             let text = if scope.api.is_none() {
                 l.t(
@@ -198,23 +278,25 @@ impl MainWindow {
         }
     }
 
+    pub(super) fn close_focused_saved_history(&self) -> bool {
+        let strip = &self.inner.saved_history;
+        if strip.panel.is_visible() && strip.contains_focus() {
+            strip.retire(&self.inner.input_view);
+            return true;
+        }
+        false
+    }
+
     fn owns_snapshot(&self, scope: &Scope, ticket: u64) -> bool {
         self.refresh_saved_history();
         let strip = &self.inner.saved_history;
         strip.serial.get() == ticket
+            && strip.panel.is_visible()
             && strip
                 .scope
                 .borrow()
                 .as_ref()
                 .is_some_and(|active| active.same(scope))
-            && strip
-                .dialog
-                .borrow()
-                .as_ref()
-                .and_then(|w| w.upgrade())
-                .is_some_and(|d| {
-                    d.parent().is_some() && self.window.visible_dialog().as_ref() == Some(&d)
-                })
     }
 
     fn open_saved_snapshot(&self) {
@@ -226,70 +308,37 @@ impl MainWindow {
         let Some(api) = scope.api.clone() else {
             return;
         };
-        if strip
-            .dialog
-            .borrow()
-            .as_ref()
-            .and_then(|w| w.upgrade())
-            .is_some_and(|d| d.parent().is_some())
-        {
+        if strip.loading.replace(true) {
             return;
         }
-
+        if strip
+            .body
+            .root()
+            .and_then(|r| r.focus())
+            .is_some_and(|w| w.is_ancestor(&strip.body))
+            && !self.inner.input_view.grab_focus()
+        {
+            if let Some(root) = strip.body.root() {
+                root.set_focus(None::<&gtk4::Widget>);
+            }
+        }
         let l = self.lang();
-        let dialog = adw::Dialog::builder()
-            .title(l.t(
-                "Сохранённая история",
-                "Saved history",
-                "Gespeicherter Verlauf",
-            ))
-            .content_width(630)
-            .content_height(490)
-            .build();
-        dialog.add_css_class("saved-history-preview");
-        let body = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(11)
-            .margin_start(16)
-            .margin_end(16)
-            .margin_top(12)
-            .margin_bottom(18)
-            .css_classes(["saved-history-content"])
-            .build();
-        let scroll = gtk4::ScrolledWindow::builder()
-            .vexpand(true)
-            .hscrollbar_policy(gtk4::PolicyType::Never)
-            .child(&body)
-            .build();
-        let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&adw::HeaderBar::new());
-        toolbar.set_content(Some(&scroll));
-        dialog.set_child(Some(&toolbar));
+        strip.clear_body();
+        let message = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         let loading = gtk4::Spinner::new();
         loading.start();
-        body.append(&loading);
-        body.append(&caption(l.t(
+        message.append(&loading);
+        message.append(&caption(l.t(
             "Загружаю снимок…",
             "Loading saved history…",
             "Gespeicherter Verlauf wird geladen…",
         )));
+        strip.body.append(&message);
         let ticket = strip.next_serial();
-        strip.dialog.replace(Some(dialog.downgrade()));
-
-        let close_inner = Rc::downgrade(&self.inner);
-        dialog.connect_closed(move |_| {
-            if let Some(inner) = close_inner.upgrade() {
-                if inner.saved_history.serial.get() == ticket {
-                    inner.saved_history.next_serial();
-                    inner.saved_history.dialog.borrow_mut().take();
-                }
-            }
-        });
-        dialog.present(Some(&self.window));
+        strip.panel.set_visible(true);
 
         let inner = Rc::downgrade(&self.inner);
         let window = self.window.downgrade();
-        let body = body.downgrade();
         glib::spawn_future_local(async move {
             let current = || {
                 let mw = MainWindow {
@@ -302,16 +351,16 @@ impl MainWindow {
                 return;
             }
             let result = api.read_saved_history(&scope.stored).await;
-            let (Some(mw), Some(body)) = (current(), body.upgrade()) else {
+            let Some(mw) = current() else {
                 return;
             };
             let l = mw.lang();
-            while let Some(w) = body.first_child() {
-                body.remove(&w);
-            }
+            let strip = &mw.inner.saved_history;
+            strip.loading.set(false);
+            strip.clear_body();
             match result {
-                Ok(snapshot) => paint(&body, snapshot, l),
-                Err(error) => body.append(&caption(match error {
+                Ok(snapshot) => paint(&strip.body, snapshot, l),
+                Err(error) => strip.body.append(&caption(match error {
                     Error::Owner => l.t(
                         "Hermes не подтвердил точный чат и профиль. История не открыта.",
                         "Hermes did not confirm this exact chat and profile. History was not opened.",
@@ -323,9 +372,9 @@ impl MainWindow {
                         "Die gespeicherte Verlaufsseite konnte nicht geprüft werden.",
                     ),
                     Error::Read => l.t(
-                        "Не удалось загрузить сохранённую историю. Закройте окно и попробуйте ещё раз.",
-                        "Could not load saved history. Close this window and try again.",
-                        "Der gespeicherte Verlauf konnte nicht geladen werden. Fenster schließen und erneut versuchen.",
+                        "Не удалось загрузить сохранённую историю. Закройте просмотр и попробуйте ещё раз.",
+                        "Could not load saved history. Close the preview and try again.",
+                        "Der gespeicherte Verlauf konnte nicht geladen werden. Vorschau schließen und erneut versuchen.",
                     ),
                 })),
             }
