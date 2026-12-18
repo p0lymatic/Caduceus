@@ -509,7 +509,21 @@ popover > contents {
 
 .navigation-sidebar > row {
     border-radius: 10px;
-    transition: background-color 140ms ease;
+    margin: 1px 6px;
+    transition: background-color 160ms ease, box-shadow 160ms ease;
+}
+
+.navigation-sidebar > row:hover:not(:selected) {
+    background-color: alpha(@window_fg_color, 0.055);
+}
+
+.navigation-sidebar > row:selected {
+    background-color: alpha(@accent_bg_color, 0.18);
+    box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.24);
+}
+
+.navigation-sidebar > row:selected .session-title {
+    color: @accent_color;
 }
 
 .session-title {
