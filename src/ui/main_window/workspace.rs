@@ -273,9 +273,11 @@ impl MainWindow {
         for dialog in stale {
             // Run the ordinary close transition and keep the dialog alive
             // until GTK has unwound the current signal/frame.
-            dialog.set_can_close(true);
-            dialog.close();
-            glib::idle_add_local_once(move || drop(dialog));
+            if dialog.root().is_some() {
+                dialog.set_can_close(true);
+                dialog.close();
+                glib::idle_add_local_once(move || drop(dialog));
+            }
         }
         self.inner
             .inspector

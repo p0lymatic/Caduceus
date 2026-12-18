@@ -615,12 +615,21 @@ fn open_diff(read: &Read, root: &str, path: &str, side: Side, preview: &Rc<Previ
     };
     let selection = preview.selected.get().wrapping_add(1);
     preview.selected.set(selection);
-    if let Some(old) = preview.dialog.borrow().upgrade() {
+    let old = preview.dialog.borrow().upgrade();
+    if let Some(old) = old.filter(|old| parent.mw.window().visible_dialog().as_ref() == Some(old)) {
         old.close();
         glib::idle_add_local_once(move || drop(old));
     }
     let mut p = parent.child(&format!("{} · {}", side.title(l), display_path(path)));
     preview.dialog.replace(p.dialog.clone());
+    if let Some(dialog) = p.dialog.upgrade() {
+        let slot = Rc::downgrade(preview);
+        dialog.connect_closed(move |_| {
+            if let Some(slot) = slot.upgrade().filter(|s| s.selected.get() == selection) {
+                slot.dialog.replace(glib::WeakRef::new());
+            }
+        });
+    }
     let preview = preview.clone();
     p.loading_label = Some(l.t("Загружаю diff…", "Loading diff…", "Diff wird geladen…"));
     let child = p.clone();
