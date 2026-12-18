@@ -4,7 +4,9 @@ use crate::state::{
 };
 use crate::ui::main_window::MainWindow;
 use crate::ui::markdown::render_markdown_into;
-use crate::ui::widgets::{build_thinking_card, build_tool_card};
+use crate::ui::widgets::{
+    build_thinking_card, build_tool_card, new_expanded_cards, ExpandedCards,
+};
 use gtk4::gdk;
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -33,6 +35,7 @@ struct SpotlightInner {
     response_box: gtk4::Box,
     pending_prompt_on_capture: RefCell<Option<String>>,
     capturing_screenshot: RefCell<bool>,
+    expanded_cards: ExpandedCards,
     on_open_in_main: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
@@ -165,6 +168,7 @@ impl SpotlightWindow {
             response_box,
             pending_prompt_on_capture: RefCell::new(None),
             capturing_screenshot: RefCell::new(false),
+            expanded_cards: new_expanded_cards(),
             on_open_in_main: RefCell::new(None),
         });
 
@@ -496,14 +500,23 @@ impl SpotlightWindow {
             .rev()
             .find(|m| m.role == MessageRole::Assistant)
         {
+            let msg_key = format!("{sid}:{}", last_assistant.id);
             if !last_assistant.thinking.trim().is_empty() {
+                let think_key = format!("{msg_key}:thinking");
                 box_ref.append(&build_thinking_card(
                     &last_assistant.thinking,
                     last_assistant.thinking_duration_s,
+                    &think_key,
+                    &self.inner.expanded_cards,
                 ));
             }
             for tool in &last_assistant.tools {
-                box_ref.append(&build_tool_card(tool));
+                let tool_key = format!("{msg_key}:tool:{}", tool.tool_id);
+                box_ref.append(&build_tool_card(
+                    tool,
+                    &tool_key,
+                    &self.inner.expanded_cards,
+                ));
             }
 
             for appr in &last_assistant.approvals {

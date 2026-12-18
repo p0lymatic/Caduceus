@@ -1,5 +1,14 @@
 use crate::state::{ToolCallItem, ToolStatus};
 use gtk4::prelude::*;
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+
+pub type ExpandedCards = Rc<RefCell<HashSet<String>>>;
+
+pub fn new_expanded_cards() -> ExpandedCards {
+    Rc::new(RefCell::new(HashSet::new()))
+}
 
 pub fn tool_icon_name(name: &str) -> &'static str {
     let n = name.to_lowercase();
@@ -49,7 +58,11 @@ pub fn tool_icon_name(name: &str) -> &'static str {
     }
 }
 
-pub fn build_tool_card(tool: &ToolCallItem) -> gtk4::Box {
+pub fn build_tool_card(
+    tool: &ToolCallItem,
+    key: &str,
+    expanded: &ExpandedCards,
+) -> gtk4::Box {
     let card = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .css_classes(["tool-card"])
@@ -64,10 +77,14 @@ pub fn build_tool_card(tool: &ToolCallItem) -> gtk4::Box {
         .spacing(8)
         .build();
 
+    let is_open = expanded.borrow().contains(key);
     let chevron = gtk4::Image::builder()
         .icon_name("pan-end-symbolic")
         .css_classes(["tool-chevron"])
         .build();
+    if is_open {
+        chevron.add_css_class("expanded");
+    }
 
     let icon = gtk4::Image::builder()
         .icon_name(tool_icon_name(&tool.name))
@@ -122,7 +139,7 @@ pub fn build_tool_card(tool: &ToolCallItem) -> gtk4::Box {
     let revealer = gtk4::Revealer::builder()
         .transition_type(gtk4::RevealerTransitionType::SlideDown)
         .transition_duration(220)
-        .reveal_child(false)
+        .reveal_child(is_open)
         .build();
 
     let details = gtk4::Box::builder()
@@ -162,21 +179,30 @@ pub fn build_tool_card(tool: &ToolCallItem) -> gtk4::Box {
 
     let rev_c = revealer.clone();
     let chev_c = chevron.clone();
+    let key_owned = key.to_string();
+    let expanded_owned = expanded.clone();
     header_btn.connect_clicked(move |_| {
         let next = !rev_c.reveals_child();
         rev_c.set_reveal_child(next);
         if next {
             chev_c.add_css_class("expanded");
+            expanded_owned.borrow_mut().insert(key_owned.clone());
         } else {
             chev_c.remove_css_class("expanded");
+            expanded_owned.borrow_mut().remove(&key_owned);
         }
     });
 
     card
 }
 
-pub fn build_thinking_card(text: &str, duration_s: Option<f64>) -> gtk4::Box {
-    build_thinking_card_with_label(text, duration_s).0
+pub fn build_thinking_card(
+    text: &str,
+    duration_s: Option<f64>,
+    key: &str,
+    expanded: &ExpandedCards,
+) -> gtk4::Box {
+    build_thinking_card_with_label(text, duration_s, key, expanded).0
 }
 
 /// Like `build_thinking_card`, but also returns the thinking text label so
@@ -185,6 +211,8 @@ pub fn build_thinking_card(text: &str, duration_s: Option<f64>) -> gtk4::Box {
 pub fn build_thinking_card_with_label(
     text: &str,
     duration_s: Option<f64>,
+    key: &str,
+    expanded: &ExpandedCards,
 ) -> (gtk4::Box, gtk4::Label) {
     let card = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -200,10 +228,14 @@ pub fn build_thinking_card_with_label(
         .spacing(8)
         .build();
 
+    let is_open = expanded.borrow().contains(key);
     let chevron = gtk4::Image::builder()
         .icon_name("pan-end-symbolic")
         .css_classes(["tool-chevron"])
         .build();
+    if is_open {
+        chevron.add_css_class("expanded");
+    }
 
     let icon = gtk4::Image::builder()
         .icon_name("system-search-symbolic")
@@ -230,7 +262,7 @@ pub fn build_thinking_card_with_label(
     let revealer = gtk4::Revealer::builder()
         .transition_type(gtk4::RevealerTransitionType::SlideDown)
         .transition_duration(220)
-        .reveal_child(false)
+        .reveal_child(is_open)
         .build();
 
     let body = gtk4::Box::builder()
@@ -252,13 +284,17 @@ pub fn build_thinking_card_with_label(
 
     let rev_c = revealer.clone();
     let chev_c = chevron.clone();
+    let key_owned = key.to_string();
+    let expanded_owned = expanded.clone();
     header_btn.connect_clicked(move |_| {
         let next = !rev_c.reveals_child();
         rev_c.set_reveal_child(next);
         if next {
             chev_c.add_css_class("expanded");
+            expanded_owned.borrow_mut().insert(key_owned.clone());
         } else {
             chev_c.remove_css_class("expanded");
+            expanded_owned.borrow_mut().remove(&key_owned);
         }
     });
 

@@ -10,7 +10,9 @@ use crate::ui::preferences;
 use crate::ui::skills;
 use crate::ui::tools;
 use crate::ui::welcome;
-use crate::ui::widgets::{build_thinking_card_with_label, build_tool_card};
+use crate::ui::widgets::{
+    build_thinking_card_with_label, build_tool_card, new_expanded_cards, ExpandedCards,
+};
 use base64::Engine;
 use chrono::{DateTime, Local, TimeZone};
 use gtk4::gdk;
@@ -70,6 +72,7 @@ struct MainWindowInner {
     timer_source: RefCell<Option<glib::SourceId>>,
     slash_popover: RefCell<Option<gtk4::Popover>>,
     slash_list: RefCell<Option<gtk4::ListBox>>,
+    expanded_cards: ExpandedCards,
     last_chat_sig: RefCell<String>,
     last_sessions_sig: RefCell<String>,
     context_anim_pct: RefCell<f64>,
@@ -561,6 +564,7 @@ impl MainWindow {
             timer_source: RefCell::new(None),
             slash_popover: RefCell::new(None),
             slash_list: RefCell::new(None),
+            expanded_cards: new_expanded_cards(),
             last_chat_sig: RefCell::new(String::new()),
             last_sessions_sig: RefCell::new(String::new()),
             context_anim_pct: RefCell::new(0.0),
@@ -1885,9 +1889,15 @@ impl MainWindow {
                         .css_classes(["assistant-bubble"])
                         .build();
 
+                    let msg_key = format!("{sid}:{}", msg.id);
                     if !msg.thinking.trim().is_empty() {
-                        let (card, t_lbl) =
-                            build_thinking_card_with_label(&msg.thinking, msg.thinking_duration_s);
+                        let think_key = format!("{msg_key}:thinking");
+                        let (card, t_lbl) = build_thinking_card_with_label(
+                            &msg.thinking,
+                            msg.thinking_duration_s,
+                            &think_key,
+                            &self.inner.expanded_cards,
+                        );
                         if is_last && msg.is_streaming {
                             *self.inner.streaming_thinking_label.borrow_mut() = Some(t_lbl);
                         }
@@ -1895,7 +1905,12 @@ impl MainWindow {
                     }
 
                     for tool in &msg.tools {
-                        row.append(&build_tool_card(tool));
+                        let tool_key = format!("{msg_key}:tool:{}", tool.tool_id);
+                        row.append(&build_tool_card(
+                            tool,
+                            &tool_key,
+                            &self.inner.expanded_cards,
+                        ));
                     }
 
                     for appr in &msg.approvals {
