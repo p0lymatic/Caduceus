@@ -1,3 +1,5 @@
+pub mod spotlight;
+pub use spotlight::SpotlightConfig;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -135,14 +137,6 @@ pub struct ScreenshotConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct SpotlightConfig {
-    pub width: i32,
-    pub max_height: i32,
-    pub hide_on_focus_lost: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
 pub struct OverlayConfig {
     pub mcp_bind: String,
     pub mcp_auth_token: String,
@@ -171,16 +165,6 @@ impl Default for ScreenshotConfig {
             max_width: 1280,
             jpeg_quality: 80,
             hide_window_during_capture: true,
-        }
-    }
-}
-
-impl Default for SpotlightConfig {
-    fn default() -> Self {
-        Self {
-            width: 760,
-            max_height: 620,
-            hide_on_focus_lost: true,
         }
     }
 }
@@ -341,6 +325,7 @@ impl Config {
     }
 
     fn migrate(&mut self) -> bool {
+        self.spotlight.normalize();
         let mut changed = false;
         let old_url = self.hermes.ws_url.trim().to_string();
         if old_url.contains("127.0.0.1:8765") || old_url == "ws://127.0.0.1:9119" {
