@@ -38,6 +38,7 @@ struct MainWindowInner {
     root_stack: gtk4::Stack,
     welcome_view: welcome::WelcomeView,
     sidebar_revealer: gtk4::Revealer,
+    artifacts_btn: gtk4::Button,
     desktop_nav: gtk4::Box,
     desktop_nav_labels: Vec<gtk4::Label>,
     session_list: gtk4::ListBox,
@@ -294,6 +295,9 @@ impl MainWindow {
         let agent_status_lbl = gtk4::Label::builder().label("").build();
         agent_activity_box.append(&agent_spinner);
         agent_activity_box.append(&agent_status_lbl);
+        let artifacts_btn = gtk4::Button::from_icon_name("folder-documents-symbolic");
+        artifacts_btn.set_tooltip_text(Some(tr(lang, "artifacts")));
+        content_header.pack_end(&artifacts_btn);
         content_header.pack_end(&agent_activity_box);
 
         content_toolbar.add_top_bar(&content_header);
@@ -577,6 +581,7 @@ impl MainWindow {
             root_stack: root_stack.clone(),
             welcome_view,
             sidebar_revealer: sidebar_revealer.clone(),
+            artifacts_btn,
             desktop_nav,
             desktop_nav_labels,
             session_list,
@@ -645,6 +650,15 @@ impl MainWindow {
             inner: inner.clone(),
         };
 
+        let weak = mw.window.downgrade();
+        let state = mw.inner.state.clone();
+        mw.inner.artifacts_btn.connect_clicked(move |_| {
+            let Some(parent) = weak.upgrade() else { return };
+            let st = state.borrow();
+            let messages = st.main_session_id.as_ref().and_then(|id| st.live_sessions.get(id))
+                .map(|session| session.messages.as_slice()).unwrap_or_default();
+            super::artifacts::show(&parent, resolve_lang(&st.config.language), messages);
+        });
         let mw_stack = mw.clone();
         root_stack.connect_visible_child_name_notify(move |stk| {
             if stk.visible_child_name().as_deref() == Some("main") {
@@ -719,6 +733,7 @@ impl MainWindow {
     pub fn retranslate(&self) {
         self.refresh_appearance();
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        self.inner.artifacts_btn.set_tooltip_text(Some(tr(lang, "artifacts")));
         for (label, key) in self.inner.desktop_nav_labels.iter().zip(["new_session", "skills", "tools"]) {
             label.set_label(tr(lang, key));
         }
@@ -1761,6 +1776,7 @@ impl MainWindow {
         } else {
             self.window.remove_css_class("hermes-desktop");
         }
+        self.inner.artifacts_btn.set_visible(desktop);
         self.inner.desktop_nav.set_visible(desktop);
         self.inner.new_session_btn.set_visible(!desktop);
         self.inner.skills_btn.set_visible(!desktop);
@@ -1813,6 +1829,7 @@ impl MainWindow {
             ("new_session", self.inner.new_session_btn.clone()),
             ("skills", self.inner.skills_btn.clone()),
             ("tools", self.inner.tools_btn.clone()),
+            ("artifacts", self.inner.artifacts_btn.clone()),
             ("settings", self.inner.prefs_btn.clone()),
             ("select_model", self.inner.model_btn.clone()),
             ("select_instance", self.inner.instance_btn.clone()),

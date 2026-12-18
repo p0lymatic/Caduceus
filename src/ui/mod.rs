@@ -763,3 +763,4 @@ fn ensure_streaming_assistant(sess: &mut SessionState) -> &mut ChatMessage {
     }
     sess.messages.last_mut().expect("just pushed")
 }
+mod artifacts;
