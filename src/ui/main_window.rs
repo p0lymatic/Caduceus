@@ -2304,31 +2304,6 @@ impl MainWindow {
                     .css_classes(["dim-label", "empty-state-subtitle"])
                     .build(),
             );
-            let chips = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Vertical)
-                .halign(gtk4::Align::Center)
-                .spacing(8)
-                .margin_top(10)
-                .build();
-            for key in ["suggestion_1", "suggestion_2", "suggestion_3"] {
-                let prompt = tr(lang, key).to_string();
-                let chip = gtk4::Button::builder()
-                    .label(&prompt)
-                    .halign(gtk4::Align::Center)
-                    .css_classes(["flat", "empty-suggestion"])
-                    .build();
-                let mw_chip = self.clone();
-                let prompt_c = prompt.clone();
-                chip.connect_clicked(move |_| {
-                    let buf = mw_chip.inner.input_view.buffer();
-                    buf.set_text(&prompt_c);
-                    let end = buf.end_iter();
-                    buf.place_cursor(&end);
-                    mw_chip.inner.input_view.grab_focus();
-                });
-                chips.append(&chip);
-            }
-            empty.append(&chips);
             container.append(&empty);
             drop(st);
             self.scroll_to_bottom_if_enabled();

@@ -585,19 +585,6 @@ popover > contents {
     font-size: 0.95em;
 }
 
-.empty-suggestion {
-    border-radius: 999px;
-    padding: 6px 14px;
-    background-color: alpha(@card_bg_color, 0.72);
-    border: 1px solid @borders;
-    transition: background-color 150ms ease, border-color 150ms ease;
-}
-
-.empty-suggestion:hover {
-    background-color: alpha(@accent_bg_color, 0.14);
-    border-color: alpha(@accent_bg_color, 0.42);
-}
-
 .model-picker-btn,
 .instance-btn {
     transition: background-color 140ms ease;
