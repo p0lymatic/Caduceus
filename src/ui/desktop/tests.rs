@@ -53,7 +53,11 @@ fn photograph(w: &gtk4::Window, name: &str) {
 }
 
 type Requests = Arc<Mutex<Vec<(String, String, Value)>>>;
-async fn mock(request: axum::extract::Request, requests: Requests) -> axum::Json<Value> {
+async fn mock(
+    request: axum::extract::Request,
+    requests: Requests,
+    delayed_git: Arc<tokio::sync::Notify>,
+) -> axum::Json<Value> {
     let url = request.uri().to_string();
     let method = request.method().to_string();
     assert_eq!(request.headers()["X-Hermes-Session-Token"], "fixture");
@@ -110,6 +114,12 @@ async fn mock(request: axum::extract::Request, requests: Requests) -> axum::Json
         ("POST", "/api/mcp/servers/fixture%2Dserver/test") => {
             json!({"ok":true,"tools":[{"name":"list_reports","description":"Lists reports"}]})
         }
+        ("GET", "/api/fs/list") if url.contains("path=%2Fhome%2Fagent%2Fempty") => {
+            json!({"entries":[]})
+        }
+        ("GET", "/api/fs/list") if url.contains("path=%2Fhome%2Fagent%2Fdenied") => {
+            json!({"entries":[],"error":"EACCES"})
+        }
         ("GET", "/api/fs/list") if url.contains("path=%2Fhome%2Fagent%2Fproject%2Fnotes") => {
             json!({"entries":[
                 {"name":"summary.txt","path":"/home/agent/project/notes/summary.txt","isDirectory":false}
@@ -119,7 +129,18 @@ async fn mock(request: axum::extract::Request, requests: Requests) -> axum::Json
             {"name":"notes","path":"/home/agent/project/notes","isDirectory":true}
         ]}),
         ("GET", "/api/tools/terminal/backends") => json!({"active":"local","backends":[]}),
+        ("GET", "/api/fs/git-root") if url.contains("path=%2Fhome%2Fagent%2Fslow") => {
+            json!({"root":"/home/agent/slow"})
+        }
+        ("GET", "/api/fs/git-root") if url.contains("path=%2Fhome%2Fagent%2Fempty") => {
+            json!({"root":null})
+        }
         ("GET", "/api/fs/git-root") => json!({"root":"/home/agent/project"}),
+        ("GET", "/api/git/status") if url.contains("path=%2Fhome%2Fagent%2Fslow") => {
+            delayed_git.notified().await;
+            json!({"branch":"outdated-fixture","changed":19,"files":[]})
+        }
+
         ("GET", "/api/git/status") => {
             json!({"branch":"overhaul","ahead":1,"behind":0,"changed":1,"files":[
                 {"path":"README.md","staged":false,"unstaged":true}
@@ -157,6 +178,239 @@ async fn mock(request: axum::extract::Request, requests: Requests) -> axum::Json
     })
 }
 
+fn visible_label(root: &impl IsA<gtk4::Widget>, text: &str) -> bool {
+    descendants::<gtk4::Label>(root)
+        .iter()
+        .any(|l| l.is_mapped() && l.text() == text)
+}
+
+async fn wait_for(condition: impl Fn() -> bool) {
+    for _ in 0..100 {
+        if condition() {
+            return;
+        }
+        glib::timeout_future(Duration::from_millis(30)).await;
+    }
+    assert!(condition(), "fixture did not reach expected state");
+}
+
+async fn workspace_flows(
+    mw: &MainWindow,
+    requests: &Requests,
+    delayed_git: &tokio::sync::Notify,
+    rail: &gtk4::Widget,
+) {
+    let win = mw.window();
+    let split = descendants::<adw::OverlaySplitView>(win)
+        .into_iter()
+        .find(|s| s.sidebar().as_ref() == Some(rail))
+        .unwrap();
+    let left = descendants::<adw::OverlaySplitView>(win)
+        .into_iter()
+        .find(|s| s != &split)
+        .unwrap();
+    let strip = descendants::<gtk4::Box>(win)
+        .into_iter()
+        .find(|b| b.has_css_class("workspace-shortcuts"))
+        .unwrap();
+    let input = descendants::<gtk4::TextView>(win)
+        .into_iter()
+        .find(|v| v.is_mapped())
+        .unwrap();
+    let draft = input.buffer();
+    let text = || {
+        draft
+            .text(&draft.start_iter(), &draft.end_iter(), false)
+            .to_string()
+    };
+    let scoped_request = |url: &str| {
+        url.starts_with("/api/fs/list")
+            || url.starts_with("/api/fs/git-root")
+            || url.starts_with("/api/git/")
+    };
+    assert!(strip.is_mapped());
+    assert!(visible_label(&strip, "project"));
+    assert!(visible_label(&strip, "Git"));
+    assert!(!visible_label(&strip, "1"));
+    draft.set_text("Черновик перед просмотром");
+    assert!(
+        !requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, u, _)| scoped_request(u)),
+        "rendering or typing must not fetch Git or files"
+    );
+
+    click(&strip, "Файлы проекта · /home/agent/project");
+    wait_for(|| visible_label(rail, "notes")).await;
+    assert!(split.shows_sidebar() && !split.is_collapsed());
+    assert!(win.visible_dialog().is_none());
+    assert!(input.is_mapped() && input.is_editable());
+    click(rail, "Открыть");
+    wait_for(|| visible_label(rail, "summary.txt")).await;
+    click(rail, "На уровень выше");
+    wait_for(|| visible_label(rail, "notes")).await;
+    settle().await;
+    shot(mw, "workspace-wide");
+    click(rail, "Назад в инспектор");
+    settle().await;
+    assert!(split.shows_sidebar());
+
+    click(&strip, "Изменения Git");
+    wait_for(|| visible_label(rail, "README.md") && visible_label(&strip, "1")).await;
+    assert!(visible_label(&strip, "overhaul"));
+    assert_eq!(text(), "Черновик перед просмотром");
+    assert!(win.visible_dialog().is_none());
+    shot(mw, "review-wide");
+    click(rail, "Посмотреть diff");
+    settle().await;
+    let diff = win
+        .visible_dialog()
+        .expect("existing read-only diff preview");
+    let rows = descendants::<gtk4::TextView>(&diff);
+    assert!(rows[0].is_mapped() && rows[0].height() >= 180);
+    let b = rows[0].buffer();
+    assert_eq!(
+        b.text(&b.start_iter(), &b.end_iter(), false),
+        "+Fixture edit"
+    );
+    diff.close();
+    settle().await;
+    click(rail, "Закрыть панель");
+    wait_for(|| !split.shows_sidebar()).await;
+    assert_eq!(text(), "Черновик перед просмотром");
+
+    // A held response provides deterministic loading and invalidation
+    // without injecting input or borrowing a real workspace.
+    let original = mw.active_id().unwrap();
+    let st = mw.state();
+    let select = |name: &str, cwd: &str| {
+        let mut s = st.borrow_mut();
+        s.live_sessions.insert(
+            name.into(),
+            crate::state::SessionState {
+                live_id: name.into(),
+                stored_id: name.into(),
+                info: json!({"cwd":cwd,"terminal_backend":"local","profile_name":"default"}),
+                ..Default::default()
+            },
+        );
+        s.main_session_id = Some(name.into());
+        drop(s);
+        mw.refresh_chat();
+    };
+    select("slow-review", "/home/agent/slow");
+    assert!(visible_label(&strip, "Git") && !visible_label(&strip, "overhaul"));
+    win.set_default_size(410, 640);
+    settle().await;
+    left.set_show_sidebar(false);
+    settle().await;
+    assert!(left.is_collapsed() && split.is_collapsed());
+    for w in descendants::<gtk4::Button>(&strip) {
+        let b = w.compute_bounds(win).unwrap();
+        assert!(b.x() >= 0. && b.x() + b.width() <= win.width() as f32 + 1.);
+    }
+    left.set_show_sidebar(true);
+    click(&strip, "Изменения Git");
+    wait_for(|| {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, u, _)| u.starts_with("/api/git/status?path=%2Fhome%2Fagent%2Fslow"))
+    })
+    .await;
+    assert!(visible_label(rail, "Проверяю Git…") && !left.shows_sidebar() && split.shows_sidebar());
+    settle().await;
+    let control = descendants::<gtk4::Button>(rail)
+        .into_iter()
+        .find(|b| b.is_mapped() && b.tooltip_text().as_deref() == Some("Закрыть панель"))
+        .unwrap();
+    let bounds = control.compute_bounds(win).unwrap();
+    assert!(bounds.x() >= 0. && bounds.x() + bounds.width() <= win.width() as f32 + 1.);
+    shot(mw, "review-loading-410");
+    select("empty-workspace", "/home/agent/empty");
+    delayed_git.notify_one();
+    assert!(visible_label(&strip, "empty"));
+    assert!(!visible_label(&strip, "19"));
+    click(&strip, "Файлы проекта · /home/agent/empty");
+    wait_for(|| visible_label(rail, "Папка пуста")).await;
+    assert!(!visible_label(&strip, "outdated-fixture"));
+    settle().await;
+    shot(mw, "workspace-empty-410");
+    click(rail, "Закрыть панель");
+    settle().await;
+    click(&strip, "Изменения Git");
+    wait_for(|| visible_label(rail, "Нет Git-репозитория")).await;
+    click(rail, "Закрыть панель");
+    settle().await;
+
+    select("denied-workspace", "/home/agent/denied");
+    click(&strip, "Файлы проекта · /home/agent/denied");
+    wait_for(|| visible_label(rail, "Нет доступа к папке.")).await;
+    assert!(visible_label(rail, "Не удалось загрузить"));
+    settle().await;
+    shot(mw, "workspace-error-410");
+    click(rail, "Закрыть панель");
+    settle().await;
+    let original_api = mw.api().unwrap();
+    st.borrow_mut().desktop_api = Some(original_api.for_profile("different"));
+    mw.refresh_workspace();
+    assert!(
+        !strip.is_visible(),
+        "explicit wrong profile hides workspace"
+    );
+    st.borrow_mut().desktop_api = Some(original_api);
+    select("unknown-workspace", "");
+    assert!(
+        !strip.is_visible(),
+        "unknown workspace does not advertise an action"
+    );
+    st.borrow_mut().main_session_id = Some(original);
+    mw.refresh_chat();
+    assert_eq!(text(), "Черновик перед просмотром");
+    assert!(
+        visible_label(&strip, "Git") && !visible_label(&strip, "overhaul"),
+        "a different chat never inherits cached metadata"
+    );
+
+    for (language, files) in [
+        ("en", "Workspace files"),
+        ("de", "Projektdateien"),
+        ("ru", "Файлы проекта"),
+    ] {
+        st.borrow_mut().config.language = language.into();
+        mw.retranslate();
+        assert!(descendants::<gtk4::Button>(&strip)
+            .into_iter()
+            .any(|b| b.tooltip_text().is_some_and(|t| t.starts_with(files))));
+    }
+
+    // Classic layout and its existing workspace dialog stay available.
+    st.borrow_mut().config.appearance.ui_style = "classic".into();
+    mw.refresh_appearance();
+    assert!(!strip.is_visible());
+    Route::Workspace.open(mw);
+    settle().await;
+    let old_style = win.visible_dialog().expect("Classic workspace dialog");
+    wait_for(|| visible_label(&old_style, "notes")).await;
+    old_style.close();
+    settle().await;
+    st.borrow_mut().config.appearance.ui_style = "desktop".into();
+    mw.refresh_appearance();
+    win.set_default_size(1100, 740);
+    settle().await;
+    left.set_show_sidebar(true);
+    draft.set_text("");
+    assert!(requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, url, _)| scoped_request(url))
+        .all(|(m, url, _)| m == "GET" && url.contains("profile=default")));
+}
+
 #[test]
 #[ignore = "runs on a private Wayland display using scripts/test-desktop.sh"]
 fn desktop_workflows() {
@@ -172,12 +426,14 @@ fn desktop_workflows() {
         .build()
         .unwrap();
     let requests: Requests = Default::default();
+    let delayed_git = Arc::new(tokio::sync::Notify::new());
     let api=rt.block_on(async{
         let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr=listener.local_addr().unwrap();
         let requests=requests.clone();
         let rpc_calls=requests.clone();
-        let server=axum::Router::new().fallback(move |req|mock(req,requests.clone()));
+        let delayed_git=delayed_git.clone();
+        let server=axum::Router::new().fallback(move |req|mock(req,requests.clone(),delayed_git.clone()));
         tokio::spawn(async move{axum::serve(listener,server).await.unwrap()});
         let (tx,mut rx)=tokio::sync::mpsc::channel::<crate::desktop_api::Rpc>(32);
         tokio::spawn(async move{while let Some(call)=rx.recv().await{
@@ -459,30 +715,8 @@ fn desktop_workflows() {
         let rail = split.sidebar().unwrap();
         assert!(split.shows_sidebar() && rail.is_mapped() && rail.width() >= 180);
         shot(&mw, "inspector");
-        click(mw.window(), "Файлы проекта");
-        settle().await;
-        let workspace = mw.window().visible_dialog().expect("Workspace files");
-        click(&workspace, "Открыть");
-        settle().await;
-        assert!(descendants::<gtk4::Label>(&workspace).iter().any(|l| l.text() == "summary.txt"));
-        click(&workspace, "На уровень выше");
-        settle().await;
-        assert!(descendants::<gtk4::Label>(&workspace).iter().any(|l| l.text() == "notes"));
-        workspace.close();
-        settle().await;
-        click(mw.window(), "Изменения Git");
-        settle().await;
-        let git = mw.window().visible_dialog().expect("Workspace Git status");
-        click(&git, "Посмотреть diff");
-        settle().await;
-        let diff = mw.window().visible_dialog().expect("File diff");
-        let rows = descendants::<gtk4::TextView>(&diff);
-        assert!(rows[0].is_mapped() && rows[0].height() >= 180);
-        let text = rows[0].buffer();
-        assert_eq!(text.text(&text.start_iter(), &text.end_iter(), false), "+Fixture edit");
-        diff.close();
-        settle().await;
-        git.close();
+        workspace_flows(&mw,&requests,&delayed_git,&rail).await;
+        click(mw.window(), "Инспектор");
         settle().await;
         click(mw.window(), Route::Voice.label(mw.lang()));
         settle().await;

@@ -74,6 +74,21 @@ Legacy gateways returning `inflight` can restore a partial response, error
 and corrections. Committed display text wins over related model-only snapshots.
 This does not implement full canonical owner-event replay or queued-turn recovery.
 
+## Workspace and Git review
+
+A Desktop chat with a known workspace can open Files or Git next to its
+composer. The inspector docks beside the chat when there is room and uses the
+same single drawer at compact sizes. Closing it returns to the intact draft.
+The individual file preview and text diff stay read-only; Classic keeps its
+existing dialog layout.
+
+Opening or refreshing the view requests the existing Hermes read endpoints.
+Only a successful Git review supplies the branch and total changed files to
+the shortcut, as a last-checked snapshot. A different chat, connection, profile
+or workspace never reuses it. Typing, resizing and switching chats do not poll
+Git or the file server. No staging, commit, reset, network Git actions, embedded
+terminal or automatic file opening is added by this workflow.
+
 ## Reproducing coverage
 
 Run `bash scripts/coverage.sh` (optionally followed by a report directory).

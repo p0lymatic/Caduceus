@@ -4,6 +4,7 @@ use crate::i18n::ResolvedLang as Lang;
 /// A small, optional chat companion. It never replaces or rebuilds the composer.
 pub(super) struct Inspector {
     pub root: gtk4::Box,
+    stack: gtk4::Stack,
     title: gtk4::Label,
     close: gtk4::Button,
     sections: [gtk4::Label; 3],
@@ -50,6 +51,14 @@ impl Inspector {
             .orientation(gtk4::Orientation::Vertical)
             .css_classes(["inspector"])
             .build();
+        let stack = gtk4::Stack::builder()
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .vexpand(true)
+            .build();
+        root.append(&stack);
+        let overview = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        stack.add_named(&overview, Some("overview"));
         let head = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(6)
@@ -69,8 +78,8 @@ impl Inspector {
             .build();
         head.append(&title);
         head.append(&close);
-        root.append(&head);
-        root.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+        overview.append(&head);
+        overview.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
         let body = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(10)
@@ -114,7 +123,7 @@ impl Inspector {
         body.append(&generated);
         body.append(&export);
         body.append(&voice);
-        root.append(
+        overview.append(
             &gtk4::ScrolledWindow::builder()
                 .vexpand(true)
                 .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -123,6 +132,7 @@ impl Inspector {
         );
         Self {
             root,
+            stack,
             title,
             close,
             sections,
@@ -139,15 +149,41 @@ impl Inspector {
         }
     }
 
+    pub fn show_pane(&self, widget: &impl IsA<gtk4::Widget>) {
+        self.show_overview();
+        self.stack.add_named(widget, Some("workspace-detail"));
+        self.stack.set_visible_child(widget);
+    }
+
+    pub fn focus_workspace(&self) {
+        if self.files.is_sensitive() {
+            self.files.grab_focus();
+        } else {
+            self.close.grab_focus();
+        }
+    }
+
+    pub fn is_pane(&self, widget: &impl IsA<gtk4::Widget>) -> bool {
+        self.stack.child_by_name("workspace-detail").as_ref() == Some(widget.as_ref())
+    }
+
+    pub fn show_overview(&self) {
+        if let Some(detail) = self.stack.child_by_name("workspace-detail") {
+            self.stack.set_visible_child_name("overview");
+            self.stack.remove(&detail);
+        }
+    }
+
     pub fn label(l: Lang) -> &'static str {
         l.t("Инспектор", "Inspector", "Inspektor")
     }
 
     pub fn bind(&self, mw: &MainWindow) {
-        let split = mw.inner.chat_split.downgrade();
+        let inner = Rc::downgrade(&mw.inner);
+        let window = mw.window.downgrade();
         self.close.connect_clicked(move |_| {
-            if let Some(split) = split.upgrade() {
-                split.set_show_sidebar(false);
+            if let (Some(inner), Some(window)) = (inner.upgrade(), window.upgrade()) {
+                MainWindow { inner, window }.close_inspector();
             }
         });
         let page = mw.clone();

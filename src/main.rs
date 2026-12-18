@@ -544,6 +544,12 @@ popover > contents {
 .usage-in-label { color: @accent_color; }
 .usage-out-label { color: @success_color; }
 .desktop-page-body { padding: 14px 24px 24px; }
+.workspace-pane-body { padding: 10px 12px 16px; }
+.workspace-shortcuts { padding: 0 4px; }
+.workspace-shortcut { min-height: 23px; padding: 1px 7px; color: alpha(@window_fg_color, 0.78); }
+.workspace-shortcut:hover, .workspace-shortcut:focus-visible { color: @window_fg_color; }
+.workspace-change-count { background: alpha(@accent_color, 0.13); color: @window_fg_color; border-radius: 6px; padding: 0 4px; }
+
 .desktop-item { padding: 10px 6px; border-bottom: 1px solid alpha(@window_fg_color, 0.075); }
 .desktop-editor { border: 1px solid @borders; border-radius: 9px; }
 .desktop-status { border-top: 1px solid alpha(@window_fg_color, 0.10); padding: 1px 9px; }

@@ -81,6 +81,7 @@ impl MainWindow {
         self.inner.opening_banner.set_revealed(true);
         self.inner.input_view.set_editable(false);
         self.inner.add_menu_btn.set_sensitive(false);
+        self.refresh_workspace();
         self.update_send_button(self.is_current_generating());
         true
     }
@@ -100,6 +101,7 @@ impl MainWindow {
         self.inner.opening_banner.set_revealed(false);
         self.inner.input_view.set_editable(true);
         self.inner.add_menu_btn.set_sensitive(true);
+        self.refresh_workspace();
         self.update_send_button(self.is_current_generating());
     }
 

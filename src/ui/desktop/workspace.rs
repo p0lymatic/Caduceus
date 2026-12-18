@@ -1,5 +1,6 @@
 use super::*;
 use crate::desktop_api::artifacts::{Artifact, Kind};
+use crate::ui::main_window::workspace::GitSummary;
 use serde::Deserialize;
 
 #[derive(Clone, Deserialize)]
@@ -39,7 +40,30 @@ pub(super) fn browse(p: &Page, cwd: String, session: String, backend: String) {
                 let list: Listing =
                     serde_json::from_value(v).map_err(|_| "Invalid Hermes directory response")?;
                 if let Some(error) = list.error {
-                    return Err(error);
+                    return Err(match error.as_str() {
+                        "ENOENT" => l
+                            .t(
+                                "Папка не найдена.",
+                                "Folder not found.",
+                                "Ordner nicht gefunden.",
+                            )
+                            .into(),
+                        "ENOTDIR" => l
+                            .t(
+                                "Это не папка.",
+                                "This is not a folder.",
+                                "Dies ist kein Ordner.",
+                            )
+                            .into(),
+                        "EACCES" => l
+                            .t(
+                                "Нет доступа к папке.",
+                                "Permission to read this folder was denied.",
+                                "Keine Leseberechtigung für diesen Ordner.",
+                            )
+                            .into(),
+                        _ => error,
+                    });
                 }
                 Ok((at, list.entries))
             }
@@ -93,6 +117,9 @@ pub(super) fn browse(p: &Page, cwd: String, session: String, backend: String) {
                 let at = at.clone();
                 let backend = backend.clone();
                 open.connect_clicked(move |b| {
+                    if !page.workspace_is_current() {
+                        return;
+                    }
                     if e.directory {
                         b.set_sensitive(false);
                         let mut stack = next.borrow_mut();
@@ -204,16 +231,29 @@ pub(super) fn git(p: &Page, cwd: String, backend: &str) {
             }
             let root = txt(git, "root");
             let status = &git["status"];
-            let branch = status["branch"].as_str().unwrap_or("HEAD");
-            p.append(&heading(&format!("{branch}   ↑{} ↓{}", status["ahead"].as_u64().unwrap_or(0), status["behind"].as_u64().unwrap_or(0))));
+            let summary = GitSummary::from_status(status);
+            if let Some(scope) = p.workspace_scope.as_ref() {
+                p.mw.remember_git_summary(scope,Some(summary.clone()));
+            }
+            let branch = summary.branch_label(l);
+            let name = match (status["ahead"].as_u64(),status["behind"].as_u64()) {
+                (Some(up),Some(down)) if up > 0 || down > 0 => format!("{branch}   ↑{up} ↓{down}"),
+                _ => branch.to_owned(),
+            };
+            p.append(&heading(&name));
             p.append(&caption(root));
             let files = rows(&status["files"]);
             if files.is_empty() {
-                p.append(&caption(l.t("Нет незакоммиченных изменений.", "No uncommitted changes.", "Keine nicht eingecheckten Änderungen.")));
+                if summary.changed() == Some(0) {
+                    p.empty("object-select-symbolic",
+                        l.t("Нет незакоммиченных изменений", "No uncommitted changes", "Keine nicht eingecheckten Änderungen"),
+                        "");
+                } else {
+                    p.append(&caption(l.t("Шлюз не вернул список файлов.", "The gateway did not list the changed files.", "Das Gateway hat die geänderten Dateien nicht aufgelistet.")));
+                }
                 return;
             }
-            let total = status["changed"].as_u64().unwrap_or(files.len() as u64);
-            if total > files.len() as u64 {
+            if let Some(total)=summary.changed().filter(|n| *n>files.len() as u64) {
                 p.append(&caption(&format!("{} / {total}", files.len())));
             }
             let mut entries = Vec::new();
@@ -238,7 +278,7 @@ pub(super) fn git(p: &Page, cwd: String, backend: &str) {
     );
 }
 
-fn container_path(path: &str) -> bool {
+pub(super) fn container_path(path: &str) -> bool {
     path == "/workspace" || path.starts_with("/workspace/")
 }
 
@@ -263,6 +303,9 @@ pub(super) async fn check_file_scope(api: &Api, l: Lang, cwd: &str, backend: &st
 }
 
 fn diff(parent: &Page, root: &str, path: &str) {
+    if !parent.workspace_is_current() {
+        return;
+    }
     let p = parent.child(path);
     let route = format!("/api/git/file-diff?path={}&file={}", enc(root), enc(path));
     let root = root.to_string();

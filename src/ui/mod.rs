@@ -108,7 +108,10 @@ pub fn handle_backend_event(
                 .update(&kind, &data);
             main_win.refresh_agents_count();
         }
-        BackendEvent::DesktopApi(api) => state.borrow_mut().desktop_api = Some(api),
+        BackendEvent::DesktopApi(api) => {
+            state.borrow_mut().desktop_api = Some(api);
+            main_win.refresh_workspace();
+        }
         BackendEvent::ConnectionChanged(status) => {
             let connected = matches!(status, ConnectionStatus::Connected);
             {

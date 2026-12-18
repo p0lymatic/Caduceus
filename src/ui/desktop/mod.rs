@@ -120,7 +120,13 @@ impl Route {
             alert.present(Some(mw.window()));
             return;
         };
-        let page = if matches!(self, Self::Artifacts | Self::Capabilities | Self::Starmap) {
+        let page = if matches!(self, Self::Workspace | Self::Git) && mw.uses_desktop_shell() {
+            if let Some(scope) = mw.workspace_scope() {
+                Page::workspace(mw, scope, self)
+            } else {
+                Page::new(mw, api, self.label(l))
+            }
+        } else if matches!(self, Self::Artifacts | Self::Capabilities | Self::Starmap) {
             let page = Page::destination(mw, api, self.label(l));
             if mw.uses_desktop_shell() {
                 mw.set_destination_route(Some(self));
@@ -159,6 +165,10 @@ impl Route {
             Self::Inbox => cron::inbox(&page),
         }
     }
+}
+
+pub(in crate::ui) fn container_workspace(path: &str) -> bool {
+    workspace::container_path(path)
 }
 
 fn txt<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -276,6 +286,12 @@ fn timestamp(v: &Value) -> String {
     .unwrap_or_else(|| v.as_str().unwrap_or_default().into())
 }
 
+enum Placement {
+    Dialog,
+    Destination,
+    Workspace(crate::ui::main_window::workspace::Scope, Route),
+}
+
 #[derive(Clone)]
 struct Page {
     mw: MainWindow,
@@ -287,28 +303,60 @@ struct Page {
     reload: glib::WeakRef<gtk4::Button>,
     overlay: glib::WeakRef<adw::ToastOverlay>,
     serial: Rc<Cell<u64>>,
+    workspace_scope: Option<crate::ui::main_window::workspace::Scope>,
+    workspace_route: Option<Route>,
     submit_button: Rc<std::cell::RefCell<Option<glib::WeakRef<gtk4::Button>>>>,
 }
 
 impl Page {
     fn new(mw: &MainWindow, api: Api, title: &str) -> Self {
-        Self::build(mw, api, title, false)
+        Self::build(mw, api, title, Placement::Dialog)
     }
     fn destination(mw: &MainWindow, api: Api, title: &str) -> Self {
-        Self::build(mw, api, title, mw.uses_desktop_shell())
+        let placement = if mw.uses_desktop_shell() {
+            Placement::Destination
+        } else {
+            Placement::Dialog
+        };
+        Self::build(mw, api, title, placement)
     }
-    fn build(mw: &MainWindow, api: Api, title: &str, embedded: bool) -> Self {
+    fn workspace(
+        mw: &MainWindow,
+        scope: crate::ui::main_window::workspace::Scope,
+        route: Route,
+    ) -> Self {
+        Self::build(
+            mw,
+            scope.api.clone(),
+            route.label(mw.lang()),
+            Placement::Workspace(scope, route),
+        )
+    }
+    fn build(mw: &MainWindow, api: Api, title: &str, placement: Placement) -> Self {
+        let pane = matches!(placement, Placement::Workspace(..));
         let l = mw.lang();
         let header = adw::HeaderBar::new();
         let reload = icon(
             "view-refresh-symbolic",
             l.t("Обновить", "Refresh", "Aktualisieren"),
         );
-        header.pack_start(&reload);
+        if pane {
+            header.set_centering_policy(adw::CenteringPolicy::Loose);
+            header.pack_end(&reload);
+        } else {
+            header.pack_start(&reload);
+        }
         reload.set_visible(false);
-        header.set_title_widget(Some(&adw::WindowTitle::new(title, &api.profile)));
+        header.set_title_widget(Some(&adw::WindowTitle::new(
+            title,
+            if pane { "" } else { &api.profile },
+        )));
         let body = column(10);
-        body.add_css_class("desktop-page-body");
+        body.add_css_class(if pane {
+            "workspace-pane-body"
+        } else {
+            "desktop-page-body"
+        });
         let clamp = adw::Clamp::builder().maximum_size(820).child(&body).build();
         let scroll = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -320,31 +368,73 @@ impl Page {
         toolbar.set_content(Some(&scroll));
         let overlay = adw::ToastOverlay::new();
         overlay.set_child(Some(&toolbar));
-        let dialog = if embedded {
-            let back = icon(
-                "go-previous-symbolic",
-                l.t("Назад в чат", "Back to chat", "Zurück zum Chat"),
-            );
-            header.pack_start(&back);
-            let host = mw.clone();
-            let surface = overlay.downgrade();
-            back.connect_clicked(move |_| {
-                if let Some(surface) = surface.upgrade() {
-                    host.close_destination(&surface);
-                }
-            });
-            mw.show_destination(&overlay);
-            None
-        } else {
-            let dialog = adw::Dialog::builder()
-                .title(title)
-                .content_width(780)
-                .content_height(640)
-                .css_classes(["desktop-page"])
-                .child(&overlay)
-                .build();
-            dialog.present(Some(mw.window()));
-            Some(dialog)
+        let mut workspace_scope = None;
+        let mut workspace_route = None;
+        let dialog = match placement {
+            Placement::Destination => {
+                let back = icon(
+                    "go-previous-symbolic",
+                    l.t("Назад в чат", "Back to chat", "Zurück zum Chat"),
+                );
+                header.pack_start(&back);
+                let host = mw.clone();
+                let surface = overlay.downgrade();
+                back.connect_clicked(move |_| {
+                    if let Some(surface) = surface.upgrade() {
+                        host.close_destination(&surface);
+                    }
+                });
+                mw.show_destination(&overlay);
+                None
+            }
+            Placement::Workspace(scope, route) => {
+                header.set_show_start_title_buttons(false);
+                header.set_show_end_title_buttons(false);
+                let back = icon(
+                    "go-previous-symbolic",
+                    l.t(
+                        "Назад в инспектор",
+                        "Back to inspector",
+                        "Zurück zum Inspektor",
+                    ),
+                );
+                let close = icon(
+                    "window-close-symbolic",
+                    l.t("Закрыть панель", "Close pane", "Bereich schließen"),
+                );
+                let host = mw.clone();
+                let surface = overlay.downgrade();
+                back.connect_clicked(move |_| {
+                    if let Some(surface) = surface.upgrade() {
+                        host.back_to_inspector(&surface);
+                    }
+                });
+                let host = mw.clone();
+                let surface = overlay.downgrade();
+                close.connect_clicked(move |_| {
+                    if let Some(surface) = surface.upgrade() {
+                        host.close_workspace_pane(&surface);
+                    }
+                });
+                header.pack_start(&back);
+                header.pack_end(&close);
+                mw.show_workspace_pane(&overlay, &scope);
+                back.grab_focus();
+                workspace_scope = Some(scope);
+                workspace_route = Some(route);
+                None
+            }
+            Placement::Dialog => {
+                let dialog = adw::Dialog::builder()
+                    .title(title)
+                    .content_width(780)
+                    .content_height(640)
+                    .css_classes(["desktop-page"])
+                    .child(&overlay)
+                    .build();
+                dialog.present(Some(mw.window()));
+                Some(dialog)
+            }
         };
         Self {
             mw: mw.clone(),
@@ -359,11 +449,20 @@ impl Page {
             reload: reload.downgrade(),
             overlay: overlay.downgrade(),
             serial: Rc::new(Cell::new(0)),
+            workspace_scope,
+            workspace_route,
             submit_button: Default::default(),
         }
     }
     fn child(&self, title: &str) -> Self {
-        Self::new(&self.mw, self.api.clone(), title)
+        let mut child = Self::new(&self.mw, self.api.clone(), title);
+        child.workspace_scope = self.workspace_scope.clone();
+        child
+    }
+    fn workspace_is_current(&self) -> bool {
+        self.workspace_scope
+            .as_ref()
+            .is_none_or(|scope| self.mw.workspace_is_current(scope))
     }
     fn append(&self, w: &impl IsA<gtk4::Widget>) {
         if let Some(b) = self.body.upgrade() {
@@ -379,7 +478,11 @@ impl Page {
         if let Some(d) = self.dialog.upgrade() {
             d.close();
         } else if let Some(surface) = self.overlay.upgrade() {
-            self.mw.close_destination(&surface);
+            if self.workspace_route.is_some() {
+                self.mw.close_workspace_pane(&surface);
+            } else {
+                self.mw.close_destination(&surface);
+            }
         }
     }
     fn refresh(&self) {
@@ -418,6 +521,28 @@ impl Page {
         dialog.choose_future(self.mw.window()).await == "ok"
     }
     fn empty(&self, symbol: &str, title: &str, detail: &str) {
+        if self.workspace_route.is_some() {
+            let status = column(7);
+            status.set_margin_top(16);
+            let image = gtk4::Image::from_icon_name(symbol);
+            image.set_pixel_size(32);
+            image.add_css_class("dim-label");
+            status.append(&image);
+            let title = label(title);
+            title.set_justify(gtk4::Justification::Center);
+            title.set_xalign(0.5);
+            title.add_css_class("heading");
+            status.append(&title);
+            if !detail.is_empty() {
+                let detail = label(detail);
+                detail.set_justify(gtk4::Justification::Center);
+                detail.set_xalign(0.5);
+                detail.set_selectable(true);
+                status.append(&detail);
+            }
+            self.append(&status);
+            return;
+        }
         let status = adw::StatusPage::builder().icon_name(symbol).build();
         status.set_title(&glib::markup_escape_text(title));
         status.set_description(Some(&glib::markup_escape_text(detail)));
@@ -450,9 +575,42 @@ impl Page {
             let Some(body) = page.body.upgrade() else {
                 return;
             };
+            if !page.workspace_is_current() {
+                return;
+            }
             let serial = page.serial.get() + 1;
             page.serial.set(serial);
-            if body.first_child().is_none() {
+            if page.workspace_route.is_some() {
+                if let Some(scope) = page
+                    .workspace_scope
+                    .as_ref()
+                    .filter(|_| page.workspace_route == Some(Route::Git))
+                {
+                    page.mw.remember_git_summary(scope, None);
+                }
+                clear(&body);
+                let loading = column(10);
+                loading.set_margin_top(32);
+                let spinner = gtk4::Spinner::builder()
+                    .spinning(true)
+                    .height_request(26)
+                    .build();
+                loading.append(&spinner);
+                let lab = caption(match page.workspace_route {
+                    Some(Route::Workspace) => page.l.t(
+                        "Загружаю файлы…",
+                        "Loading files…",
+                        "Dateien werden geladen…",
+                    ),
+                    _ => page
+                        .l
+                        .t("Проверяю Git…", "Checking Git…", "Git wird geprüft…"),
+                });
+                lab.set_justify(gtk4::Justification::Center);
+                lab.set_xalign(0.5);
+                loading.append(&lab);
+                body.append(&loading);
+            } else if body.first_child().is_none() {
                 let spinner = gtk4::Spinner::builder()
                     .spinning(true)
                     .margin_top(64)
@@ -472,6 +630,22 @@ impl Page {
                     return;
                 };
                 clear(&body);
+                if !page.workspace_is_current() {
+                    page.empty(
+                        "dialog-information-symbolic",
+                        page.l.t(
+                            "Рабочая папка изменилась",
+                            "Workspace changed",
+                            "Arbeitsordner geändert",
+                        ),
+                        page.l.t(
+                            "Вернитесь в чат и откройте текущую папку.",
+                            "Return to chat and reopen the current workspace.",
+                            "Kehre zum Chat zurück und öffne den aktuellen Arbeitsordner.",
+                        ),
+                    );
+                    return;
+                }
                 match result {
                     Ok(v) => render(&page, &v),
                     Err(e) => page.empty(

@@ -4,6 +4,7 @@ mod inspector;
 mod message_actions;
 mod session_menu;
 mod sidebar;
+pub(super) mod workspace;
 use super::desktop;
 use crate::config::{normalize_ws_url, AgentKind, HermesInstance};
 use crate::i18n::{resolve_lang, tr};
@@ -63,6 +64,8 @@ struct MainWindowInner {
     page_stack: gtk4::Stack,
     chat_split: adw::OverlaySplitView,
     inspector: inspector::Inspector,
+    workspace_shortcuts: workspace::Strip,
+    workspace_pane: RefCell<Option<workspace::Scope>>,
     inspector_btn: gtk4::Button,
     desktop_title: gtk4::Button,
     desktop_title_text: gtk4::Label,
@@ -648,6 +651,8 @@ impl MainWindow {
 
         composer_box.append(&input_scroll);
         composer_box.append(&composer_toolbar);
+        let workspace_shortcuts = workspace::Strip::new();
+        composer_outer.append(&workspace_shortcuts.root);
         composer_outer.append(&composer_box);
 
         let composer_clamp = adw::Clamp::builder()
@@ -750,6 +755,8 @@ impl MainWindow {
             shell: main_shell,
             page_stack,
             inspector,
+            workspace_shortcuts,
+            workspace_pane: Default::default(),
             inspector_btn,
             chat_split,
             desktop_title,
@@ -927,6 +934,7 @@ impl MainWindow {
             .profiles_btn
             .connect_clicked(move |_| desktop::Route::Profiles.open(&m));
         mw.inner.inspector.bind(&mw);
+        mw.inner.workspace_shortcuts.bind(&mw);
         // The narrow layout has a single drawer; one overlay may not trap the
         // close affordance or keyboard focus behind the other.
         let other = mw.inner.chat_split.downgrade();
@@ -945,6 +953,17 @@ impl MainWindow {
                 }
             }
         });
+        let weak = Rc::downgrade(&mw.inner);
+        mw.inner
+            .chat_split
+            .connect_show_sidebar_notify(move |split| {
+                if !split.shows_sidebar() {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.workspace_pane.replace(None);
+                        inner.inspector.show_overview();
+                    }
+                }
+            });
         let esc = gtk4::EventControllerKey::new();
         esc.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let m = mw.clone();
@@ -967,9 +986,13 @@ impl MainWindow {
                 }
                 return glib::Propagation::Stop;
             }
-            if m.inner.chat_split.is_collapsed() && m.inner.chat_split.shows_sidebar() {
-                m.inner.chat_split.set_show_sidebar(false);
-                m.inner.inspector_btn.grab_focus();
+            let workspace_focused = m.inner.workspace_pane.borrow().is_some()
+                && gtk4::prelude::GtkWindowExt::focus(&m.window)
+                    .is_some_and(|w| w.is_ancestor(&m.inner.inspector.root));
+            if m.inner.chat_split.shows_sidebar()
+                && (m.inner.chat_split.is_collapsed() || workspace_focused)
+            {
+                m.close_inspector();
                 return glib::Propagation::Stop;
             }
             if m.inner.shell.is_collapsed() && m.inner.shell.shows_sidebar() {
@@ -990,8 +1013,10 @@ impl MainWindow {
             let show = !m.inner.chat_split.shows_sidebar();
             if show {
                 m.inner.inspector.update(&m);
+                m.inner.chat_split.set_show_sidebar(true);
+            } else {
+                m.close_inspector();
             }
-            m.inner.chat_split.set_show_sidebar(show);
         });
         let bar = &mw.inner.status;
         bar.bind(&mw);
@@ -1992,6 +2017,7 @@ impl MainWindow {
     }
 
     pub fn refresh_connection(&self) {
+        self.refresh_workspace();
         let st = self.inner.state.borrow();
         let lang = resolve_lang(&st.config.language);
         let active = st.config.active_instance();
@@ -2245,6 +2271,7 @@ impl MainWindow {
     }
 
     pub fn refresh_appearance(&self) {
+        self.refresh_workspace();
         let st = self.inner.state.borrow();
         let desktop = st.config.appearance.ui_style != "classic";
         if desktop {
@@ -2494,6 +2521,7 @@ impl MainWindow {
     }
 
     pub fn refresh_status_only(&self) {
+        self.refresh_workspace();
         self.refresh_usage();
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
         if self.active_id().is_none() {
