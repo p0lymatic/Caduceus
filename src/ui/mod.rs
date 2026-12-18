@@ -9,6 +9,7 @@ pub mod spotlight;
 pub mod tools;
 pub mod welcome;
 pub mod widgets;
+mod wordmark;
 
 use crate::state::{
     AgentStatus, AppState, BackendEvent, CaptureTarget, ChatMessage, ConnectionStatus, MessageRole,

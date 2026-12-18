@@ -50,3 +50,13 @@ Hermes home. Neither test establishes full parity with the upstream app.
 Before each backend feature, inspect the matching upstream route and shared API
 contract, then compare it with the installed gateway. Account for unsupported
 operations explicitly instead of displaying successful empty results.
+
+## Display type
+
+The earlier Desktop welcome screen used Collapse Bold from the Nous UI package
+(see [the upstream change](https://github.com/NousResearch/hermes-agent/commit/23d976f8a6ef51ecb3b1b096686b24695e5d13f4)).
+The GTK version spells **CADUCEUS** with that face and tightens the size for
+narrow windows. The font stays outside the source tree. The app can read a
+local copy from `$XDG_DATA_HOME/caduceus/fonts/Collapse-Bold.woff2`, the installed
+Hermes checkout or the `CADUCEUS_DISPLAY_FONT` file. Machines without Collapse
+use a serif fallback. Font registration lasts for the current process.
