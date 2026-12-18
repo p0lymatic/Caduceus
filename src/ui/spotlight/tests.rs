@@ -2,6 +2,160 @@ use super::*;
 use crate::{config::Config, state::SessionState};
 use std::time::Duration;
 
+fn widgets<T: IsA<gtk4::Widget> + glib::types::StaticType>(
+    root: &impl IsA<gtk4::Widget>,
+) -> Vec<T> {
+    let mut list = Vec::new();
+    let mut child = root.first_child();
+    while let Some(w) = child {
+        if let Ok(found) = w.clone().downcast::<T>() {
+            list.push(found);
+        }
+        list.extend(widgets(&w));
+        child = w.next_sibling();
+    }
+    list
+}
+
+fn button(root: &impl IsA<gtk4::Widget>, title: &str) -> gtk4::Button {
+    widgets::<gtk4::Button>(root)
+        .into_iter()
+        .find(|b| b.label().as_deref() == Some(title) || b.tooltip_text().as_deref() == Some(title))
+        .unwrap_or_else(|| panic!("Missing editor action: {title}"))
+}
+
+async fn open_editor(sp: &SpotlightWindow) -> adw::Window {
+    sp.inner.status_dot.emit_clicked();
+    let menu = sp.inner.chooser.upgrade().expect("design menu");
+    button(&menu, "Редактор дизайна…").emit_clicked();
+    settle().await;
+    assert!(sp.inner.editing.get() && sp.window.is_mapped());
+    let editor = sp.inner.editor.upgrade().expect("Spotlight design editor");
+    assert!(editor.is_mapped());
+    editor
+}
+
+async fn name_preset(window: &adw::Window, name: &str) {
+    use adw::prelude::*;
+    settle().await;
+    let dialog = window
+        .visible_dialog()
+        .expect("name dialog")
+        .downcast::<adw::AlertDialog>()
+        .unwrap();
+    let input = dialog
+        .extra_child()
+        .unwrap()
+        .downcast::<gtk4::Entry>()
+        .unwrap();
+    input.set_text(name);
+    button(&dialog, "Сохранить").emit_clicked();
+    settle().await;
+}
+
+async fn exercise_editor(sp: &SpotlightWindow, shot: &impl Fn(&gtk4::Window, &str)) {
+    use adw::prelude::*;
+    let editor = open_editor(sp).await;
+    let preview = widgets::<gtk4::Box>(&editor)
+        .into_iter()
+        .find(|box_| box_.widget_name() == "spotlight-editor-preview")
+        .unwrap();
+    let answer = widgets::<gtk4::Label>(&preview)
+        .into_iter()
+        .find(|lab| lab.label() == "В папке проекта рядом с README.")
+        .unwrap();
+    let spinner = widgets::<gtk4::Spinner>(&preview)
+        .into_iter()
+        .next()
+        .unwrap();
+    assert!(!answer.is_visible() && !spinner.is_visible());
+    shot(editor.upcast_ref(), "spotlight-editor-input");
+    button(&editor, "Ожидание")
+        .downcast::<gtk4::ToggleButton>()
+        .unwrap()
+        .set_active(true);
+    settle().await;
+    assert!(!answer.is_visible() && spinner.is_visible());
+    shot(editor.upcast_ref(), "spotlight-editor-thinking");
+    button(&editor, "Ответ")
+        .downcast::<gtk4::ToggleButton>()
+        .unwrap()
+        .set_active(true);
+    settle().await;
+    assert!(answer.is_visible() && !spinner.is_visible());
+    shot(editor.upcast_ref(), "spotlight-editor-reply");
+
+    let edit_placeholder = widgets::<adw::EntryRow>(&editor)
+        .into_iter()
+        .find(|r| r.title() == "Подсказка в пустом поле")
+        .unwrap();
+    edit_placeholder.set_text("Только предпросмотр");
+    assert_ne!(
+        sp.inner.entry.placeholder_text().as_deref(),
+        Some("Только предпросмотр")
+    );
+    button(&editor, "Отмена").emit_clicked();
+    settle().await;
+    assert!(sp.window.is_mapped() && !sp.inner.editing.get());
+    assert_eq!(sp.inner.entry.text(), "Черновик");
+    assert!(Config::load_or_create()
+        .spotlight
+        .look()
+        .placeholder
+        .is_empty());
+
+    let editor = open_editor(sp).await;
+    button(&editor, "Сохранить копию").emit_clicked();
+    name_preset(&editor, "Копия").await;
+    let more = widgets::<gtk4::MenuButton>(&editor)
+        .into_iter()
+        .find(|b| b.tooltip_text().as_deref() == Some("Управление пресетами"))
+        .unwrap();
+    let pop = more.popover().unwrap();
+    more.popup();
+    button(&pop, "Переименовать").emit_clicked();
+    name_preset(&editor, "Переименованная копия").await;
+    let export = Config::config_path().with_file_name("qa-spotlight.toml");
+    super::editor::library::choose_fixture(&export);
+    more.popup();
+    button(&pop, "Экспорт пресета…").emit_clicked();
+    settle().await;
+    let look: Look = toml::from_str(&std::fs::read_to_string(&export).unwrap()).unwrap();
+    assert_eq!(look.name, "Переименованная копия");
+
+    super::editor::library::choose_fixture(&export);
+    more.popup();
+    button(&pop, "Импорт пресета…").emit_clicked();
+    name_preset(&editor, "Импортированная копия").await;
+    button(&editor, "Удалить пресет").emit_clicked();
+    settle().await;
+    let confirm = editor.visible_dialog().expect("delete confirmation");
+    button(&confirm, "Удалить").emit_clicked();
+    settle().await;
+    let selector = widgets::<gtk4::DropDown>(&editor)
+        .into_iter()
+        .find(|p| p.tooltip_text().as_deref() == Some("Пресет"))
+        .unwrap();
+    selector.set_selected(BUILTINS.len() as u32);
+    let placeholder = widgets::<adw::EntryRow>(&editor)
+        .into_iter()
+        .find(|r| r.title() == "Подсказка в пустом поле")
+        .unwrap();
+    placeholder.set_text("Применённый дизайн");
+    button(&editor, "Применить").emit_clicked();
+    settle().await;
+    assert!(sp.window.is_mapped() && !sp.inner.editing.get());
+    assert_eq!(sp.inner.entry.text(), "Черновик");
+    assert_eq!(
+        sp.inner.entry.placeholder_text().as_deref(),
+        Some("Применённый дизайн")
+    );
+    let cfg = Config::load_or_create().spotlight;
+    assert_eq!(cfg.variants.len(), 1);
+    assert_eq!(cfg.look().name, "Переименованная копия");
+    sp.select_design("minimal");
+}
+
 async fn settle() {
     glib::timeout_future(Duration::from_millis(365)).await;
 }
@@ -46,6 +200,22 @@ impl SpotlightWindow {
         }
         sp.select_design("minimal");
         assert_eq!(Config::load_or_create().spotlight.preset, "minimal");
+        exercise_editor(&sp, &shot).await;
+        assert!(rx.try_recv().is_err(), "preview must never submit a prompt");
+        let style = adw::StyleManager::default();
+        style.set_color_scheme(adw::ColorScheme::ForceDark);
+        for id in BUILTINS {
+            sp.select_design(id);
+            settle().await;
+            assert!(
+                sp.inner.card.height() < 85,
+                "dark idle {id} reserves extra space"
+            );
+            assert_eq!(sp.inner.entry.text(), draft);
+            shot(&sp.window, &format!("spotlight-{id}-input-dark"));
+        }
+        style.set_color_scheme(adw::ColorScheme::ForceLight);
+        sp.select_design("minimal");
         let entry = &sp.inner.entry;
         let send = &sp.inner.send_btn;
         let prompt = "Объясни, что изменилось на экране";
@@ -144,6 +314,13 @@ impl SpotlightWindow {
         style.set_color_scheme(adw::ColorScheme::ForceDark);
         settle().await;
         shot(&sp.window, "spotlight-dark");
+        for id in BUILTINS {
+            sp.select_design(id);
+            settle().await;
+            assert!(sp.inner.response_revealer.reveals_child());
+            shot(&sp.window, &format!("spotlight-{id}-answer-dark"));
+        }
+        sp.select_design("minimal");
         {
             let mut state = st.borrow_mut();
             let s = state.live_sessions.get_mut("sample").unwrap();

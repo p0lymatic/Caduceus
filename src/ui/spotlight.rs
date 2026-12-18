@@ -1,6 +1,7 @@
 mod capture;
 mod chooser;
 mod design;
+mod editor;
 use crate::config::spotlight::{Look, SpotlightConfig, BUILTINS};
 mod motion;
 use crate::i18n::{resolve_lang, tr};
@@ -54,6 +55,7 @@ struct SpotlightInner {
     input_row: gtk4::Box,
     chooser: glib::WeakRef<gtk4::Popover>,
     editing: Cell<bool>,
+    editor: glib::WeakRef<adw::Window>,
     entry: gtk4::Entry,
     send_btn: gtk4::Button,
     screenshot_toggle: gtk4::ToggleButton,
@@ -220,6 +222,7 @@ impl SpotlightWindow {
             input_row,
             chooser: Default::default(),
             editing: Cell::new(false),
+            editor: Default::default(),
             entry,
             send_btn,
             screenshot_toggle,
@@ -299,6 +302,10 @@ impl SpotlightWindow {
     }
 
     pub fn toggle(&self) {
+        if let Some(editor) = self.inner.editor.upgrade() {
+            editor.present();
+            return;
+        }
         if self.capturing() {
             self.cancel_capture();
             return;
@@ -415,6 +422,10 @@ impl SpotlightWindow {
     }
 
     pub fn present(&self) {
+        if let Some(editor) = self.inner.editor.upgrade() {
+            editor.present();
+            return;
+        }
         self.inner
             .opening
             .set(self.inner.opening.get().wrapping_add(1));

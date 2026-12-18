@@ -24,6 +24,7 @@ impl Preview {
     pub fn new(l: Lang) -> Self {
         let stage = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         stage.add_css_class("spotlight-preview-stage");
+        stage.set_widget_name("spotlight-editor-preview");
         let card = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .valign(gtk4::Align::Center)

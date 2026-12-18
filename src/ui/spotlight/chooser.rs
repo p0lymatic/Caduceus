@@ -98,7 +98,7 @@ fn row(cfg: &SpotlightConfig, l: Lang, id: &str) -> gtk4::Button {
 
 impl SpotlightWindow {
     pub(super) fn select_design(&self, id: &str) {
-        if self.capturing() {
+        if self.capturing() || self.inner.editing.get() {
             return;
         }
         let mut cfg = self.inner.state.borrow().config.spotlight.clone();
@@ -129,8 +129,33 @@ impl SpotlightWindow {
             self.inner.entry.grab_focus_without_selecting();
         }
     }
+    fn edit_design(&self) {
+        if self.capturing() || !self.window.is_visible() || self.inner.editing.replace(true) {
+            return;
+        }
+        if let Some(menu) = self.inner.chooser.upgrade() {
+            menu.popdown();
+        }
+        let inner = Rc::downgrade(&self.inner);
+        let window = self.window.downgrade();
+        let editor = editor::open(&self.window, self.inner.state.clone(), move |applied| {
+            let (Some(inner), Some(window)) = (inner.upgrade(), window.upgrade()) else {
+                return;
+            };
+            inner.editor.set(None::<&adw::Window>);
+            inner.editing.set(false);
+            if window.is_visible() {
+                let sp = SpotlightWindow { window, inner };
+                if applied {
+                    sp.redesign();
+                }
+                sp.inner.entry.grab_focus_without_selecting();
+            }
+        });
+        self.inner.editor.set(Some(&editor));
+    }
     pub(super) fn choose_design(&self) {
-        if self.capturing() {
+        if self.capturing() || self.inner.editing.get() {
             return;
         }
         if let Some(old) = self.inner.chooser.upgrade() {
@@ -170,7 +195,24 @@ impl SpotlightWindow {
             });
             list.append(&button)
         }
-        popup.connect_closed(|menu| menu.unparent());
+        body.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+        let edit = gtk4::Button::with_label(l.t(
+            "Редактор дизайна…",
+            "Edit design…",
+            "Design bearbeiten…",
+        ));
+        edit.add_css_class("flat");
+        edit.set_widget_name("spotlight-edit-design");
+        let sp = self.clone();
+        edit.connect_clicked(move |_| sp.edit_design());
+        body.append(&edit);
+        let inner = Rc::downgrade(&self.inner);
+        popup.connect_closed(move |menu| {
+            if let Some(inner) = inner.upgrade() {
+                inner.chooser.set(None::<&gtk4::Popover>);
+            }
+            menu.unparent();
+        });
         popup.set_child(Some(&body));
         drop(st);
         popup.popup();
