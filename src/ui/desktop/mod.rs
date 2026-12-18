@@ -14,11 +14,13 @@ mod forms;
 use forms::Form;
 mod cron;
 mod messaging;
+mod profiles;
 mod webhooks;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Route {
     Cron,
+    Profiles,
     Webhooks,
     Messaging,
     Pairing,
@@ -28,6 +30,7 @@ pub enum Route {
 impl Route {
     pub fn label(self, l: Lang) -> &'static str {
         match self {
+            Self::Profiles => l.t("Профили", "Profiles", "Profile"),
             Self::Webhooks => l.t("Вебхуки", "Webhooks", "Webhooks"),
             Self::Messaging => l.t("Мессенджеры", "Messaging", "Messenger"),
             Self::Pairing => l.t("Доступ к боту", "Bot access", "Bot-Zugriff"),
@@ -38,6 +41,7 @@ impl Route {
 
     pub fn icon(self) -> &'static str {
         match self {
+            Self::Profiles => "avatar-default-symbolic",
             Self::Webhooks => "insert-link-symbolic",
             Self::Messaging => "chat-message-new-symbolic",
             Self::Pairing => "system-users-symbolic",
@@ -63,6 +67,7 @@ impl Route {
         };
         let page = Page::new(mw, api, self.label(l));
         match self {
+            Self::Profiles => profiles::show(&page),
             Self::Webhooks => webhooks::show(&page),
             Self::Messaging => messaging::platforms(&page),
             Self::Pairing => messaging::pairing(&page),
@@ -434,6 +439,7 @@ pub const ROUTES: &[Route] = &[
     Route::Messaging,
     Route::Pairing,
     Route::Webhooks,
+    Route::Profiles,
 ];
 
 pub struct StatusBar {
