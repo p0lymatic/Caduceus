@@ -50,6 +50,9 @@ type DraftKey = (String, Option<String>);
 
 struct MainWindowInner {
     history_serial: std::cell::Cell<u64>,
+    opening_serial: std::cell::Cell<u64>,
+    opening: std::cell::Cell<Option<u64>>,
+    opening_banner: adw::Banner,
     draft_key: RefCell<Option<DraftKey>>,
     drafts: RefCell<HashMap<DraftKey, Draft>>,
     state: Rc<RefCell<AppState>>,
@@ -447,6 +450,12 @@ impl MainWindow {
             .child(&banner_box)
             .build();
         content_vbox.append(&connection_banner);
+        let opening_banner = adw::Banner::builder()
+            .use_markup(false)
+            .button_label(tr(lang, "cancel"))
+            .revealed(false)
+            .build();
+        content_vbox.append(&opening_banner);
         content_vbox.append(&messages_scroll);
 
         // ── Composer ─────────────────────────────────────────────────────────
@@ -721,6 +730,9 @@ impl MainWindow {
 
         let inner = Rc::new(MainWindowInner {
             history_serial: Default::default(),
+            opening_serial: Default::default(),
+            opening: Default::default(),
+            opening_banner,
             draft_key: RefCell::new(None),
             drafts: RefCell::new(HashMap::new()),
             state: state.clone(),
@@ -815,6 +827,15 @@ impl MainWindow {
             inner: inner.clone(),
         };
 
+        let weak = Rc::downgrade(&mw.inner);
+        let win = mw.window.downgrade();
+        mw.inner.opening_banner.connect_button_clicked(move |_| {
+            if let (Some(inner), Some(window)) = (weak.upgrade(), win.upgrade()) {
+                let w = MainWindow { inner, window };
+                w.cancel_opening();
+                w.inner.input_view.grab_focus();
+            }
+        });
         let style = adw::StyleManager::default();
         let weak = mw.window.downgrade();
         let update_theme = move |style: &adw::StyleManager| {
@@ -936,6 +957,11 @@ impl MainWindow {
                 m.inner.toggle_sidebar_btn.grab_focus();
                 return glib::Propagation::Stop;
             }
+            if m.inner.opening.get().is_some() {
+                m.cancel_opening();
+                m.inner.input_view.grab_focus();
+                return glib::Propagation::Stop;
+            }
             glib::Propagation::Proceed
         });
         mw.window.add_controller(esc);
@@ -1051,6 +1077,9 @@ impl MainWindow {
         self.refresh_appearance();
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
         self.inner.status.translate(lang);
+        self.inner
+            .opening_banner
+            .set_button_label(Some(tr(lang, "cancel")));
         self.inner.header_more.set_tooltip_text(Some(lang.t(
             "Действия чата",
             "Chat actions",
@@ -1206,7 +1235,7 @@ impl MainWindow {
         session: Option<&str>,
         text: &str,
     ) -> bool {
-        if !self.voice_scope_is_current(source, session) {
+        if self.inner.opening.get().is_some() || !self.voice_scope_is_current(source, session) {
             return false;
         }
         self.return_to_chat();
@@ -1219,6 +1248,7 @@ impl MainWindow {
     }
 
     pub(super) fn show_destination(&self, surface: &impl IsA<gtk4::Widget>) {
+        self.cancel_opening();
         self.return_to_chat();
         self.inner
             .page_stack
@@ -1263,14 +1293,7 @@ impl MainWindow {
         {
             return false;
         }
-        let result = self
-            .inner
-            .ui_tx
-            .try_send(UiCommand::ResumeSession {
-                stored_id: id.into(),
-                for_spotlight: false,
-            })
-            .is_ok();
+        let result = self.request_history(id);
         if result {
             self.return_to_chat();
         }
@@ -1371,6 +1394,7 @@ impl MainWindow {
         let tx_new = self.inner.ui_tx.clone();
         let new_chat = self.clone();
         new_session_btn.connect_clicked(move |_| {
+            new_chat.cancel_opening();
             new_chat.return_to_chat();
             let _ = tx_new.send_blocking(UiCommand::CreateSession {
                 for_spotlight: false,
@@ -1760,6 +1784,11 @@ impl MainWindow {
     }
 
     fn interrupt_current(&self) {
+        if self.inner.opening.get().is_some()
+            || self.inner.state.borrow().connection != ConnectionStatus::Connected
+        {
+            return;
+        }
         let st = self.inner.state.borrow();
         let live_id = st.main_session_id.clone();
         if let Some(lid) = live_id {
@@ -1777,7 +1806,8 @@ impl MainWindow {
     }
 
     fn send_or_stop(&self) {
-        if self.inner.state.borrow().connection != ConnectionStatus::Connected
+        if self.inner.opening.get().is_some()
+            || self.inner.state.borrow().connection != ConnectionStatus::Connected
             || self.inner.ui_tx.is_closed()
         {
             return;
@@ -2541,6 +2571,16 @@ impl MainWindow {
         let has_text = !text.trim().is_empty();
         let has_attachments = !self.inner.pending_attachments.borrow().is_empty();
         let has_input = has_text || has_attachments;
+        if self.inner.opening.get().is_some() {
+            self.inner.send_btn.set_sensitive(false);
+            self.inner.send_btn.set_tooltip_text(Some(lang.t(
+                "Чат открывается",
+                "Opening chat",
+                "Chat wird geöffnet",
+            )));
+            self.inner.stop_btn.set_visible(false);
+            return;
+        }
         let connected = self.inner.state.borrow().connection == ConnectionStatus::Connected;
         let wait_files = lang.t(
             "Вложения останутся для следующего сообщения",

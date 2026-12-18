@@ -30,6 +30,15 @@ pub fn handle_backend_event(
     match event {
         BackendEvent::SpotlightStartFailed(message) => spotlight.failed_to_start(&message),
         BackendEvent::ManagementError(message) => main_win.show_error(&message),
+        BackendEvent::ResumeFailed {
+            selection,
+            for_spotlight,
+            message,
+        } => {
+            if for_spotlight || main_win.finish_opening(selection) {
+                main_win.show_error(&message);
+            }
+        }
         BackendEvent::SessionsChanged => main_win.reload_history(),
         BackendEvent::SessionInfo { session_id, data } => {
             let mut st = state.borrow_mut();
@@ -82,10 +91,7 @@ pub fn handle_backend_event(
                         .as_str()
                         .unwrap_or(&session_id)
                         .to_string();
-                    let _ = ui_tx.try_send(UiCommand::ResumeSession {
-                        stored_id: sid,
-                        for_spotlight: false,
-                    });
+                    main_win.request_history(&sid);
                 }
             }
         }
@@ -118,6 +124,9 @@ pub fn handle_backend_event(
                         session.prompts.clear();
                     }
                 }
+            }
+            if !connected {
+                main_win.cancel_opening();
             }
             main_win.refresh_connection();
             spotlight.refresh_connection();
@@ -171,10 +180,7 @@ pub fn handle_backend_event(
             main_win.refresh_sessions();
             main_win.reload_history();
             if let Some(stored_id) = auto_resume {
-                let _ = ui_tx.send_blocking(UiCommand::ResumeSession {
-                    stored_id,
-                    for_spotlight: false,
-                });
+                main_win.request_history(&stored_id);
             }
         }
         BackendEvent::SessionCreated {
@@ -229,6 +235,7 @@ pub fn handle_backend_event(
             }
         }
         BackendEvent::SessionResumed {
+            selection,
             owner,
             live_id,
             stored_id,
@@ -238,6 +245,11 @@ pub fn handle_backend_event(
             for_spotlight,
             execution_generation,
         } => {
+            // Match the exact foreground request, even if a cached chat has
+            // since been picked and no second wire request was necessary.
+            if !for_spotlight && !main_win.finish_opening(selection) {
+                return;
+            }
             {
                 let mut st = state.borrow_mut();
                 if owner.as_ref().is_some_and(|o| {

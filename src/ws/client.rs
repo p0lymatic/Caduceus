@@ -56,6 +56,7 @@ enum PendingRpc {
         pending_prompt: Option<(String, Vec<Attachment>)>,
     },
     SessionResume {
+        selection: u64,
         for_spotlight: bool,
         requested: String,
         owner: Option<crate::desktop_api::Api>,
@@ -685,12 +686,12 @@ where
                                     &out_tx,
                                 );
                             }
-                            UiCommand::ResumeSession { stored_id, for_spotlight } => {
+                            UiCommand::ResumeSession { stored_id, for_spotlight, selection } => {
                                 // A late response may not steal focus from a later selection.
                                 pending.retain(|_,r|!matches!(r, PendingRpc::SessionResume{for_spotlight:f,..} if *f==for_spotlight));
                                 send_rpc(
                                     build_session_resume(&next_id("resume"), &stored_id),
-                                    PendingRpc::SessionResume { for_spotlight, requested:stored_id, owner:desktop.clone() },
+                                    PendingRpc::SessionResume { selection, for_spotlight, requested:stored_id, owner:desktop.clone() },
                                     &mut pending,
                                     &out_tx,
                                 );
@@ -1152,6 +1153,19 @@ async fn handle_incoming_frame(
                         .await;
                 }
                 match rpc {
+                    PendingRpc::SessionResume {
+                        selection,
+                        for_spotlight,
+                        ..
+                    } => {
+                        let _ = ev_tx
+                            .send(BackendEvent::ResumeFailed {
+                                selection,
+                                for_spotlight,
+                                message: err.message,
+                            })
+                            .await;
+                    }
                     PendingRpc::Ping | PendingRpc::Capabilities => {}
                     PendingRpc::SessionCreate {
                         for_spotlight: true,
@@ -1303,13 +1317,14 @@ async fn handle_incoming_frame(
                     let _ = out_tx.send(line);
                 }
                 PendingRpc::SessionResume {
+                    selection,
                     for_spotlight,
                     requested,
                     owner,
                 } => {
                     let scope = scoped_resume(&val, &requested, owner.as_ref()).await;
                     let Some((live_id, stored_id)) = scope else {
-                        let _ = ev_tx.send(BackendEvent::ManagementError("Hermes returned a different session or profile; history was not applied".into())).await;
+                        let _ = ev_tx.send(BackendEvent::ResumeFailed { selection, for_spotlight, message: "Hermes returned a different session or profile; history was not applied".into() }).await;
                         return;
                     };
                     let title = val
@@ -1338,6 +1353,7 @@ async fn handle_incoming_frame(
                         .unwrap_or(0);
                     let _ = ev_tx
                         .send(BackendEvent::SessionResumed {
+                            selection,
                             owner,
                             live_id: live_id.clone(),
                             stored_id,

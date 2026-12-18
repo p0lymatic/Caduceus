@@ -2,6 +2,90 @@ use super::*;
 use std::time::Duration;
 
 impl MainWindow {
+    pub(in crate::ui) async fn exercise_history_opening(
+        &self,
+        rx: &async_channel::Receiver<UiCommand>,
+        event: impl Fn(crate::state::BackendEvent),
+        shot: impl Fn(&str),
+    ) {
+        use crate::state::BackendEvent;
+        let old = self.active_id().unwrap();
+        let buf = self.inner.input_view.buffer();
+        let text = || {
+            buf.text(&buf.start_iter(), &buf.end_iter(), false)
+                .to_string()
+        };
+        let take = || match rx.try_recv().unwrap() {
+            UiCommand::ResumeSession {
+                selection,
+                stored_id,
+                for_spotlight: false,
+            } => (selection, stored_id),
+            _ => panic!("expected a history request, never a submission"),
+        };
+        let resumed = |t, id: &str| BackendEvent::SessionResumed {
+            selection: t,
+            owner: self.api(),
+            live_id: id.into(),
+            stored_id: id.into(),
+            title: id.into(),
+            messages: vec![],
+            running: false,
+            for_spotlight: false,
+            execution_generation: 4,
+        };
+        while rx.try_recv().is_ok() {}
+        buf.set_text("old chat draft");
+        self.select_history("id0");
+        let (first, id) = take();
+        assert_eq!(id, "id0");
+        assert!(self.inner.opening_banner.is_revealed());
+        assert!(
+            !self.inner.input_view.is_editable()
+                && !self.inner.add_menu_btn.is_sensitive()
+                && !self.inner.send_btn.is_sensitive()
+        );
+        self.send_or_stop();
+        assert!(rx.try_recv().is_err());
+        assert_eq!(text(), "old chat draft");
+        glib::timeout_future(Duration::from_millis(330)).await;
+        shot("chat-opening");
+        self.select_history("id1");
+        let (second, id) = take();
+        assert_eq!(id, "id1");
+        assert_ne!(first, second);
+        event(resumed(first, "id0"));
+        assert_eq!(self.active_id().as_deref(), Some(old.as_str()));
+        assert!(self.inner.opening_banner.is_revealed());
+        // Selecting a cached third chat cancels the last foreground request
+        // even though it doesn't produce another read on the WebSocket.
+        self.select_history(&old);
+        assert!(rx.try_recv().is_err());
+        event(resumed(second, "id1"));
+        assert_eq!(self.active_id().as_deref(), Some(old.as_str()));
+        assert!(!self.inner.opening_banner.is_revealed());
+        assert_eq!(text(), "old chat draft");
+        self.select_history("id2");
+        let (third, _) = take();
+        self.inner
+            .opening_banner
+            .emit_by_name::<()>("button-clicked", &[]);
+        event(resumed(third, "id2"));
+        assert_eq!(self.active_id().as_deref(), Some(old.as_str()));
+        self.select_history("id3");
+        let (last, _) = take();
+        event(resumed(last, "id3"));
+        assert_eq!(self.active_id().as_deref(), Some("id3"));
+        assert!(self.inner.input_view.is_editable());
+        assert!(!self.inner.opening_banner.is_revealed());
+        assert!(text().is_empty());
+        self.select_history(&old);
+        assert_eq!(text(), "old chat draft");
+        buf.set_text("");
+        self.state().borrow_mut().live_sessions.remove("id3");
+        assert!(rx.try_recv().is_err());
+    }
+
     /// Operate real GTK widgets directly on the private test compositor.
     pub(in crate::ui) async fn exercise_composer(
         &self,

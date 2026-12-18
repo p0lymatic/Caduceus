@@ -193,6 +193,7 @@ async fn wire_resume_scopes_projects_dedupes_and_never_resubmits() {
         .await
     });
     let resume = |id: &str| UiCommand::ResumeSession {
+        selection: if id == "selected" { 23 } else { 7 },
         stored_id: id.into(),
         for_spotlight: false,
     };
@@ -258,12 +259,14 @@ async fn wire_resume_scopes_projects_dedupes_and_never_resubmits() {
     for ev in std::iter::once(first).chain(std::iter::from_fn(|| mut_events.try_recv().ok())) {
         match ev {
             BackendEvent::SessionResumed {
+                selection,
                 live_id,
                 stored_id,
                 messages,
                 owner,
                 ..
             } => {
+                assert_eq!(selection, 23);
                 assert_eq!(
                     (live_id.as_str(), stored_id.as_str()),
                     ("live-selected", "selected")
@@ -275,7 +278,7 @@ async fn wire_resume_scopes_projects_dedupes_and_never_resubmits() {
                 assert!(messages[1].is_streaming);
                 resumed += 1;
             }
-            BackendEvent::ManagementError(_) => refused = true,
+            BackendEvent::ResumeFailed { selection: 7, .. } => refused = true,
             _ => {}
         }
     }

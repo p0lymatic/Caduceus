@@ -43,6 +43,66 @@ impl Menu {
 }
 
 impl MainWindow {
+    /// The previous conversation stays readable while a slow history request
+    /// runs. Its draft may not be submitted accidentally to that old chat.
+    pub(in crate::ui) fn request_history(&self, id: &str) -> bool {
+        if id.is_empty() || self.state().borrow().connection != ConnectionStatus::Connected {
+            return false;
+        }
+        let selection = self.inner.opening_serial.get().wrapping_add(1);
+        if self
+            .inner
+            .ui_tx
+            .try_send(UiCommand::ResumeSession {
+                selection,
+                stored_id: id.into(),
+                for_spotlight: false,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        self.inner.opening_serial.set(selection);
+        self.inner.opening.set(Some(selection));
+        let st = self.state().borrow();
+        let name = st
+            .sessions
+            .iter()
+            .find(|r| r.stored_id == id)
+            .map(|r| r.title.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        self.inner.opening_banner.set_title(&format!(
+            "{}: {name}",
+            self.lang()
+                .t("Открываю чат", "Opening chat", "Chat wird geöffnet")
+        ));
+        drop(st);
+        self.inner.opening_banner.set_revealed(true);
+        self.inner.input_view.set_editable(false);
+        self.inner.add_menu_btn.set_sensitive(false);
+        self.update_send_button(self.is_current_generating());
+        true
+    }
+
+    pub(in crate::ui) fn finish_opening(&self, selection: u64) -> bool {
+        if self.inner.opening.get() != Some(selection) {
+            return false;
+        }
+        self.cancel_opening();
+        true
+    }
+
+    pub(in crate::ui) fn cancel_opening(&self) {
+        if self.inner.opening.take().is_none() {
+            return;
+        }
+        self.inner.opening_banner.set_revealed(false);
+        self.inner.input_view.set_editable(true);
+        self.inner.add_menu_btn.set_sensitive(true);
+        self.update_send_button(self.is_current_generating());
+    }
+
     pub(super) fn select_history(&self, stored: &str) {
         if stored.is_empty() {
             return;
@@ -56,6 +116,7 @@ impl MainWindow {
                 .map(|c| c.live_id.clone())
         };
         if let Some(lid) = cached {
+            self.cancel_opening();
             self.state().borrow_mut().main_session_id = Some(lid.clone());
             let mut s = self.state().borrow_mut();
             if let Some(info) = s.live_sessions.get(&lid).map(|s| s.info.clone()) {
@@ -70,10 +131,7 @@ impl MainWindow {
             self.refresh_chat();
             self.refresh_model_selector();
         } else {
-            let _ = self.inner.ui_tx.try_send(UiCommand::ResumeSession {
-                stored_id: stored.into(),
-                for_spotlight: false,
-            });
+            self.request_history(stored);
         }
         if self.inner.shell.is_collapsed() {
             self.inner.shell.set_show_sidebar(false)

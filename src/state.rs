@@ -151,6 +151,7 @@ pub enum UiCommand {
         for_spotlight: bool,
     },
     ResumeSession {
+        selection: u64,
         stored_id: String,
         for_spotlight: bool,
     },
@@ -247,7 +248,13 @@ pub enum BackendEvent {
         for_spotlight: bool,
         execution_generation: u64,
     },
+    ResumeFailed {
+        selection: u64,
+        for_spotlight: bool,
+        message: String,
+    },
     SessionResumed {
+        selection: u64,
         owner: Option<crate::desktop_api::Api>,
         live_id: String,
         stored_id: String,
