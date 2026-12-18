@@ -598,6 +598,8 @@ pub struct StatusBar {
     pub usage: gtk4::Button,
     pub model: gtk4::Button,
     pub model_label: gtk4::Label,
+    more: gtk4::MenuButton,
+    compact_links: Vec<(Route, gtk4::Button)>,
     links: Vec<(Route, gtk4::Button, gtk4::Label)>,
 }
 pub fn labeled_button(symbol: &str, text: &str) -> (gtk4::Button, gtk4::Label) {
@@ -631,6 +633,33 @@ impl StatusBar {
             root.append(&btn);
             links.push((route, btn, lab));
         }
+        let menu = gtk4::Popover::new();
+        let items = column(2);
+        let mut compact_links = Vec::new();
+        for (route, original, _) in &links {
+            let b = button(route.label(l));
+            b.set_halign(gtk4::Align::Fill);
+            let r = original.downgrade();
+            let pop = menu.downgrade();
+            b.connect_clicked(move |_| {
+                if let Some(pop) = pop.upgrade() {
+                    pop.popdown()
+                }
+                if let Some(r) = r.upgrade() {
+                    r.emit_clicked()
+                }
+            });
+            items.append(&b);
+            compact_links.push((*route, b));
+        }
+        menu.set_child(Some(&items));
+        let more = gtk4::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .popover(&menu)
+            .tooltip_text(l.t("Разделы", "Navigation", "Navigation"))
+            .visible(false)
+            .build();
+        root.append(&more);
         let space = line(0);
         space.set_hexpand(true);
         root.append(&space);
@@ -650,13 +679,16 @@ impl StatusBar {
             usage,
             model,
             model_label,
+            more,
+            compact_links,
             links,
         }
     }
     pub fn compact_at(&self, bp: &adw::Breakpoint) {
-        for (_, _, lab) in &self.links {
-            bp.add_setter(lab, "visible", Some(&false.to_value()));
+        for (_, button, _) in &self.links {
+            bp.add_setter(button, "visible", Some(&false.to_value()));
         }
+        bp.add_setter(&self.more, "visible", Some(&true.to_value()));
         bp.add_setter(&self.connection, "visible", Some(&false.to_value()));
         bp.add_setter(&self.model_label, "max-width-chars", Some(&15.to_value()));
     }
@@ -679,6 +711,11 @@ impl StatusBar {
         }
     }
     pub fn translate(&self, l: Lang) {
+        self.more
+            .set_tooltip_text(Some(l.t("Разделы", "Navigation", "Navigation")));
+        for (r, b) in &self.compact_links {
+            b.set_label(r.label(l));
+        }
         self.palette
             .set_tooltip_text(Some(&format!("{}  Ctrl+K", tr(l, "command_palette"))));
         for (route, button, lab) in &self.links {

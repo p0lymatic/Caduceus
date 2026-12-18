@@ -260,6 +260,7 @@ fn desktop_workflows() {
         mw.window().set_default_size(1100, 740);
         theme.set_color_scheme(adw::ColorScheme::ForceLight);
         settle().await;
+        mw.exercise_composer(&commands, |name|shot(&mw,name)).await;
         {
             use crate::state::{UiCommand, BackendEvent};
             let sp=crate::ui::spotlight::SpotlightWindow::new(&app,st.clone(),tx.clone());

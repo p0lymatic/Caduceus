@@ -6,6 +6,8 @@ pub(super) struct Inspector {
     pub root: gtk4::Box,
     title: gtk4::Label,
     close: gtk4::Button,
+    sections: [gtk4::Label; 3],
+    empty: gtk4::Label,
     model: gtk4::Label,
     cwd: gtk4::Label,
     usage: gtk4::ProgressBar,
@@ -17,6 +19,31 @@ pub(super) struct Inspector {
     export: gtk4::Button,
 }
 
+fn section() -> gtk4::Label {
+    gtk4::Label::builder()
+        .xalign(0.)
+        .margin_top(7)
+        .css_classes(["heading"])
+        .build()
+}
+fn action(icon: &str) -> gtk4::Button {
+    let content = adw::ButtonContent::builder()
+        .icon_name(icon)
+        .halign(gtk4::Align::Start)
+        .build();
+    gtk4::Button::builder()
+        .child(&content)
+        .has_frame(false)
+        .css_classes(["rail-action"])
+        .build()
+}
+fn name_action(button: &gtk4::Button, name: &str) {
+    if let Some(content) = button.child().and_downcast::<adw::ButtonContent>() {
+        content.set_label(name)
+    }
+    button.set_tooltip_text(Some(name));
+    button.update_property(&[gtk4::accessible::Property::Label(name)]);
+}
 impl Inspector {
     pub fn new() -> Self {
         let root = gtk4::Box::builder()
@@ -66,19 +93,27 @@ impl Inspector {
         cwd.add_css_class("dim-label");
         let usage = gtk4::ProgressBar::builder().show_text(true).build();
         let tools = field();
-        let files = gtk4::Button::new();
-        let changes = gtk4::Button::new();
-        let voice = gtk4::Button::new();
-        let generated = gtk4::Button::new();
-        let export = gtk4::Button::new();
-        for b in [&files, &changes, &voice, &generated, &export] {
-            b.add_css_class("flat");
-            body.append(b);
-        }
-        body.prepend(&tools);
-        body.prepend(&usage);
-        body.prepend(&cwd);
-        body.prepend(&model);
+        let sections = [section(), section(), section()];
+        let empty = field();
+        empty.add_css_class("caption");
+        let files = action("folder-symbolic");
+        let changes = action("document-properties-symbolic");
+        let voice = action("audio-input-microphone-symbolic");
+        let generated = action("folder-documents-symbolic");
+        let export = action("document-save-symbolic");
+        body.append(&sections[0]);
+        body.append(&model);
+        body.append(&usage);
+        body.append(&tools);
+        body.append(&sections[1]);
+        body.append(&cwd);
+        body.append(&empty);
+        body.append(&files);
+        body.append(&changes);
+        body.append(&sections[2]);
+        body.append(&generated);
+        body.append(&export);
+        body.append(&voice);
         root.append(
             &gtk4::ScrolledWindow::builder()
                 .vexpand(true)
@@ -90,6 +125,8 @@ impl Inspector {
             root,
             title,
             close,
+            sections,
+            empty,
             model,
             cwd,
             usage,
@@ -191,17 +228,33 @@ impl Inspector {
                 tools.join("\n")
             ));
         }
-        self.files.set_label(desktop::Route::Workspace.label(l));
-        self.changes.set_label(desktop::Route::Git.label(l));
-        self.voice.set_label(desktop::Route::Voice.label(l));
-        self.generated
-            .set_label(l.t("Артефакты чата", "Chat artifacts", "Chat-Artefakte"));
+        for (h, text) in self.sections.iter().zip([
+            l.t("Текущий контекст", "Current context", "Aktueller Kontext"),
+            l.t("Рабочая папка", "Workspace", "Arbeitsordner"),
+            l.t("Действия с чатом", "Chat actions", "Chataktionen"),
+        ]) {
+            h.set_label(text)
+        }
+        let no_workspace = workspace.0.is_empty();
+        self.empty.set_label(l.t(
+            "У этого чата пока нет рабочей папки.",
+            "This chat has no workspace yet.",
+            "Dieser Chat hat noch keinen Arbeitsordner.",
+        ));
+        self.empty.set_visible(no_workspace);
+        name_action(&self.files, desktop::Route::Workspace.label(l));
+        name_action(&self.changes, desktop::Route::Git.label(l));
+        name_action(&self.voice, desktop::Route::Voice.label(l));
+        name_action(
+            &self.generated,
+            l.t("Артефакты чата", "Chat artifacts", "Chat-Artefakte"),
+        );
         self.generated.set_sensitive(session.is_some_and(|s| {
             s.messages
                 .iter()
                 .any(|m| m.role == MessageRole::Assistant && !m.is_streaming)
         }));
-        self.export.set_label(tr(l, "export_chat"));
+        name_action(&self.export, tr(l, "export_chat"));
         self.export
             .set_sensitive(session.is_some_and(|s| !s.messages.is_empty()));
         let connected = st.desktop_api.as_ref().is_some_and(|api| api.is_active())

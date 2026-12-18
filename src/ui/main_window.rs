@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod composer_tests;
 mod inspector;
 mod message_actions;
 mod session_menu;
@@ -62,6 +64,9 @@ struct MainWindowInner {
     desktop_title: gtk4::Button,
     desktop_title_text: gtk4::Label,
     desktop_prefs: gtk4::Button,
+    header_shortcuts: gtk4::Box,
+    header_more: gtk4::MenuButton,
+    header_items: Vec<(gtk4::Button, gtk4::Button)>,
     desktop_hide: gtk4::Button,
     desktop_search: gtk4::Button,
     classic_status: gtk4::Box,
@@ -94,7 +99,8 @@ struct MainWindowInner {
     messages_clamp: adw::Clamp,
     messages_scroll: gtk4::ScrolledWindow,
     auto_scroll: RefCell<bool>,
-    attachments_strip: gtk4::Box,
+    attachments_strip: gtk4::FlowBox,
+    attachment_notice: gtk4::Label,
     attachments_scroll: gtk4::ScrolledWindow,
     pending_attachments: RefCell<Vec<Attachment>>,
     input_scroll: gtk4::ScrolledWindow,
@@ -106,6 +112,7 @@ struct MainWindowInner {
     context_ring: gtk4::DrawingArea,
     context_btn: gtk4::Button,
     send_btn: gtk4::Button,
+    stop_btn: gtk4::Button,
     known_msg_keys: RefCell<HashSet<String>>,
     last_rendered_session: RefCell<Option<String>>,
     streaming_body_box: RefCell<Option<gtk4::Box>>,
@@ -317,7 +324,11 @@ impl MainWindow {
             .visible(false)
             .build();
         let agent_spinner = gtk4::Spinner::new();
-        let agent_status_lbl = gtk4::Label::builder().label("").build();
+        let agent_status_lbl = gtk4::Label::builder()
+            .label("")
+            .max_width_chars(17)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .build();
         agent_activity_box.append(&agent_spinner);
         agent_activity_box.append(&agent_status_lbl);
         let artifacts_btn = gtk4::Button::from_icon_name("folder-documents-symbolic");
@@ -326,15 +337,48 @@ impl MainWindow {
             "Export chat",
             "Chat exportieren",
         )));
-        content_header.pack_end(&artifacts_btn);
+
         let inspector_btn = gtk4::Button::from_icon_name("view-dual-symbolic");
         inspector_btn.set_tooltip_text(Some(inspector::Inspector::label(lang)));
         content_header.pack_end(&inspector_btn);
         let desktop_prefs = gtk4::Button::from_icon_name("emblem-system-symbolic");
-        content_header.pack_end(&desktop_prefs);
+        desktop_prefs.set_tooltip_text(Some(tr(lang, "settings")));
         let profiles_btn = gtk4::Button::from_icon_name(desktop::Route::Profiles.icon());
         profiles_btn.set_tooltip_text(Some(desktop::Route::Profiles.label(lang)));
-        content_header.pack_end(&profiles_btn);
+        let header_shortcuts = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        let header_wide = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
+        let menu = gtk4::Popover::new();
+        let items = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        let mut header_items = vec![];
+        for original in [&profiles_btn, &desktop_prefs, &artifacts_btn] {
+            header_wide.append(original);
+            let proxy = gtk4::Button::builder()
+                .label(original.tooltip_text().as_deref().unwrap_or(""))
+                .css_classes(["flat"])
+                .build();
+            let original_weak = original.downgrade();
+            let pop = menu.downgrade();
+            proxy.connect_clicked(move |_| {
+                if let Some(menu) = pop.upgrade() {
+                    menu.popdown();
+                }
+                if let Some(original) = original_weak.upgrade() {
+                    original.emit_clicked();
+                }
+            });
+            items.append(&proxy);
+            header_items.push((original.clone(), proxy));
+        }
+        menu.set_child(Some(&items));
+        let header_more = gtk4::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text(lang.t("Действия чата", "Chat actions", "Chat-Aktionen"))
+            .popover(&menu)
+            .visible(false)
+            .build();
+        header_shortcuts.append(&header_wide);
+        header_shortcuts.append(&header_more);
+        content_header.pack_end(&header_shortcuts);
         content_header.pack_end(&agent_activity_box);
 
         content_toolbar.add_top_bar(&content_header);
@@ -413,13 +457,24 @@ impl MainWindow {
             .margin_bottom(8)
             .build();
 
-        let attachments_strip = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(6)
+        let attachments_strip = gtk4::FlowBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .min_children_per_line(1)
+            .max_children_per_line(6)
+            .column_spacing(4)
+            .row_spacing(2)
+            .build();
+        let attachment_notice = gtk4::Label::builder()
+            .xalign(0.)
+            .wrap(true)
+            .visible(false)
+            .css_classes(["caption", "composer-note"])
             .build();
         let attachments_scroll = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
-            .vscrollbar_policy(gtk4::PolicyType::Never)
+            .vscrollbar_policy(gtk4::PolicyType::Automatic)
+            .propagate_natural_height(true)
+            .max_content_height(100)
             .margin_top(2)
             .margin_start(2)
             .margin_end(2)
@@ -444,6 +499,7 @@ impl MainWindow {
             .css_classes(["composer-box"])
             .build();
         composer_box.append(&attachments_scroll);
+        composer_box.append(&attachment_notice);
 
         let add_menu_btn = gtk4::Button::builder()
             .icon_name("list-add-symbolic")
@@ -470,7 +526,7 @@ impl MainWindow {
             .halign(gtk4::Align::Start)
             .valign(gtk4::Align::Center)
             .margin_start(8)
-            .css_classes(["dim-label"])
+            .css_classes(["composer-placeholder"])
             .can_target(false)
             .build();
         let input_overlay = gtk4::Overlay::new();
@@ -562,6 +618,13 @@ impl MainWindow {
         composer_toolbar.append(&context_btn);
         composer_toolbar.append(&turn_timer_lbl);
         composer_toolbar.append(&toolbar_spacer);
+        let stop_btn = gtk4::Button::builder()
+            .icon_name("media-playback-stop-symbolic")
+            .tooltip_text(tr(lang, "stop"))
+            .css_classes(["flat", "circular", "composer-icon-btn"])
+            .visible(false)
+            .build();
+        composer_toolbar.append(&stop_btn);
         composer_toolbar.append(&send_btn);
 
         composer_box.append(&input_scroll);
@@ -589,7 +652,11 @@ impl MainWindow {
         content_toolbar.set_hexpand(true);
         content_toolbar.set_vexpand(true);
 
-        let page_stack = gtk4::Stack::builder().hexpand(true).vexpand(true).build();
+        let page_stack = gtk4::Stack::builder()
+            .hhomogeneous(false)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
         page_stack.add_named(&content_toolbar, Some("chat"));
         let main_shell = adw::OverlaySplitView::builder()
             .sidebar(&sidebar_shell)
@@ -612,12 +679,19 @@ impl MainWindow {
             adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").unwrap());
         compact.add_setter(&main_shell, "collapsed", Some(&true.to_value()));
         compact.add_setter(&chat_split, "collapsed", Some(&true.to_value()));
+        // The spinner and its tooltip remain available; an arbitrarily long
+        // remote tool name must not push Stop or the inspector offscreen.
+        compact.add_setter(&agent_status_lbl, "visible", Some(&false.to_value()));
+        compact.add_setter(&header_wide, "visible", Some(&false.to_value()));
+        compact.add_setter(&header_more, "visible", Some(&true.to_value()));
         status.compact_at(&compact);
         window.add_breakpoint(compact);
         window_body.append(&main_shell);
         window_body.append(&status.root);
 
+        // Hidden onboarding and embedded pages must not set the minimum width of Chat.
         let root_stack = gtk4::Stack::builder()
+            .hhomogeneous(false)
             .transition_type(gtk4::StackTransitionType::Crossfade)
             .transition_duration(260)
             .build();
@@ -659,6 +733,9 @@ impl MainWindow {
             desktop_title,
             desktop_title_text,
             desktop_prefs,
+            header_shortcuts,
+            header_more,
+            header_items,
             desktop_hide,
             desktop_search,
             classic_status: status_bar,
@@ -692,6 +769,7 @@ impl MainWindow {
             messages_scroll,
             auto_scroll: RefCell::new(true),
             attachments_strip,
+            attachment_notice,
             attachments_scroll,
             pending_attachments: RefCell::new(Vec::new()),
             input_scroll,
@@ -703,6 +781,7 @@ impl MainWindow {
             context_ring: context_ring.clone(),
             context_btn,
             send_btn,
+            stop_btn,
             known_msg_keys: RefCell::new(HashSet::new()),
             last_rendered_session: RefCell::new(None),
             streaming_body_box: RefCell::new(None),
@@ -789,6 +868,44 @@ impl MainWindow {
             .profiles_btn
             .connect_clicked(move |_| desktop::Route::Profiles.open(&m));
         mw.inner.inspector.bind(&mw);
+        // The narrow layout has a single drawer; one overlay may not trap the
+        // close affordance or keyboard focus behind the other.
+        let other = mw.inner.chat_split.downgrade();
+        mw.inner.shell.connect_show_sidebar_notify(move |s| {
+            if s.is_collapsed() && s.shows_sidebar() {
+                if let Some(right) = other.upgrade() {
+                    right.set_show_sidebar(false);
+                }
+            }
+        });
+        let left = mw.inner.shell.downgrade();
+        mw.inner.chat_split.connect_show_sidebar_notify(move |s| {
+            if s.is_collapsed() && s.shows_sidebar() {
+                if let Some(left) = left.upgrade().filter(|l| l.is_collapsed()) {
+                    left.set_show_sidebar(false);
+                }
+            }
+        });
+        let esc = gtk4::EventControllerKey::new();
+        esc.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let m = mw.clone();
+        esc.connect_key_pressed(move |_, key, _, _| {
+            if key != gdk::Key::Escape || m.window.visible_dialog().is_some() {
+                return glib::Propagation::Proceed;
+            }
+            if m.inner.chat_split.is_collapsed() && m.inner.chat_split.shows_sidebar() {
+                m.inner.chat_split.set_show_sidebar(false);
+                m.inner.inspector_btn.grab_focus();
+                return glib::Propagation::Stop;
+            }
+            if m.inner.shell.is_collapsed() && m.inner.shell.shows_sidebar() {
+                m.inner.shell.set_show_sidebar(false);
+                m.inner.toggle_sidebar_btn.grab_focus();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        mw.window.add_controller(esc);
         let m = mw.clone();
         mw.inner.inspector_btn.connect_clicked(move |_| {
             let show = !m.inner.chat_split.shows_sidebar();
@@ -901,6 +1018,11 @@ impl MainWindow {
         self.refresh_appearance();
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
         self.inner.status.translate(lang);
+        self.inner.header_more.set_tooltip_text(Some(lang.t(
+            "Действия чата",
+            "Chat actions",
+            "Chat-Aktionen",
+        )));
         self.inner
             .profiles_btn
             .set_tooltip_text(Some(desktop::Route::Profiles.label(lang)));
@@ -910,6 +1032,9 @@ impl MainWindow {
         self.inner
             .inspector_btn
             .set_tooltip_text(Some(inspector::Inspector::label(lang)));
+        for (original, proxy) in &self.inner.header_items {
+            proxy.set_label(original.tooltip_text().as_deref().unwrap_or(""));
+        }
         self.inner.inspector.update(self);
         self.inner
             .new_session_btn
@@ -1358,6 +1483,14 @@ impl MainWindow {
 
         // Send/Stop button
         let mw_send = self.clone();
+        let stop_mw = self.clone();
+        self.inner.stop_btn.connect_clicked(move |_| {
+            if stop_mw.is_current_generating()
+                && stop_mw.inner.state.borrow().connection == ConnectionStatus::Connected
+            {
+                stop_mw.interrupt_current();
+            }
+        });
         self.inner.send_btn.connect_clicked(move |_| {
             mw_send.send_or_stop();
         });
@@ -1508,11 +1641,11 @@ impl MainWindow {
         while let Some(c) = strip.first_child() {
             strip.remove(&c);
         }
-        let atts = self.inner.pending_attachments.borrow().clone();
+        let atts = self.inner.pending_attachments.borrow();
         self.inner.attachments_scroll.set_visible(!atts.is_empty());
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
 
-        for att in atts {
+        for att in atts.iter() {
             let chip = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Horizontal)
                 .spacing(6)
@@ -1546,7 +1679,11 @@ impl MainWindow {
             rm_icon.set_pixel_size(12);
             let rm_btn = gtk4::Button::builder()
                 .child(&rm_icon)
-                .tooltip_text(tr(lang, "delete"))
+                .tooltip_text(format!(
+                    "{}: {}",
+                    lang.t("Убрать вложение", "Remove attachment", "Anhang entfernen"),
+                    att.name
+                ))
                 .valign(gtk4::Align::Center)
                 .css_classes(["flat", "circular", "attachment-remove"])
                 .build();
@@ -1562,7 +1699,7 @@ impl MainWindow {
                 mw_rm.update_send_button(mw_rm.is_current_generating());
             });
             chip.append(&rm_btn);
-            strip.append(&chip);
+            strip.insert(&chip, -1);
         }
     }
 
@@ -1594,13 +1731,18 @@ impl MainWindow {
     }
 
     fn send_or_stop(&self) {
+        if self.inner.state.borrow().connection != ConnectionStatus::Connected
+            || self.inner.ui_tx.is_closed()
+        {
+            return;
+        }
         let buf = self.inner.input_view.buffer();
         let text = buf
             .text(&buf.start_iter(), &buf.end_iter(), false)
             .to_string();
         let trimmed = text.trim().to_string();
-        let atts = self.inner.pending_attachments.borrow().clone();
-        let has_input = !trimmed.is_empty() || !atts.is_empty();
+        let has_files = !self.inner.pending_attachments.borrow().is_empty();
+        let has_input = !trimmed.is_empty() || has_files;
 
         // Mid-turn steer: while the agent is generating, Enter / the send
         // button injects the text into the running turn (Hermes
@@ -1608,12 +1750,14 @@ impl MainWindow {
         // available with an empty composer (button) or Esc.
         if self.is_current_generating() {
             if trimmed.is_empty() {
-                self.interrupt_current();
+                // Only an explicitly displayed Stop button may interrupt. Files
+                // alone wait for the next turn; they are not a text correction.
+                if !has_files {
+                    self.interrupt_current();
+                }
                 return;
             }
             buf.set_text("");
-            self.inner.pending_attachments.borrow_mut().clear();
-            self.refresh_attachments_strip();
             *self.inner.auto_scroll.borrow_mut() = true;
             let main_lid = self.inner.state.borrow().main_session_id.clone();
             if let Some(lid) = main_lid {
@@ -1654,8 +1798,15 @@ impl MainWindow {
             return;
         }
 
+        let is_slash = trimmed.starts_with('/');
         buf.set_text("");
-        self.inner.pending_attachments.borrow_mut().clear();
+        // Slash execution, like a steer, only transports text. Leave unsent
+        // attachments in this chat's draft rather than claiming they were sent.
+        let atts = if is_slash {
+            Vec::new()
+        } else {
+            std::mem::take(&mut *self.inner.pending_attachments.borrow_mut())
+        };
         self.refresh_attachments_strip();
         *self.inner.auto_scroll.borrow_mut() = true;
         self.hide_slash_popover();
@@ -1697,7 +1848,7 @@ impl MainWindow {
             self.refresh_chat();
         }
 
-        if trimmed.starts_with('/') {
+        if is_slash {
             let _ = self.inner.ui_tx.send_blocking(UiCommand::ExecuteSlash {
                 live_session_id: live_id,
                 command: trimmed,
@@ -1977,6 +2128,7 @@ impl MainWindow {
         self.inner.chat_title_lbl.set_visible(!desktop);
         self.inner.classic_status.set_visible(!desktop);
         self.inner.desktop_prefs.set_visible(desktop);
+        self.inner.header_shortcuts.set_visible(desktop);
         self.inner.desktop_hide.set_visible(desktop);
         self.inner.desktop_search.set_visible(desktop);
         self.inner.search_toggle_btn.set_visible(!desktop);
@@ -2167,6 +2319,9 @@ impl MainWindow {
             .set_label(&format!("{:.1}k tok", usage as f64 / 1000.));
         self.inner.status.usage.set_tooltip_text(Some(&tip));
         self.inner.context_ring.set_tooltip_text(Some(&tip));
+        self.inner
+            .context_btn
+            .update_property(&[gtk4::accessible::Property::Label(&tip)]);
         self.inner.context_btn.set_tooltip_text(Some(&tip));
         self.start_context_animation();
         self.inner.context_ring.queue_draw();
@@ -2261,13 +2416,16 @@ impl MainWindow {
             }
             AgentStatus::Thinking => {
                 self.inner.agent_status_lbl.set_label(tr(lang, "thinking"));
+                self.inner
+                    .agent_activity_box
+                    .set_tooltip_text(Some(tr(lang, "thinking")));
                 self.inner.agent_activity_box.set_visible(true);
                 self.inner.agent_spinner.start();
             }
             AgentStatus::Tool(name) => {
-                self.inner
-                    .agent_status_lbl
-                    .set_label(&format!("{}: {name}", tr(lang, "using_tool")));
+                let label = format!("{}: {name}", tr(lang, "using_tool"));
+                self.inner.agent_status_lbl.set_label(&label);
+                self.inner.agent_activity_box.set_tooltip_text(Some(&label));
                 self.inner.agent_activity_box.set_visible(true);
                 self.inner.agent_spinner.start();
             }
@@ -2326,9 +2484,40 @@ impl MainWindow {
     fn update_send_button(&self, generating: bool) {
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let buf = self.inner.input_view.buffer();
-        let has_text = buf.char_count() > 0;
+        let text = buf.text(&buf.start_iter(), &buf.end_iter(), false);
+        let has_text = !text.trim().is_empty();
         let has_attachments = !self.inner.pending_attachments.borrow().is_empty();
         let has_input = has_text || has_attachments;
+        let connected = self.inner.state.borrow().connection == ConnectionStatus::Connected;
+        let wait_files = lang.t(
+            "Вложения останутся для следующего сообщения",
+            "Attachments are kept for your next message",
+            "Anhänge bleiben für deine nächste Nachricht erhalten",
+        );
+        self.inner
+            .attachment_notice
+            .set_visible(has_attachments && (generating || text.trim_start().starts_with('/')));
+        self.inner.attachment_notice.set_label(wait_files);
+        self.inner.stop_btn.set_tooltip_text(Some(tr(lang, "stop")));
+        self.inner
+            .stop_btn
+            .set_visible(connected && generating && has_input);
+        if !connected || (generating && has_attachments && !has_text) {
+            self.inner.send_btn.set_icon_name("go-next-symbolic");
+            self.inner.send_btn.set_tooltip_text(Some(if connected {
+                wait_files
+            } else {
+                lang.t(
+                    "Нет соединения. Черновик сохранён",
+                    "Offline. Draft kept",
+                    "Offline. Entwurf bleibt erhalten",
+                )
+            }));
+            self.inner.send_btn.remove_css_class("destructive-action");
+            self.inner.send_btn.add_css_class("suggested-action");
+            self.inner.send_btn.set_sensitive(false);
+            return;
+        }
         if generating && has_text {
             // Typing during a turn => button sends a mid-turn steer.
             self.inner.send_btn.set_icon_name("go-next-symbolic");
@@ -2613,20 +2802,28 @@ impl MainWindow {
                         .build();
 
                     if !msg.attachments.is_empty() {
-                        let att_row = gtk4::Box::builder()
-                            .orientation(gtk4::Orientation::Horizontal)
-                            .spacing(6)
+                        let att_row = gtk4::FlowBox::builder()
+                            .selection_mode(gtk4::SelectionMode::None)
+                            .min_children_per_line(1)
+                            .max_children_per_line(6)
+                            .column_spacing(4)
+                            .row_spacing(2)
                             .build();
                         for att in &msg.attachments {
                             if att.is_image {
                                 if let Some(thumb) =
                                     attachment_thumbnail(&att.id, &att.raw_bytes, 96, 72)
                                 {
-                                    att_row.append(&thumb);
+                                    att_row.insert(&thumb, -1);
                                 }
                             } else {
-                                let lbl = gtk4::Label::new(Some(&att.name));
-                                att_row.append(&lbl);
+                                let lbl = gtk4::Label::builder()
+                                    .label(&att.name)
+                                    .max_width_chars(20)
+                                    .ellipsize(gtk4::pango::EllipsizeMode::Middle)
+                                    .tooltip_text(&att.name)
+                                    .build();
+                                att_row.insert(&lbl, -1);
                             }
                         }
                         row.append(&att_row);
@@ -2838,7 +3035,7 @@ impl MainWindow {
             .max_content_height(300)
             .propagate_natural_height(true)
             .child(&list)
-            .width_request(520)
+            .width_request((self.inner.input_view.width() - 24).clamp(192, 520))
             .css_classes(["slash-scroll"])
             .build();
         pop.set_child(Some(&scroll));
@@ -2870,7 +3067,15 @@ impl MainWindow {
         }
 
         self.ensure_slash_popover();
-
+        if let Some(scroll) = self
+            .inner
+            .slash_popover
+            .borrow()
+            .as_ref()
+            .and_then(|p| p.child())
+        {
+            scroll.set_width_request((self.inner.input_view.width() - 24).clamp(192, 520));
+        }
         let q = query.trim().to_lowercase();
         let cmds: Vec<crate::state::SlashCommand> = {
             let st = self.inner.state.borrow();

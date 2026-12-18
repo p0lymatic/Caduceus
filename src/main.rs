@@ -605,7 +605,7 @@ popover > contents {
 .section-row .section-label image { -gtk-icon-size: 13px; }
 .section-row .group-button { min-width: 24px; min-height: 24px; padding: 0; opacity: 0.66; }
 .section-row .group-button image { -gtk-icon-size: 14px; }
-.section-row .pin-hint { margin: 0 0 7px 24px; }
+.section-row .pin-hint { opacity: 0.79; margin: 0 0 7px 24px; }
 .hermes-desktop .session-title { font-weight: 400; font-size: 0.96em; }
 .hermes-desktop .session-title.unread { font-weight: 650; }
 .session-marker { min-width: 6px; min-height: 6px; border-radius: 99px; background-color: alpha(@window_fg_color, 0.23); }
@@ -615,9 +615,14 @@ popover > contents {
     background-color: alpha(@accent_bg_color, 0.10);
     box-shadow: none;
 }
+.composer-placeholder { color: alpha(@window_fg_color, 0.78); }
+.rail-action { padding: 6px 8px; }
+.rail-action:disabled { opacity: 0.62; }
+.composer-note { color: @window_fg_color; margin: 3px 8px; }
+.gateway-notice { padding: 8px 12px; border-left: 2px solid alpha(@accent_color, 0.55); background: alpha(@window_fg_color, 0.035); }
 .hermes-wordmark { color: #154ee7; }
 .dark-shell .hermes-wordmark { color: #80a9ff; }
-.hermes-intro { color: alpha(@window_fg_color, 0.64); font-size: 1.06em; }
+.hermes-intro { color: alpha(@window_fg_color, 0.79); font-size: 1.06em; }
 .hermes-desktop .assistant-bubble { background-color: transparent; border: 0; box-shadow: none; padding: 6px 2px; }
 .hermes-desktop .user-bubble {
     background-color: alpha(@accent_color, 0.025);
