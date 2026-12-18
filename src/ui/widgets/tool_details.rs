@@ -222,7 +222,7 @@ fn preview(raw: &str, budget: Budget) -> Preview {
     result
 }
 
-pub(super) fn header_name(raw: &str, lang: ResolvedLang) -> String {
+pub(in crate::ui) fn header_name(raw: &str, lang: ResolvedLang) -> String {
     let name = preview(
         raw,
         Budget {
@@ -281,7 +281,7 @@ impl Side {
             Self::Output => "tool-copy-output",
         }
     }
-    fn empty(self, l: ResolvedLang, status: &ToolStatus) -> &'static str {
+    fn empty(self, l: ResolvedLang, status: &ToolStatus, has_receipt: bool) -> &'static str {
         match self {
             Self::Input => l.t(
                 "Вход не получен.",
@@ -292,6 +292,11 @@ impl Side {
                 "Вывод ещё не получен.",
                 "Waiting for output.",
                 "Warte auf Ausgabe.",
+            ),
+            Self::Output if has_receipt => l.t(
+                "Получен пустой вывод.",
+                "Received empty output.",
+                "Leere Ausgabe empfangen.",
             ),
             Self::Output => l.t(
                 "Вывод не получен.",
@@ -409,7 +414,13 @@ pub(super) fn body(source: &Rc<ToolSource>, l: ResolvedLang, status: &ToolStatus
                 ),"tool-preview-note"));
             }
         } else {
-            section.append(&caption(side.empty(l, status), "tool-preview-note"));
+            let has_receipt = source
+                .with_current_tool(|t| t.result_text.is_some())
+                .unwrap_or(false);
+            section.append(&caption(
+                side.empty(l, status, has_receipt),
+                "tool-preview-note",
+            ));
         }
         body.append(&section);
     }

@@ -323,7 +323,7 @@ impl SpotlightWindow {
         sp.inner.look.borrow_mut().show_tools = true;
         sp.refresh_response();
         settle().await;
-        let disclosure = button(&sp.window, "fixture spotlight tool");
+        let disclosure = button(&sp.window, "fixture spotlight tool · Успешно");
         disclosure.emit_clicked();
         settle().await;
         let views = widgets::<gtk4::ScrolledWindow>(&sp.inner.response_box);

@@ -244,7 +244,9 @@ impl SessionState {
             return false;
         }
         self.execution_generation = n;
-        let changed = !self.prompts.is_empty();
+        let was_running = self.is_generating;
+        self.advance_tool_turn();
+        let changed = !self.prompts.is_empty() || (was_running && !self.is_generating);
         self.prompts.clear();
         changed
     }

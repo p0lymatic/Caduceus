@@ -320,6 +320,11 @@ pub async fn run_backend(
                     backoff_secs = 1;
                     continue;
                 }
+                let _ = ev_tx
+                    .send(BackendEvent::ConnectionChanged(
+                        ConnectionStatus::Disconnected,
+                    ))
+                    .await;
                 if !wait_reconnect_or_command(&ui_rx, &ev_tx, &mut config, backoff_secs).await {
                     break;
                 }
@@ -1197,16 +1202,16 @@ async fn handle_incoming_frame(
                     }
                     PendingRpc::PromptSubmit { session_id } => {
                         let _ = ev_tx
-                            .send(BackendEvent::BackendError {
-                                session_id: Some(session_id),
+                            .send(BackendEvent::PromptRejected {
+                                session_id,
                                 message: err.message,
                             })
                             .await;
                     }
                     PendingRpc::AttachStep { plan } => {
                         let _ = ev_tx
-                            .send(BackendEvent::BackendError {
-                                session_id: Some(plan.session_id),
+                            .send(BackendEvent::PromptRejected {
+                                session_id: plan.session_id,
                                 message: err.message,
                             })
                             .await;
@@ -1249,8 +1254,8 @@ async fn handle_incoming_frame(
                             .to_string();
                         if path.is_empty() || mime.is_empty() {
                             let _ = ev_tx
-                                .send(BackendEvent::BackendError {
-                                    session_id: Some(plan.session_id.clone()),
+                                .send(BackendEvent::PromptRejected {
+                                    session_id: plan.session_id.clone(),
                                     message: "Не удалось прикрепить изображение".to_string(),
                                 })
                                 .await;
@@ -1616,32 +1621,46 @@ async fn handle_incoming_frame(
                 }),
                 GatewayEvent::MessageStart {
                     session_id,
-                    turn_id,
+                    turn,
                     notice,
                 } => Some(BackendEvent::MessageStart {
                     session_id,
-                    turn_id,
+                    turn,
                     notice,
                 }),
-                GatewayEvent::MessageDelta { session_id, text } => {
-                    Some(BackendEvent::MessageDelta { session_id, text })
-                }
-                GatewayEvent::ReasoningDelta { session_id, text } => {
-                    Some(BackendEvent::ReasoningDelta { session_id, text })
-                }
+                GatewayEvent::MessageDelta {
+                    session_id,
+                    turn,
+                    text,
+                } => Some(BackendEvent::MessageDelta {
+                    session_id,
+                    turn,
+                    text,
+                }),
+                GatewayEvent::ReasoningDelta {
+                    session_id,
+                    turn,
+                    text,
+                } => Some(BackendEvent::ReasoningDelta {
+                    session_id,
+                    turn,
+                    text,
+                }),
                 GatewayEvent::MessageInterim {
                     session_id,
+                    turn,
                     text,
                     already_streamed,
                 } => Some(BackendEvent::MessageInterim {
                     session_id,
+                    turn,
                     text,
                     already_streamed,
                 }),
                 GatewayEvent::MessageComplete {
                     session_id,
+                    turn,
                     text,
-                    status,
                     error,
                     usage,
                 } => {
@@ -1655,49 +1674,40 @@ async fn handle_incoming_frame(
                     }
                     Some(BackendEvent::MessageComplete {
                         session_id,
+                        turn,
                         text,
-                        status,
                         error,
                     })
                 }
                 GatewayEvent::SessionUsage { session_id, usage } => {
                     Some(BackendEvent::UsageUpdated { session_id, usage })
                 }
-                GatewayEvent::ToolGenerating { session_id, name } => {
-                    Some(BackendEvent::ToolGenerating { session_id, name })
-                }
-                GatewayEvent::ToolStart {
+                GatewayEvent::ToolGenerating {
                     session_id,
-                    tool_id,
+                    turn,
                     name,
-                    args_text,
-                } => Some(BackendEvent::ToolStart {
+                } => Some(BackendEvent::ToolGenerating {
                     session_id,
-                    tool_id,
+                    turn,
                     name,
-                    args_text,
                 }),
-                GatewayEvent::ToolComplete {
+                GatewayEvent::Tool {
                     session_id,
-                    tool_id,
-                    name,
-                    result_text,
-                    is_error,
-                    duration_s,
-                } => Some(BackendEvent::ToolComplete {
+                    turn,
+                    update,
+                } => Some(BackendEvent::Tool {
                     session_id,
-                    tool_id,
-                    name,
-                    result_text,
-                    is_error,
-                    duration_s,
+                    turn,
+                    update,
                 }),
                 GatewayEvent::StatusUpdate {
                     session_id,
+                    turn,
                     kind,
                     text,
                 } => Some(BackendEvent::StatusUpdate {
                     session_id,
+                    turn,
                     kind,
                     text,
                 }),
@@ -1706,9 +1716,11 @@ async fn handle_incoming_frame(
                 }
                 GatewayEvent::RequestCancel {
                     session_id,
+                    generation,
                     request_id,
                 } => Some(BackendEvent::RequestCancelled {
                     session_id,
+                    generation,
                     request_id,
                 }),
                 GatewayEvent::Error {

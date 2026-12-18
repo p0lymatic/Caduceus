@@ -815,9 +815,7 @@ impl SpotlightWindow {
             if let Some(ref id) = lid {
                 if let Some(sess) = st.live_sessions.get_mut(id) {
                     sess.messages.push(user_msg);
-                    sess.is_generating = true;
-                    sess.agent_status = AgentStatus::Thinking;
-                    sess.turn_started_at = Some(std::time::Instant::now());
+                    sess.await_local_turn();
                 }
             } else {
                 // New spotlight session: seed the bubble so SessionCreated
@@ -909,6 +907,7 @@ impl SpotlightWindow {
         } else if let Some(note) = self.inner.notice.borrow().as_ref() {
             note.clone()
         } else if let Some(AgentStatus::Tool(name)) = sess.map(|s| &s.agent_status) {
+            let name = super::widgets::status_tool_name(name, l);
             format!("{} · {name}", tr(l, "using_tool"))
         } else if busy {
             tr(l, "thinking_status").into()

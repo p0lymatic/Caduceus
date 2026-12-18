@@ -28,9 +28,9 @@ fn start_frame(payload: Value) -> (String, Option<String>, Option<ChatMessage>) 
     ) {
         IncomingFrame::Event(GatewayEvent::MessageStart {
             session_id,
-            turn_id,
+            turn,
             notice,
-        }) => (session_id, turn_id, notice),
+        }) => (session_id, turn.id, notice),
         _ => panic!("missing start"),
     }
 }
@@ -283,7 +283,7 @@ fn replay_scope_duplicate_and_snapshot_converge() {
     for turn in ["one", "two"] {
         let wire = json!({"method":"event","params":{"session_id":"fixture","type":"message.start","admission_id":"stable","payload":{"turn_id":turn,"display_kind":"process_complete","display_text":"a summary"}}});
         assert!(
-            matches!(parse_frame_value(wire),IncomingFrame::Event(GatewayEvent::MessageStart{turn_id:Some(id),..}) if id=="admission:stable")
+            matches!(parse_frame_value(wire),IncomingFrame::Event(GatewayEvent::MessageStart{turn,..}) if turn.id.as_deref()==Some("admission:stable"))
         );
     }
     let (_, _, ordinary) = start_frame(json!({"text":"human text"}));

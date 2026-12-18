@@ -312,3 +312,238 @@ fn canonical_tip_needs_verified_lineage_not_just_a_different_live_handle() {
         &json!({"requested_session_id":"root","session_id":"other","path":["root","tip"]})
     ));
 }
+
+/// Drive actual coalesced frames through the Hermes client, including the
+/// ordinary Stop acknowledgement. No HTTP, real gateway, shell or model.
+#[tokio::test]
+async fn wire_tool_verdict_fences_and_stop_ack_remain_distinct() {
+    use crate::state::{SessionState, ToolStatus};
+    use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+    let (a, b) = tokio::io::duplex(128 * 1024);
+    let sock = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+    let mut server = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+    let (commands, rx) = async_channel::unbounded();
+    let (events, received) = async_channel::unbounded();
+    let (_unused, rpc_rx) = mpsc::channel(8);
+    let task = tokio::spawn(async move {
+        handle_connection(
+            sock,
+            &mut Config::default(),
+            false,
+            &rx,
+            &events,
+            rpc_rx,
+            None,
+        )
+        .await
+    });
+    let wire = |kind: &str, g: u64, admission: &str, session: &str, payload: Value| {
+        json!({"method":"event","params":{"session_id":session,"type":kind,
+            "execution_generation":g,"admission_id":admission,"payload":payload}})
+    };
+    let send = |batch: Vec<Value>| {
+        Message::Text(
+            batch
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+                .into(),
+        )
+    };
+    let mut sess = SessionState {
+        live_id: "fixture".into(),
+        ..Default::default()
+    };
+    let event_timeout = || async {
+        tokio::time::timeout(Duration::from_secs(5), received.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let apply = |s: &mut SessionState, e: BackendEvent| -> bool {
+        match e {
+            BackendEvent::ExecutionGeneration {
+                session_id,
+                generation,
+            } if session_id == "fixture" => {
+                s.advance(generation);
+            }
+            BackendEvent::MessageStart {
+                session_id,
+                turn,
+                notice,
+            } if session_id == "fixture" => {
+                s.start_turn(turn, notice);
+            }
+            BackendEvent::Tool {
+                session_id,
+                turn,
+                update,
+            } if session_id == "fixture" => {
+                s.update_tool(turn, update);
+            }
+            BackendEvent::MessageComplete {
+                session_id,
+                turn,
+                text,
+                error,
+            } if session_id == "fixture" => return s.finish_turn(turn, text, error, "Error"),
+            _ => {}
+        }
+        false
+    };
+    server
+        .send(send(vec![
+            wire("message.start", 4, "admission-A", "fixture", json!({})),
+            wire(
+                "tool.start",
+                4,
+                "admission-A",
+                "fixture",
+                json!({"name":"terminal","tool_id":"dupe"}),
+            ),
+            wire(
+                "tool.start",
+                4,
+                "admission-A",
+                "fixture",
+                json!({"name":"missing tool","tool_id":"missing"}),
+            ),
+            wire(
+                "tool.complete",
+                4,
+                "admission-A",
+                "fixture",
+                json!({"name":"terminal","tool_id":"dupe",
+            "result":r#"{"exit_code":3,"error":null}"#,"is_error":true}),
+            ),
+        ]))
+        .await
+        .unwrap();
+    while sess.messages.first().is_none_or(|m| {
+        m.tools
+            .first()
+            .is_none_or(|t| t.status != ToolStatus::Error)
+    }) {
+        apply(&mut sess, event_timeout().await);
+    }
+    assert!(sess.is_generating);
+    commands
+        .send(UiCommand::Interrupt {
+            live_session_id: "fixture".into(),
+            execution_generation: 4,
+        })
+        .await
+        .unwrap();
+    let id = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let frame = server.next().await.unwrap().unwrap();
+            let req: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert!(!matches!(
+                req["method"].as_str(),
+                Some("prompt.submit" | "session.steer")
+            ));
+            if req["method"] == "session.interrupt" {
+                assert_eq!(req["params"]["session_id"], "fixture");
+                assert_eq!(req["params"]["execution_generation"], 4);
+                break req["id"].clone();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    server
+        .send(send(vec![
+            json!({"id":id,"result":{"interrupted":true,"status":"interrupted",
+                "session_id":"fixture","execution_generation":99}}),
+            wire(
+                "message.complete",
+                3,
+                "older",
+                "fixture",
+                json!({"status":"complete"}),
+            ),
+            wire(
+                "message.complete",
+                4,
+                "wrong-same-generation",
+                "fixture",
+                json!({"status":"error"}),
+            ),
+            wire(
+                "message.complete",
+                4,
+                "admission-A",
+                "fixture",
+                json!({"status":"running","text":"malformed"}),
+            ),
+            wire(
+                "message.complete",
+                4,
+                "admission-A",
+                "other",
+                json!({"status":"error"}),
+            ),
+            wire(
+                "error",
+                4,
+                "admission-A",
+                "fixture",
+                json!({"message":"out of turn"}),
+            ),
+            wire(
+                "tool.complete",
+                4,
+                "admission-A",
+                "fixture",
+                json!({"name":"terminal","tool_id":"dupe","summary":"not a receipt"}),
+            ),
+        ]))
+        .await
+        .unwrap();
+    loop {
+        let ev = event_timeout().await;
+        assert!(
+            !matches!(&ev,BackendEvent::MessageComplete{session_id,turn,..} if session_id=="fixture"
+            && (turn.generation==Some(3) || turn.id.as_deref()==Some("admission:admission-A")))
+        );
+        let barrier = matches!(&ev, BackendEvent::Tool { .. });
+        assert!(!apply(&mut sess, ev));
+        if barrier {
+            break;
+        }
+    }
+    assert!(sess.is_generating);
+    assert_eq!(
+        sess.execution_generation, 4,
+        "an ACK or general error is not a new running execution"
+    );
+    assert_eq!(sess.messages[0].tools[0].status, ToolStatus::Error);
+    assert!(sess.messages[0].tools[0]
+        .result_text
+        .as_ref()
+        .unwrap()
+        .contains("\"exit_code\":3"));
+    assert_eq!(sess.messages[0].tools[1].status, ToolStatus::Running);
+
+    server
+        .send(send(vec![wire(
+            "message.complete",
+            4,
+            "admission-A",
+            "fixture",
+            json!({"status":"interrupted"}),
+        )]))
+        .await
+        .unwrap();
+    while !apply(&mut sess, event_timeout().await) {}
+    assert!(!sess.is_generating);
+    assert_eq!(sess.messages[0].tools[1].status, ToolStatus::Unverified);
+    assert_eq!(sess.messages[0].tools[1].result_text, None);
+    server.close(None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap();
+}

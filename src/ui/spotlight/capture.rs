@@ -153,8 +153,8 @@ impl SpotlightWindow {
         self.notice(message);
     }
 
-    pub(super) fn notice(&self, text: &str) {
-        self.inner.notice.replace(Some(text.to_owned()));
+    pub(in crate::ui) fn notice(&self, text: &str) {
+        self.inner.notice.replace(Some(text.replace('\0', "�")));
         self.refresh_status_only();
     }
 }

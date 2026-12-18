@@ -1,9 +1,12 @@
 use crate::state::{
     ChatMessage, ContextUsage, McpServerRow, MessageRole, PluginRow, ProviderOption,
-    SessionSummary, SkillCategory, SkillSearchHit, SlashCommand, ToolCallItem, ToolStatus,
+    SessionSummary, SkillCategory, SkillSearchHit, SlashCommand, ToolCallItem, ToolUpdate,
+    TurnStamp,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+mod tool_status;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JsonRpcRequest {
@@ -75,26 +78,29 @@ pub enum GatewayEvent {
     },
     MessageStart {
         session_id: String,
-        turn_id: Option<String>,
+        turn: TurnStamp,
         notice: Option<ChatMessage>,
     },
     MessageDelta {
         session_id: String,
+        turn: TurnStamp,
         text: Option<String>,
     },
     ReasoningDelta {
         session_id: String,
+        turn: TurnStamp,
         text: String,
     },
     MessageInterim {
         session_id: String,
+        turn: TurnStamp,
         text: String,
         already_streamed: bool,
     },
     MessageComplete {
         session_id: String,
+        turn: TurnStamp,
         text: String,
-        status: String,
         error: Option<String>,
         usage: Option<ContextUsage>,
     },
@@ -104,24 +110,17 @@ pub enum GatewayEvent {
     },
     ToolGenerating {
         session_id: String,
+        turn: TurnStamp,
         name: String,
     },
-    ToolStart {
+    Tool {
         session_id: String,
-        tool_id: String,
-        name: String,
-        args_text: String,
-    },
-    ToolComplete {
-        session_id: String,
-        tool_id: String,
-        name: String,
-        result_text: String,
-        is_error: bool,
-        duration_s: Option<f64>,
+        turn: TurnStamp,
+        update: ToolUpdate,
     },
     StatusUpdate {
         session_id: String,
+        turn: TurnStamp,
         kind: String,
         text: String,
     },
@@ -131,6 +130,7 @@ pub enum GatewayEvent {
     },
     RequestCancel {
         session_id: String,
+        generation: Option<u64>,
         request_id: String,
     },
     Error {
@@ -154,30 +154,56 @@ pub fn parse_connection_frames(
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
     {
-        let v = if val["method"] == "event" {
-            &val["params"]
+        let scope = if val["method"] == "event" {
+            let v = &val["params"];
+            v["session_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .and_then(|sid| {
+                    tool_status::turn_stamp(v, &v["payload"])?
+                        .generation
+                        .map(|n| (sid.to_owned(), n))
+                })
         } else {
-            &val["result"]
+            None
         };
-        if let (Some(sid), Some(n)) = (
-            v["session_id"].as_str().filter(|s| !s.is_empty()),
-            v["execution_generation"]
-                .as_u64()
-                .or_else(|| v["payload"]["execution_generation"].as_u64()),
-        ) {
-            let previous = generations.get(sid).copied();
-            if previous.is_some_and(|g| g > n) && val["method"] == "event" {
+        let frame = parse_frame_value(val);
+        if let Some((sid, n)) = scope {
+            let previous = generations.get(&sid).copied();
+            if previous.is_some_and(|g| g > n) {
                 continue;
             }
-            if previous.is_none_or(|g| g < n) {
-                generations.insert(sid.to_string(), n);
+            // Only confirmed activity advances the fence. A generic RPC
+            // ACK, a transient status, or a terminal frame for some other
+            // admission cannot themselves replace the currently owned turn.
+            if previous.is_none_or(|g| g < n)
+                && matches!(
+                    &frame,
+                    IncomingFrame::Event(
+                        GatewayEvent::MessageStart { .. }
+                            | GatewayEvent::MessageDelta { .. }
+                            | GatewayEvent::ReasoningDelta { .. }
+                            | GatewayEvent::MessageInterim { .. }
+                            | GatewayEvent::Tool {
+                                update: ToolUpdate {
+                                    phase: crate::state::ToolPhase::Started,
+                                    ..
+                                },
+                                ..
+                            }
+                            | GatewayEvent::Prompt(_)
+                            | GatewayEvent::SessionUpdated { .. }
+                    )
+                )
+            {
+                generations.insert(sid.clone(), n);
                 frames.push(IncomingFrame::Event(GatewayEvent::Generation {
-                    session_id: sid.to_owned(),
+                    session_id: sid,
                     generation: n,
                 }));
             }
         }
-        frames.push(parse_frame_value(val));
+        frames.push(frame);
     }
     frames
 }
@@ -251,6 +277,7 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
         .unwrap_or_default()
         .to_string();
     let payload = params.get("payload").cloned().unwrap_or(Value::Null);
+    let stamp = || tool_status::turn_stamp(params, &payload);
 
     match ev_type {
         kind if kind.starts_with("subagent.") && !sid.is_empty() => Some(GatewayEvent::Subagent {
@@ -276,23 +303,15 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
         }
         "approval.settled" | "clarify.settled" => Some(GatewayEvent::RequestCancel {
             session_id: sid,
+            generation: stamp()?.generation,
             request_id: payload["prompt_id"].as_str()?.to_owned(),
         }),
         "gateway.ready" => Some(GatewayEvent::GatewayReady),
-        "message.start" if !sid.is_empty() => {
-            let turn_id = params["admission_id"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(|s| format!("admission:{s}"))
-                .or_else(|| {
-                    payload["turn_id"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(|s| format!("turn:{s}"))
-                });
+        "message.start" if !sid.is_empty() && (payload.is_null() || payload.is_object()) => {
+            let turn = stamp()?;
             let id = format!(
                 "notice-{}",
-                turn_id
+                turn.id
                     .clone()
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
             );
@@ -303,32 +322,37 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
             );
             Some(GatewayEvent::MessageStart {
                 session_id: sid,
-                turn_id,
+                turn,
                 notice,
             })
         }
-        "message.delta" => {
-            let text = payload
-                .get("text")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
+        "message.delta" if !sid.is_empty() => {
+            let text = match payload.get("text")? {
+                Value::String(s) => Some(s.clone()),
+                Value::Null => None,
+                _ => return None,
+            };
+            let turn = stamp()?;
             Some(GatewayEvent::MessageDelta {
                 session_id: sid,
+                turn,
                 text,
             })
         }
-        "reasoning.delta" | "reasoning.available" | "thinking.delta" => {
+        "reasoning.delta" | "reasoning.available" | "thinking.delta" if !sid.is_empty() => {
             let text = payload
                 .get("text")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
+            let turn = stamp()?;
             Some(GatewayEvent::ReasoningDelta {
                 session_id: sid,
+                turn,
                 text,
             })
         }
-        "message.interim" => {
+        "message.interim" if !sid.is_empty() => {
             let text = payload
                 .get("text")
                 .and_then(|v| v.as_str())
@@ -338,22 +362,19 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 .get("already_streamed")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            let turn = stamp()?;
             Some(GatewayEvent::MessageInterim {
                 session_id: sid,
+                turn,
                 text,
                 already_streamed,
             })
         }
-        "message.complete" => {
+        "message.complete" if !sid.is_empty() && tool_status::terminal_message(&payload) => {
             let text = payload
                 .get("text")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
-                .to_string();
-            let status = payload
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("complete")
                 .to_string();
             let error = payload
                 .get("error")
@@ -362,8 +383,8 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
             let usage = payload.get("usage").and_then(parse_context_usage);
             Some(GatewayEvent::MessageComplete {
                 session_id: sid,
+                turn: stamp()?,
                 text,
-                status,
                 error,
                 usage,
             })
@@ -378,84 +399,28 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 usage,
             })
         }
-        "tool.generating" => {
+        "tool.generating" if !sid.is_empty() => {
             let name = payload
                 .get("name")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
+            let turn = stamp()?;
             Some(GatewayEvent::ToolGenerating {
                 session_id: sid,
+                turn,
                 name,
             })
         }
-        "tool.start" => {
-            let tool_id = payload
-                .get("tool_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let name = payload
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let args_text = if let Some(s) = payload.get("args_text").and_then(|v| v.as_str()) {
-                s.to_string()
-            } else if let Some(args) = payload.get("args") {
-                serde_json::to_string_pretty(args).unwrap_or_default()
-            } else if let Some(ctx) = payload.get("context").and_then(|v| v.as_str()) {
-                ctx.to_string()
-            } else {
-                String::new()
-            };
-            Some(GatewayEvent::ToolStart {
+        "tool.start" | "tool.complete" if !sid.is_empty() => {
+            let update = tool_status::parse_update(ev_type, params, &payload)?;
+            Some(GatewayEvent::Tool {
                 session_id: sid,
-                tool_id,
-                name,
-                args_text,
+                turn: stamp()?,
+                update,
             })
         }
-        "tool.complete" => {
-            let tool_id = payload
-                .get("tool_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let name = payload
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let result_text = if let Some(s) = payload.get("result_text").and_then(|v| v.as_str()) {
-                s.to_string()
-            } else if let Some(s) = payload.get("summary").and_then(|v| v.as_str()) {
-                s.to_string()
-            } else if let Some(res) = payload.get("result") {
-                if let Some(s) = res.as_str() {
-                    s.to_string()
-                } else {
-                    serde_json::to_string_pretty(res).unwrap_or_default()
-                }
-            } else {
-                String::new()
-            };
-            let is_error = payload
-                .get("result")
-                .and_then(|r| r.get("error"))
-                .is_some_and(|e| !e.is_null())
-                || result_text.starts_with("Error:");
-            let duration_s = payload.get("duration_s").and_then(|v| v.as_f64());
-            Some(GatewayEvent::ToolComplete {
-                session_id: sid,
-                tool_id,
-                name,
-                result_text,
-                is_error,
-                duration_s,
-            })
-        }
-        "status.update" => {
+        "status.update" if !sid.is_empty() => {
             let kind = payload
                 .get("kind")
                 .and_then(|v| v.as_str())
@@ -466,8 +431,10 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
+            let turn = stamp()?;
             Some(GatewayEvent::StatusUpdate {
                 session_id: sid,
+                turn,
                 kind,
                 text,
             })
@@ -497,6 +464,7 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 .to_string();
             Some(GatewayEvent::RequestCancel {
                 session_id: sid,
+                generation: stamp()?.generation,
                 request_id,
             })
         }
@@ -682,20 +650,22 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
                     .to_string();
                 let name = row
                     .get("name")
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
+                    .or_else(|| row["tool_name"].as_str())
                     .unwrap_or("tool")
                     .to_string();
                 let args_text = row
                     .get("args")
                     .map(|a| serde_json::to_string_pretty(a).unwrap_or_default())
                     .unwrap_or_default();
+                let receipt = tool_status::history_receipt(row, text);
                 let tc = ToolCallItem {
                     tool_id,
                     name,
                     args_text,
-                    result_text: Some(text),
-                    status: ToolStatus::Done,
-                    duration_s: None,
+                    status: tool_status::reported_status(row, receipt.as_deref()),
+                    result_text: receipt,
+                    duration_s: tool_status::duration(row),
                 };
                 if let Some(last) = out.last_mut().filter(|m| m.role == MessageRole::Assistant) {
                     last.tools.push(tc);
@@ -1392,23 +1362,25 @@ mod tests {
         ));
         assert!(matches!(
             &frames[1],
-            IncomingFrame::Event(GatewayEvent::MessageDelta { session_id, text: Some(t) })
+            IncomingFrame::Event(GatewayEvent::MessageDelta { session_id, text: Some(t), .. })
             if session_id == "s1" && t == "Hello"
         ));
         assert!(matches!(
             &frames[2],
-            IncomingFrame::Event(GatewayEvent::ReasoningDelta { session_id, text })
+            IncomingFrame::Event(GatewayEvent::ReasoningDelta { session_id, text, .. })
             if session_id == "s1" && text == "Thinking..."
         ));
         assert!(matches!(
             &frames[3],
-            IncomingFrame::Event(GatewayEvent::ToolStart { tool_id, name, .. })
-            if tool_id == "t1" && name == "bash"
+            IncomingFrame::Event(GatewayEvent::Tool { update, .. })
+            if update.id == "t1" && update.name.as_deref() == Some("bash")
+                && matches!(update.phase, crate::state::ToolPhase::Started)
         ));
         assert!(matches!(
             &frames[4],
-            IncomingFrame::Event(GatewayEvent::ToolComplete { tool_id, result_text, .. })
-            if tool_id == "t1" && result_text == "ok"
+            IncomingFrame::Event(GatewayEvent::Tool { update, .. })
+            if update.id == "t1" && matches!(&update.phase,
+                crate::state::ToolPhase::Completed { receipt: Some(text), .. } if text == "ok")
         ));
         assert!(matches!(
             &frames[5],

@@ -2,6 +2,9 @@ use crate::config::Config;
 use std::collections::HashMap;
 use std::time::Instant;
 
+mod tool_lifecycle;
+pub use tool_lifecycle::{FrameOrder, ToolPhase, ToolTurn, ToolUpdate, TurnStamp};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionStatus {
     Disconnected,
@@ -78,9 +81,16 @@ pub enum MessageRole {
     Notice(crate::transcript::Notice),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolStatus {
     Running,
+    /// Progress was lost; a finished or interrupted call is not proven.
+    Unknown,
+    /// The turn ended or a completion/history row arrived, without a verdict.
+    Unverified,
+    /// Only a narrow failure marker from a legacy payload.
+    LegacyError,
+    /// The producer explicitly reported success or failure.
     Done,
     Error,
 }
@@ -277,42 +287,38 @@ pub enum BackendEvent {
     },
     MessageStart {
         session_id: String,
-        turn_id: Option<String>,
+        turn: TurnStamp,
         notice: Option<ChatMessage>,
     },
     MessageDelta {
         session_id: String,
+        turn: TurnStamp,
         text: Option<String>,
     },
     ReasoningDelta {
         session_id: String,
+        turn: TurnStamp,
         text: String,
     },
     MessageInterim {
         session_id: String,
+        turn: TurnStamp,
         text: String,
         already_streamed: bool,
     },
     ToolGenerating {
         session_id: String,
+        turn: TurnStamp,
         name: String,
     },
-    ToolStart {
+    Tool {
         session_id: String,
-        tool_id: String,
-        name: String,
-        args_text: String,
-    },
-    ToolComplete {
-        session_id: String,
-        tool_id: String,
-        name: String,
-        result_text: String,
-        is_error: bool,
-        duration_s: Option<f64>,
+        turn: TurnStamp,
+        update: ToolUpdate,
     },
     StatusUpdate {
         session_id: String,
+        turn: TurnStamp,
         kind: String,
         text: String,
     },
@@ -327,13 +333,18 @@ pub enum BackendEvent {
     },
     RequestCancelled {
         session_id: String,
+        generation: Option<u64>,
         request_id: String,
     },
     MessageComplete {
         session_id: String,
+        turn: TurnStamp,
         text: String,
-        status: String,
         error: Option<String>,
+    },
+    PromptRejected {
+        session_id: String,
+        message: String,
     },
     BackendError {
         session_id: Option<String>,
@@ -403,6 +414,7 @@ pub struct SessionState {
     pub title: String,
     pub execution_generation: u64,
     pub messages: Vec<ChatMessage>,
+    pub tool_turn: ToolTurn,
     pub start_ids: std::collections::VecDeque<String>,
     pub agent_status: AgentStatus,
     pub is_generating: bool,

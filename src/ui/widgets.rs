@@ -129,6 +129,58 @@ pub fn tool_icon_name(name: &str) -> &'static str {
     }
 }
 
+pub(super) use tool_details::header_name as status_tool_name;
+
+fn tool_label(
+    tool: &ToolCallItem,
+    lang: ResolvedLang,
+) -> (&'static str, &'static str, &'static str, &'static str) {
+    match tool.status {
+        ToolStatus::Running => {
+            let text = lang.t("Выполняется", "Running", "Läuft");
+            (text, text, "", "")
+        }
+        ToolStatus::Done => {
+            let text = lang.t("Успешно", "Succeeded", "Erfolgreich");
+            (text, text, "object-select-symbolic", "tool-status-ok")
+        }
+        ToolStatus::Error | ToolStatus::LegacyError => {
+            let text = lang.t("Ошибка", "Failed", "Fehlgeschlagen");
+            (text, text, "dialog-error-symbolic", "tool-status-err")
+        }
+        ToolStatus::Unverified if tool.result_text.is_none() => (
+            lang.t(
+                "Результат не получен",
+                "No result received",
+                "Kein Ergebnis empfangen",
+            ),
+            lang.t("Нет результата", "No result", "Kein Ergebnis"),
+            "dialog-information-symbolic",
+            "tool-status-neutral",
+        ),
+        ToolStatus::Unverified => (
+            lang.t(
+                "Результат получен, исход неизвестен",
+                "Result received, outcome unconfirmed",
+                "Ergebnis empfangen, Ausgang unbestätigt",
+            ),
+            lang.t("Без оценки", "Unconfirmed", "Unbestätigt"),
+            "dialog-information-symbolic",
+            "tool-status-neutral",
+        ),
+        ToolStatus::Unknown => (
+            lang.t(
+                "Состояние вызова неизвестно",
+                "Tool status unknown",
+                "Werkzeugstatus unbekannt",
+            ),
+            lang.t("Неизвестно", "Unknown", "Unbekannt"),
+            "dialog-question-symbolic",
+            "tool-status-unknown",
+        ),
+    }
+}
+
 pub(super) fn build_tool_card(
     tool: &ToolCallItem,
     lang: ResolvedLang,
@@ -142,13 +194,9 @@ pub(super) fn build_tool_card(
         .build();
     card.set_widget_name(&key);
     let name = tool_details::header_name(&tool.name, lang);
-    let status = match tool.status {
-        ToolStatus::Running => lang.t("Выполняется", "Running", "Läuft"),
-        ToolStatus::Done => lang.t("Завершён", "Finished", "Abgeschlossen"),
-        ToolStatus::Error => lang.t("Ошибка", "Error", "Fehler"),
-    };
+    let (status, short_status, icon, style) = tool_label(tool, lang);
     let header = gtk4::Button::builder()
-        .tooltip_text(&name)
+        .tooltip_text(format!("{name} · {status}"))
         .css_classes(["flat", "tool-card-header", "tool-disclosure"])
         .build();
     header.update_property(&[
@@ -192,24 +240,26 @@ pub(super) fn build_tool_card(
                 .build(),
         );
     }
-    match tool.status {
-        ToolStatus::Running => {
-            let spinner = gtk4::Spinner::new();
-            spinner.start();
-            row.append(&spinner);
-        }
-        ToolStatus::Done => row.append(
+    row.append(
+        &gtk4::Label::builder()
+            .label(short_status)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .max_width_chars(17)
+            .css_classes(["caption", "dim-label", "tool-status-label"])
+            .build(),
+    );
+    if icon.is_empty() {
+        let spinner = gtk4::Spinner::new();
+        spinner.add_css_class("tool-status-running");
+        spinner.start();
+        row.append(&spinner);
+    } else {
+        row.append(
             &gtk4::Image::builder()
-                .icon_name("object-select-symbolic")
-                .css_classes(["tool-status-ok"])
+                .icon_name(icon)
+                .css_classes([style])
                 .build(),
-        ),
-        ToolStatus::Error => row.append(
-            &gtk4::Image::builder()
-                .icon_name("dialog-error-symbolic")
-                .css_classes(["tool-status-err"])
-                .build(),
-        ),
+        );
     }
     header.set_child(Some(&row));
     card.append(&header);
@@ -220,7 +270,7 @@ pub(super) fn build_tool_card(
     card.append(&rev);
 
     let source = Rc::new(source);
-    let status = tool.status.clone();
+    let status = tool.status;
     if is_open {
         rev.set_child(Some(&tool_details::body(&source, lang, &status)));
         rev.set_reveal_child(true);

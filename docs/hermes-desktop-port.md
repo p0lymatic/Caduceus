@@ -133,6 +133,23 @@ clipboard. The card does not read the clipboard. Escape inside a focused
 open card returns to its header before any window-level stop or dismiss
 shortcut. Disclosure state does not carry over to another host or profile.
 
+The tool's explicit verdict (Hermes `is_error`, ACP `completed`/`failed`)
+is separate from whether it sent display output. Old or persisted rows with
+no verdict use neutral labels, except for narrow legacy failure markers.
+A summary is not a receipt. Empty received text and absent output are
+different; the app never fills the gap by reading raw input or output. A
+matching terminal turn retires its outstanding spinners without asserting
+that those tools succeeded or failed. Stop, RPC acknowledgments and unrelated
+errors do not settle calls. A disconnected running call has unknown status
+until a correlatable receipt/terminal event or an explicit history refresh.
+
+Within the current response, a stable tool ID updates that card in place;
+a repeated start cannot reopen a settled card, and partial replays cannot
+erase a receipt. A stamped earlier execution cannot amend a later one, even
+if the tool IDs match. This is not a full transcript replay engine: without
+a reliable owner and boundary, old untagged receipts cannot be assigned
+to a retired turn.
+
 ## Reproducing coverage
 
 Run `bash scripts/coverage.sh` (optionally followed by a report directory).

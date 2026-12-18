@@ -934,13 +934,14 @@ fn desktop_workflows() {
             let event=|ev| crate::ui::handle_backend_event(ev,&st,&mw,&sp,&overlay,&tx);
             mw.exercise_history_opening(&commands, &event, |name|shot(&mw,name)).await;
             mw.exercise_tool_inspection(&commands, &event, |name|shot(&mw,name)).await;
+            mw.exercise_tool_status(&commands, &event, |name|shot(&mw,name)).await;
             // Real gateway events, both shell styles, no keyboard or pointer injection.
             let payload = json!({"display_kind":"process_complete","display_text":"Fixture process exited","turn_id":"test-turn",
                 "text":format!("[IMPORTANT: Background process proc_001122334455 completed normally (exit code 0).\nCommand: fixture\nOutput:\n<a href='invalid'>literal</a>]\n\n{}",crate::transcript::FOOTER)});
             let deliver = |id: &str| {
                 let frame = crate::protocol::parse_frame_value(json!({"method":"event","params":{"session_id":id,"type":"message.start","payload":payload}}));
-                let crate::protocol::IncomingFrame::Event(crate::protocol::GatewayEvent::MessageStart{session_id,turn_id,notice})=frame else{panic!("missing start")};
-                event(BackendEvent::MessageStart{session_id,turn_id,notice});
+                let crate::protocol::IncomingFrame::Event(crate::protocol::GatewayEvent::MessageStart{session_id,turn,notice})=frame else{panic!("missing start")};
+                event(BackendEvent::MessageStart{session_id,turn,notice});
             };
             while commands.try_recv().is_ok() {}
             deliver("unrelated");
@@ -1028,7 +1029,7 @@ fn desktop_workflows() {
             click(mw.window(),"Ответить");
             let UiCommand::Respond(retry)=commands.try_recv().unwrap()else{panic!()};
             assert_eq!(retry.params,answer.params);
-            event(BackendEvent::RequestCancelled{session_id:"draft".into(),request_id:"b".into()});
+            event(BackendEvent::RequestCancelled{session_id:"draft".into(),generation:Some(9),request_id:"b".into()});
             assert!(st.borrow().live_sessions["draft"].prompts.is_empty());
         }
         click(mw.window(), Route::Artifacts.label(mw.lang()));

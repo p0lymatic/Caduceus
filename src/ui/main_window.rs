@@ -62,6 +62,7 @@ struct MainWindowInner {
     state: Rc<RefCell<AppState>>,
     ui_tx: async_channel::Sender<UiCommand>,
     root_stack: gtk4::Stack,
+    notices: adw::ToastOverlay,
     welcome_view: welcome::WelcomeView,
     shell: adw::OverlaySplitView,
     page_stack: gtk4::Stack,
@@ -743,7 +744,9 @@ impl MainWindow {
             root_stack.set_visible_child_name("welcome");
         }
 
-        window.set_content(Some(&root_stack));
+        let notices = adw::ToastOverlay::new();
+        notices.set_child(Some(&root_stack));
+        window.set_content(Some(&notices));
 
         let inner = Rc::new(MainWindowInner {
             history_serial: Default::default(),
@@ -755,6 +758,7 @@ impl MainWindow {
             state: state.clone(),
             ui_tx,
             root_stack: root_stack.clone(),
+            notices,
             welcome_view,
             shell: main_shell,
             page_stack,
@@ -1990,9 +1994,7 @@ impl MainWindow {
                 Some(id) => {
                     if let Some(sess) = st.live_sessions.get_mut(id) {
                         sess.messages.push(user_msg);
-                        sess.is_generating = true;
-                        sess.agent_status = AgentStatus::Thinking;
-                        sess.turn_started_at = Some(std::time::Instant::now());
+                        sess.await_local_turn();
                     }
                 }
                 None => {
@@ -2594,6 +2596,7 @@ impl MainWindow {
                 self.inner.agent_spinner.start();
             }
             AgentStatus::Tool(name) => {
+                let name = super::widgets::status_tool_name(name, lang);
                 let label = format!("{}: {name}", tr(lang, "using_tool"));
                 self.inner.agent_status_lbl.set_label(&label);
                 self.inner.agent_activity_box.set_tooltip_text(Some(&label));
@@ -3884,6 +3887,13 @@ impl MainWindow {
 
         pop.set_child(Some(&vbox));
         pop.popup();
+    }
+
+    pub(super) fn show_backend_notice(&self, message: &str) {
+        let msg = message.replace('\0', "�");
+        self.inner
+            .notices
+            .add_toast(adw::Toast::builder().title(msg).use_markup(false).build());
     }
 
     pub(super) fn show_error(&self, message: &str) {

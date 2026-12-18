@@ -48,7 +48,12 @@ impl MainWindow {
         let original = {
             let mut s = self.state().borrow_mut();
             let session = s.live_sessions.get_mut(&session).unwrap();
-            std::mem::take(&mut session.messages)
+            (
+                std::mem::take(&mut session.messages),
+                std::mem::take(&mut session.tool_turn),
+                session.is_generating,
+                session.turn_started_at.take(),
+            )
         };
         let original_style = self.state().borrow().config.appearance.ui_style.clone();
         let original_lang = self.state().borrow().config.language.clone();
@@ -75,31 +80,14 @@ impl MainWindow {
                 json!({"method":"event","params":{"session_id":session,"type":kind,"payload":payload}}),
             );
             match frame {
-                IncomingFrame::Event(GatewayEvent::ToolStart {
+                IncomingFrame::Event(GatewayEvent::Tool {
                     session_id,
-                    tool_id,
-                    name,
-                    args_text,
-                }) => event(BackendEvent::ToolStart {
+                    turn,
+                    update,
+                }) => event(BackendEvent::Tool {
                     session_id,
-                    tool_id,
-                    name,
-                    args_text,
-                }),
-                IncomingFrame::Event(GatewayEvent::ToolComplete {
-                    session_id,
-                    tool_id,
-                    name,
-                    result_text,
-                    is_error,
-                    duration_s,
-                }) => event(BackendEvent::ToolComplete {
-                    session_id,
-                    tool_id,
-                    name,
-                    result_text,
-                    is_error,
-                    duration_s,
+                    turn,
+                    update,
                 }),
                 _ => panic!("missing synthetic tool frame"),
             }
@@ -334,10 +322,317 @@ impl MainWindow {
             s.config.appearance.ui_style = original_style;
             s.config.language = original_lang;
             let sess = s.live_sessions.get_mut(&session).unwrap();
-            sess.messages = original;
+            (
+                sess.messages,
+                sess.tool_turn,
+                sess.is_generating,
+                sess.turn_started_at,
+            ) = original;
             sess.agent_status = AgentStatus::Idle;
         }
         draft.set_text("");
+        self.window.set_default_size(1100, 740);
+        self.inner.shell.set_show_sidebar(true);
+        self.retranslate();
+        settle().await;
+    }
+}
+
+impl MainWindow {
+    pub(in crate::ui) async fn exercise_tool_status(
+        &self,
+        commands: &async_channel::Receiver<UiCommand>,
+        event: impl Fn(BackendEvent),
+        shot: impl Fn(&str),
+    ) {
+        let session = "native-status-fixture";
+        let previous = self.active_id().unwrap();
+        let (style, lang, api) = {
+            let state = self.state();
+            let st = state.borrow();
+            (
+                st.config.appearance.ui_style.clone(),
+                st.config.language.clone(),
+                st.desktop_api.clone(),
+            )
+        };
+        self.state().borrow_mut().live_sessions.insert(
+            session.into(),
+            crate::state::SessionState {
+                live_id: session.into(),
+                stored_id: session.into(),
+                execution_generation: 20,
+                ..Default::default()
+            },
+        );
+        self.select_history(session);
+        self.window.set_default_size(410, 640);
+        self.inner.shell.set_show_sidebar(false);
+        self.refresh_chat();
+        self.inner
+            .input_view
+            .buffer()
+            .set_text("don't lose this draft");
+        let draft = || {
+            let buf = self.inner.input_view.buffer();
+            buf.text(&buf.start_iter(), &buf.end_iter(), false)
+                .to_string()
+        };
+        let buttons = |name: &str| {
+            children::<gtk4::Box>(&self.inner.messages_box)
+                .into_iter()
+                .find(|b| {
+                    b.has_css_class("tool-call-card")
+                        && action(b, "tool-disclosure")
+                            .tooltip_text()
+                            .is_some_and(|s| s.starts_with(name))
+                })
+                .unwrap_or_else(|| panic!("missing visible tool {name}"))
+        };
+        let dispatch = |kind: &str, g: u64, aid: &str, sid: &str, body: Value| {
+            let raw = json!({"method":"event","params":{"session_id":sid,"type":kind,
+                "execution_generation":g,"admission_id":aid,"payload":body}});
+            let ev = match protocol::parse_frame_value(raw) {
+                IncomingFrame::Event(GatewayEvent::Tool {
+                    session_id,
+                    turn,
+                    update,
+                }) => BackendEvent::Tool {
+                    session_id,
+                    turn,
+                    update,
+                },
+                IncomingFrame::Event(GatewayEvent::MessageStart {
+                    session_id,
+                    turn,
+                    notice,
+                }) => BackendEvent::MessageStart {
+                    session_id,
+                    turn,
+                    notice,
+                },
+                IncomingFrame::Event(GatewayEvent::MessageComplete {
+                    session_id,
+                    turn,
+                    text,
+                    error,
+                    ..
+                }) => BackendEvent::MessageComplete {
+                    session_id,
+                    turn,
+                    text,
+                    error,
+                },
+                IncomingFrame::Event(GatewayEvent::Error {
+                    session_id,
+                    message,
+                }) => BackendEvent::BackendError {
+                    session_id,
+                    message,
+                },
+                other => panic!("invalid native fixture: {other:?}"),
+            };
+            event(ev);
+        };
+        while commands.try_recv().is_ok() {}
+        dispatch("message.start", 20, "observed", session, json!({}));
+        for (id, name) in [
+            ("missing", "Missing fixture"),
+            ("worker", "Managed worker"),
+            ("positive", "Positive fixture"),
+            ("empty", "Empty fixture"),
+            ("lost", "Disconnect fixture"),
+        ] {
+            dispatch(
+                "tool.start",
+                20,
+                "observed",
+                session,
+                json!({"tool_id":id,"name":name}),
+            );
+        }
+        dispatch(
+            "tool.complete",
+            20,
+            "observed",
+            session,
+            json!({"tool_id":"worker","is_error":true,
+            "result":r#"{"exit_code":3,"error":null}"#}),
+        );
+        dispatch(
+            "tool.complete",
+            20,
+            "observed",
+            session,
+            json!({"tool_id":"positive","is_error":false,"result_text":"Error: quoted"}),
+        );
+        dispatch(
+            "tool.complete",
+            20,
+            "observed",
+            session,
+            json!({"tool_id":"empty","summary":"do not copy","result_text":""}),
+        );
+        dispatch(
+            "tool.complete",
+            20,
+            "observed",
+            session,
+            json!({"tool_id":"worker","summary":"not a receipt"}),
+        );
+        settle().await;
+        assert!(self.inner.stop_btn.is_visible());
+        self.inner.stop_btn.emit_clicked();
+        assert!(
+            matches!(commands.try_recv(),Ok(UiCommand::Interrupt{live_session_id,execution_generation:20}) if live_session_id==session)
+        );
+        dispatch(
+            "error",
+            20,
+            "observed",
+            session,
+            json!({"message":"Unrelated fixture error"}),
+        );
+        dispatch(
+            "message.complete",
+            20,
+            "different-admission",
+            session,
+            json!({"status":"interrupted"}),
+        );
+        dispatch(
+            "message.complete",
+            20,
+            "observed",
+            "different-session",
+            json!({"status":"error"}),
+        );
+        assert!(self.inner.stop_btn.is_visible() && self.inner.agent_spinner.is_spinning());
+        assert_eq!(draft(), "don't lose this draft");
+        dispatch(
+            "message.complete",
+            20,
+            "observed",
+            session,
+            json!({"status":"interrupted"}),
+        );
+        dispatch(
+            "tool.start",
+            20,
+            "observed",
+            session,
+            json!({"tool_id":"missing","name":"Missing fixture"}),
+        );
+        assert!(!self.inner.stop_btn.is_visible() && !self.inner.agent_spinner.is_spinning());
+        for (style, lang, failed, no_result, empty, unknown) in [
+            (
+                "desktop",
+                "ru",
+                "Ошибка",
+                "Нет результата",
+                "Получен пустой вывод.",
+                "Неизвестно",
+            ),
+            (
+                "classic",
+                "en",
+                "Failed",
+                "No result",
+                "Received empty output.",
+                "Unknown",
+            ),
+            (
+                "desktop",
+                "de",
+                "Fehlgeschlagen",
+                "Kein Ergebnis",
+                "Leere Ausgabe empfangen.",
+                "Unbekannt",
+            ),
+        ] {
+            {
+                let state = self.state();
+                let mut st = state.borrow_mut();
+                st.config.appearance.ui_style = style.into();
+                st.config.language = lang.into();
+            }
+            self.retranslate();
+            settle().await;
+            assert!(label(&buttons("Managed worker"), failed));
+            let success = buttons("Positive fixture");
+            assert!(children::<gtk4::Image>(&success)
+                .iter()
+                .any(|i| i.has_css_class("tool-status-ok")));
+            let absent = buttons("Missing fixture");
+            assert!(label(&absent, no_result));
+            assert!(children::<gtk4::Spinner>(&absent).is_empty());
+            assert!(children::<gtk4::Image>(&absent)
+                .iter()
+                .any(|i| i.has_css_class("tool-status-neutral")));
+            action(&absent, "tool-disclosure").emit_clicked();
+            action(&buttons("Empty fixture"), "tool-disclosure").emit_clicked();
+            settle().await;
+            assert!(label(&buttons("Empty fixture"), empty));
+            assert!(children::<gtk4::Button>(&absent)
+                .iter()
+                .all(|b| !b.has_css_class("tool-copy-output")));
+            assert!(action(&absent, "tool-disclosure").grab_focus());
+            assert_eq!(draft(), "don't lose this draft");
+            shot(&format!("tool-status-{lang}"));
+            action(&absent, "tool-disclosure").emit_clicked();
+            action(&buttons("Empty fixture"), "tool-disclosure").emit_clicked();
+
+            // Disconnect after a separate current call, not after Stop's ack.
+            let g = self.state().borrow().live_sessions[session].execution_generation + 1;
+            let name = format!("Disconnect {lang}");
+            event(BackendEvent::ExecutionGeneration {
+                session_id: session.into(),
+                generation: g,
+            });
+            dispatch("message.start", g, &name, session, json!({}));
+            dispatch(
+                "tool.start",
+                g,
+                &name,
+                session,
+                json!({"tool_id":"same","name":name}),
+            );
+            assert!(self.inner.agent_spinner.is_spinning());
+            event(BackendEvent::ConnectionChanged(
+                ConnectionStatus::Disconnected,
+            ));
+            assert!(label(&buttons(&name), unknown));
+            assert!(!self.inner.agent_spinner.is_spinning());
+            dispatch(
+                "tool.complete",
+                g,
+                &name,
+                session,
+                json!({"tool_id":"same","is_error":false,"result":"discard offline"}),
+            );
+            event(BackendEvent::ConnectionChanged(ConnectionStatus::Connected));
+            assert!(
+                label(&buttons(&name), unknown),
+                "connection alone does not prove a verdict"
+            );
+            assert!(!self.inner.agent_spinner.is_spinning());
+            for cmd in std::iter::from_fn(|| commands.try_recv().ok()) {
+                assert!(matches!(
+                    cmd,
+                    UiCommand::FetchCommandsCatalog | UiCommand::FetchModels
+                ));
+            }
+        }
+        assert_eq!(draft(), "don't lose this draft");
+        self.select_history(&previous);
+        {
+            let state = self.state();
+            let mut st = state.borrow_mut();
+            st.live_sessions.remove(session);
+            st.desktop_api = api;
+            st.config.appearance.ui_style = style;
+            st.config.language = lang;
+        }
         self.window.set_default_size(1100, 740);
         self.inner.shell.set_show_sidebar(true);
         self.retranslate();

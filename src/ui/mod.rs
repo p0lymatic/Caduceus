@@ -14,7 +14,7 @@ mod wordmark;
 
 use crate::state::{
     AgentStatus, AppState, BackendEvent, CaptureTarget, ChatMessage, ConnectionStatus, MessageRole,
-    SessionState, ToolCallItem, ToolStatus, UiCommand,
+    SessionState, UiCommand,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -125,6 +125,7 @@ pub fn handle_backend_event(
                     st.rosters.clear();
                     for session in st.live_sessions.values_mut() {
                         session.prompts.clear();
+                        session.lose_turn();
                     }
                 }
             }
@@ -270,23 +271,16 @@ pub fn handle_backend_event(
                 {
                     return;
                 }
-                st.live_sessions.insert(
-                    live_id.clone(),
-                    SessionState {
-                        live_id: live_id.clone(),
-                        stored_id,
-                        title,
-                        execution_generation,
-                        messages,
-                        agent_status: if running {
-                            AgentStatus::Thinking
-                        } else {
-                            AgentStatus::Idle
-                        },
-                        is_generating: running,
-                        ..Default::default()
-                    },
-                );
+                let mut session = SessionState {
+                    live_id: live_id.clone(),
+                    stored_id,
+                    title,
+                    execution_generation,
+                    messages,
+                    ..Default::default()
+                };
+                session.restore_turn(running);
+                st.live_sessions.insert(live_id.clone(), session);
                 if for_spotlight {
                     st.spotlight_session_id = Some(live_id);
                 } else {
@@ -353,63 +347,31 @@ pub fn handle_backend_event(
         }
         BackendEvent::MessageStart {
             session_id,
-            turn_id,
+            turn,
             notice,
         } => {
-            let (is_main, is_spot) = {
-                let mut st = state.borrow_mut();
-                let is_main = st.main_session_id.as_deref() == Some(&session_id);
-                let is_spot = st.spotlight_session_id.as_deref() == Some(&session_id);
-                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
-                    if !crate::transcript::start(sess, turn_id, notice) {
-                        return;
-                    }
-                    sess.is_generating = true;
-                    sess.agent_status = AgentStatus::Thinking;
-                    if sess.turn_started_at.is_none() {
-                        sess.turn_started_at = Some(std::time::Instant::now());
-                    }
-                    let needs_msg = !matches!(
-                        sess.messages.last(),
-                        Some(m) if m.role == MessageRole::Assistant && m.is_streaming
-                    );
-                    if needs_msg {
-                        sess.messages.push(ChatMessage {
-                            id: uuid::Uuid::new_v4().to_string(),
-                            role: MessageRole::Assistant,
-                            text: String::new(),
-                            thinking: String::new(),
-                            thinking_duration_s: None,
-                            tools: Vec::new(),
-                            attachments: Vec::new(),
-                            is_streaming: true,
-                        });
-                    }
-                }
-                (is_main, is_spot)
-            };
-            if is_main {
-                main_win.refresh_chat();
-            }
-            if is_spot {
-                spotlight.refresh_response();
-            }
+            change_turn(&session_id, state, main_win, spotlight, |sess| {
+                sess.start_turn(turn, notice)
+            });
         }
-        BackendEvent::MessageDelta { session_id, text } => {
-            let (is_main, is_spot) = {
-                let mut st = state.borrow_mut();
-                let is_main = st.main_session_id.as_deref() == Some(&session_id);
-                let is_spot = st.spotlight_session_id.as_deref() == Some(&session_id);
-                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
-                    sess.is_generating = true;
-                    let msg = ensure_streaming_assistant(sess);
-                    if let Some(chunk) = text {
-                        msg.text.push_str(&chunk);
-                    } else if !msg.text.is_empty() && !msg.text.ends_with('\n') {
-                        msg.text.push_str("\n\n");
-                    }
+        BackendEvent::MessageDelta {
+            session_id,
+            turn,
+            text,
+        } => {
+            let Some((is_main, is_spot)) = apply_turn(&session_id, state, |sess| {
+                if !sess.accept_activity(turn) {
+                    return false;
                 }
-                (is_main, is_spot)
+                let msg = sess.turn_response();
+                if let Some(chunk) = text {
+                    msg.text.push_str(&chunk);
+                } else if !msg.text.is_empty() && !msg.text.ends_with('\n') {
+                    msg.text.push_str("\n\n");
+                }
+                true
+            }) else {
+                return;
             };
             if is_main {
                 main_win.update_streaming_delta();
@@ -418,21 +380,22 @@ pub fn handle_backend_event(
                 spotlight.queue_stream_update();
             }
         }
-        BackendEvent::ReasoningDelta { session_id, text } => {
-            let (is_main, is_spot) = {
-                let mut st = state.borrow_mut();
-                let is_main = st.main_session_id.as_deref() == Some(&session_id);
-                let is_spot = st.spotlight_session_id.as_deref() == Some(&session_id);
-                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
-                    sess.is_generating = true;
-                    sess.agent_status = AgentStatus::Thinking;
-                    if sess.turn_started_at.is_none() {
-                        sess.turn_started_at = Some(std::time::Instant::now());
-                    }
-                    let msg = ensure_streaming_assistant(sess);
-                    msg.thinking.push_str(&text);
+        BackendEvent::ReasoningDelta {
+            session_id,
+            turn,
+            text,
+        } => {
+            let Some((is_main, is_spot)) = apply_turn(&session_id, state, |sess| {
+                if !sess.accept_activity(turn) {
+                    return false;
                 }
-                (is_main, is_spot)
+                if !matches!(sess.agent_status, AgentStatus::Tool(_)) {
+                    sess.agent_status = AgentStatus::Thinking;
+                }
+                sess.turn_response().thinking.push_str(&text);
+                true
+            }) else {
+                return;
             };
             if is_main {
                 main_win.update_streaming_reasoning();
@@ -443,23 +406,24 @@ pub fn handle_backend_event(
         }
         BackendEvent::MessageInterim {
             session_id,
+            turn,
             text,
             already_streamed,
         } => {
-            let (is_main, is_spot) = {
-                let mut st = state.borrow_mut();
-                let is_main = st.main_session_id.as_deref() == Some(&session_id);
-                let is_spot = st.spotlight_session_id.as_deref() == Some(&session_id);
-                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
-                    let msg = ensure_streaming_assistant(sess);
-                    if !already_streamed && !text.is_empty() {
-                        if !msg.text.is_empty() && !msg.text.ends_with('\n') {
-                            msg.text.push_str("\n\n");
-                        }
-                        msg.text.push_str(&text);
-                    }
+            let Some((is_main, is_spot)) = apply_turn(&session_id, state, |sess| {
+                if !sess.accept_activity(turn) {
+                    return false;
                 }
-                (is_main, is_spot)
+                let msg = sess.turn_response();
+                if !already_streamed && !text.is_empty() {
+                    if !msg.text.is_empty() && !msg.text.ends_with('\n') {
+                        msg.text.push_str("\n\n");
+                    }
+                    msg.text.push_str(&text);
+                }
+                true
+            }) else {
+                return;
             };
             if is_main {
                 main_win.update_streaming_delta();
@@ -468,115 +432,25 @@ pub fn handle_backend_event(
                 spotlight.refresh_response();
             }
         }
-        BackendEvent::ToolGenerating { session_id, name } => {
-            let (is_main, is_spot) = {
-                let mut st = state.borrow_mut();
-                let is_main = st.main_session_id.as_deref() == Some(&session_id);
-                let is_spot = st.spotlight_session_id.as_deref() == Some(&session_id);
-                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
-                    sess.agent_status = AgentStatus::Tool(name);
-                }
-                (is_main, is_spot)
-            };
-            if is_main {
-                main_win.refresh_status_only();
-            }
-            if is_spot {
-                spotlight.refresh_status_only();
-            }
-        }
-        BackendEvent::ToolStart {
+        BackendEvent::ToolGenerating {
             session_id,
-            tool_id,
+            turn,
             name,
-            args_text,
-        } => {
-            let (is_main, is_spot) = {
-                let mut st = state.borrow_mut();
-                let is_main = st.main_session_id.as_deref() == Some(&session_id);
-                let is_spot = st.spotlight_session_id.as_deref() == Some(&session_id);
-                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
-                    sess.agent_status = AgentStatus::Tool(name.clone());
-                    let msg = ensure_streaming_assistant(sess);
-                    msg.tools.push(ToolCallItem {
-                        tool_id,
-                        name,
-                        args_text,
-                        result_text: None,
-                        status: ToolStatus::Running,
-                        duration_s: None,
-                    });
-                }
-                (is_main, is_spot)
-            };
-            if is_main {
-                main_win.refresh_chat();
-            }
-            if is_spot {
-                spotlight.refresh_response();
-            }
         }
-        BackendEvent::ToolComplete {
+        | BackendEvent::StatusUpdate {
             session_id,
-            tool_id,
-            name,
-            result_text,
-            is_error,
-            duration_s,
-        } => {
-            let (is_main, is_spot) = {
-                let mut st = state.borrow_mut();
-                let is_main = st.main_session_id.as_deref() == Some(&session_id);
-                let is_spot = st.spotlight_session_id.as_deref() == Some(&session_id);
-                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
-                    let msg = ensure_streaming_assistant(sess);
-                    if let Some(tc) = msg.tools.iter_mut().rev().find(|t| t.tool_id == tool_id) {
-                        tc.result_text = Some(result_text);
-                        tc.status = if is_error {
-                            ToolStatus::Error
-                        } else {
-                            ToolStatus::Done
-                        };
-                        tc.duration_s = duration_s;
-                    } else {
-                        msg.tools.push(ToolCallItem {
-                            tool_id,
-                            name,
-                            args_text: String::new(),
-                            result_text: Some(result_text),
-                            status: if is_error {
-                                ToolStatus::Error
-                            } else {
-                                ToolStatus::Done
-                            },
-                            duration_s,
-                        });
-                    }
-                }
-                (is_main, is_spot)
-            };
-            if is_main {
-                main_win.refresh_chat();
-            }
-            if is_spot {
-                spotlight.refresh_response();
-            }
-        }
-        BackendEvent::StatusUpdate {
-            session_id,
+            turn,
             kind: _,
-            text,
+            text: name,
         } => {
-            let (is_main, is_spot) = {
-                let mut st = state.borrow_mut();
-                let is_main = st.main_session_id.as_deref() == Some(&session_id);
-                let is_spot = st.spotlight_session_id.as_deref() == Some(&session_id);
-                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
-                    if !text.is_empty() {
-                        sess.agent_status = AgentStatus::Tool(text);
-                    }
+            let Some((is_main, is_spot)) = apply_turn(&session_id, state, |sess| {
+                if name.is_empty() || !sess.accepts_status(&turn) {
+                    return false;
                 }
-                (is_main, is_spot)
+                sess.agent_status = AgentStatus::Tool(name);
+                true
+            }) else {
+                return;
             };
             if is_main {
                 main_win.refresh_status_only();
@@ -584,6 +458,15 @@ pub fn handle_backend_event(
             if is_spot {
                 spotlight.refresh_status_only();
             }
+        }
+        BackendEvent::Tool {
+            session_id,
+            turn,
+            update,
+        } => {
+            change_turn(&session_id, state, main_win, spotlight, |sess| {
+                sess.update_tool(turn, update)
+            });
         }
         BackendEvent::Request(p) => {
             let session_id = p.key.session.clone();
@@ -607,9 +490,13 @@ pub fn handle_backend_event(
         }
         BackendEvent::RequestCancelled {
             session_id,
+            generation,
             request_id,
         } => {
             change_requests(&session_id, state, main_win, spotlight, |sess| {
+                if generation.is_some_and(|n| n != sess.execution_generation) {
+                    return false;
+                }
                 let before = sess.prompts.len();
                 sess.prompts.retain(|p| {
                     p.key.id != request_id
@@ -621,80 +508,31 @@ pub fn handle_backend_event(
         }
         BackendEvent::MessageComplete {
             session_id,
+            turn,
             text,
-            status: _,
             error,
         } => {
             let lang = crate::i18n::resolve_lang(&state.borrow().config.language);
-            let (is_main, is_spot) = {
-                let mut st = state.borrow_mut();
-                let is_main = st.main_session_id.as_deref() == Some(&session_id);
-                let is_spot = st.spotlight_session_id.as_deref() == Some(&session_id);
-                if let Some(sess) = st.live_sessions.get_mut(&session_id) {
-                    sess.is_generating = false;
-                    sess.agent_status = AgentStatus::Idle;
-                    if let Some(t0) = sess.turn_started_at.take() {
-                        sess.last_turn_duration_s = Some(t0.elapsed().as_secs_f64());
-                    }
-                    let msg = ensure_streaming_assistant(sess);
-                    if msg.text.trim().is_empty() && !text.trim().is_empty() {
-                        msg.text = text;
-                    }
-                    if let Some(err) = error {
-                        if !err.is_empty() {
-                            if !msg.text.is_empty() {
-                                msg.text.push_str("\n\n");
-                            }
-                            msg.text.push_str(&format!(
-                                "**{}:** {err}",
-                                crate::i18n::tr(lang, "error_prefix")
-                            ));
-                        }
-                    }
-                    msg.is_streaming = false;
-                }
-                (is_main, is_spot)
-            };
-            if is_main {
-                main_win.refresh_chat();
-            }
-            if is_spot {
-                spotlight.refresh_response();
-            }
+            change_turn(&session_id, state, main_win, spotlight, |sess| {
+                sess.finish_turn(turn, text, error, crate::i18n::tr(lang, "error_prefix"))
+            });
+        }
+        BackendEvent::PromptRejected {
+            session_id,
+            message,
+        } => {
+            change_turn(&session_id, state, main_win, spotlight, |sess| {
+                sess.reject_optimistic_turn();
+                true
+            });
+            show_backend_error(Some(session_id), &message, state, main_win, spotlight);
         }
         BackendEvent::BackendError {
             session_id,
             message,
         } => {
-            let lang = crate::i18n::resolve_lang(&state.borrow().config.language);
-            let (is_main, is_spot) = {
-                let mut st = state.borrow_mut();
-                let target_sid = session_id.or_else(|| st.main_session_id.clone());
-                let is_main = target_sid.as_deref() == st.main_session_id.as_deref();
-                let is_spot = target_sid.as_deref() == st.spotlight_session_id.as_deref();
-                if let Some(sid) = target_sid {
-                    if let Some(sess) = st.live_sessions.get_mut(&sid) {
-                        sess.is_generating = false;
-                        sess.agent_status = AgentStatus::Idle;
-                        let msg = ensure_streaming_assistant(sess);
-                        if !msg.text.is_empty() {
-                            msg.text.push_str("\n\n");
-                        }
-                        msg.text.push_str(&format!(
-                            "**{}:** {message}",
-                            crate::i18n::tr(lang, "error_prefix")
-                        ));
-                        msg.is_streaming = false;
-                    }
-                }
-                (is_main, is_spot)
-            };
-            if is_main {
-                main_win.refresh_chat();
-            }
-            if is_spot {
-                spotlight.refresh_response();
-            }
+            // Session/auth/management errors are not receipts for the active turn.
+            show_backend_error(session_id, &message, state, main_win, spotlight);
         }
         BackendEvent::ScreenshotCaptured { target, attachment } => match target {
             CaptureTarget::MainWindow => {
@@ -884,23 +722,60 @@ fn change_requests(
     }
 }
 
-fn ensure_streaming_assistant(sess: &mut SessionState) -> &mut ChatMessage {
-    let is_last_streaming = matches!(
-        sess.messages.last(),
-        Some(m) if m.role == MessageRole::Assistant && m.is_streaming
-    );
-    if !is_last_streaming {
-        sess.messages.push(ChatMessage {
-            id: uuid::Uuid::new_v4().to_string(),
-            role: MessageRole::Assistant,
-            text: String::new(),
-            thinking: String::new(),
-            thinking_duration_s: None,
-            tools: Vec::new(),
-            attachments: Vec::new(),
-            is_streaming: true,
-        });
+fn apply_turn(
+    id: &str,
+    state: &Rc<RefCell<AppState>>,
+    apply: impl FnOnce(&mut SessionState) -> bool,
+) -> Option<(bool, bool)> {
+    let mut st = state.borrow_mut();
+    // Events are ordered on the backend's one current transport. An
+    // instance/profile switch clears the sessions before opening that
+    // transport; buffered old events cannot act while it is connecting.
+    if st.connection != ConnectionStatus::Connected || !apply(st.live_sessions.get_mut(id)?) {
+        return None;
     }
-    sess.messages.last_mut().expect("just pushed")
+    Some((
+        st.main_session_id.as_deref() == Some(id),
+        st.spotlight_session_id.as_deref() == Some(id),
+    ))
+}
+
+fn change_turn(
+    id: &str,
+    state: &Rc<RefCell<AppState>>,
+    main: &main_window::MainWindow,
+    spotlight: &spotlight::SpotlightWindow,
+    apply: impl FnOnce(&mut SessionState) -> bool,
+) {
+    if let Some((in_chat, in_spot)) = apply_turn(id, state, apply) {
+        if in_chat {
+            main.refresh_chat();
+        }
+        if in_spot {
+            spotlight.refresh_response();
+        }
+    }
+}
+
+fn show_backend_error(
+    id: Option<String>,
+    message: &str,
+    state: &Rc<RefCell<AppState>>,
+    main: &main_window::MainWindow,
+    spotlight: &spotlight::SpotlightWindow,
+) {
+    let st = state.borrow();
+    if st.connection != ConnectionStatus::Connected {
+        return;
+    }
+    let in_chat = id.is_none() || st.main_session_id.as_ref() == id.as_ref();
+    let in_spot = id.is_some() && st.spotlight_session_id.as_ref() == id.as_ref();
+    drop(st);
+    if in_chat {
+        main.show_backend_notice(message);
+    }
+    if in_spot {
+        spotlight.notice(message);
+    }
 }
 mod artifacts;
