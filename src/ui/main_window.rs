@@ -1130,7 +1130,8 @@ impl MainWindow {
             self.inner.pending_attachments.borrow_mut().clear();
             self.refresh_attachments_strip();
             *self.inner.auto_scroll.borrow_mut() = true;
-            if let Some(lid) = self.inner.state.borrow().main_session_id.clone() {
+            let main_lid = self.inner.state.borrow().main_session_id.clone();
+            if let Some(lid) = main_lid {
                 {
                     let mut st = self.inner.state.borrow_mut();
                     if let Some(sess) = st.live_sessions.get_mut(&lid) {
