@@ -29,6 +29,7 @@ struct SpotlightInner {
     entry: gtk4::Entry,
     send_btn: gtk4::Button,
     screenshot_toggle: gtk4::ToggleButton,
+    copy_btn: gtk4::Button,
     open_main_btn: gtk4::Button,
     status_revealer: gtk4::Revealer,
     spinner: gtk4::Spinner,
@@ -39,6 +40,7 @@ struct SpotlightInner {
     pending_prompt_on_capture: RefCell<Option<String>>,
     capturing_screenshot: RefCell<bool>,
     expanded_cards: ExpandedCards,
+    last_answer: RefCell<Option<String>>,
     on_open_in_main: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
@@ -107,6 +109,13 @@ impl SpotlightWindow {
             .css_classes(["flat", "circular"])
             .build();
 
+        let copy_btn = gtk4::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text("Копировать ответ")
+            .css_classes(["flat", "circular"])
+            .visible(false)
+            .build();
+
         let open_main_btn = gtk4::Button::builder()
             .icon_name("go-next-symbolic")
             .tooltip_text("Открыть в окне")
@@ -118,6 +127,7 @@ impl SpotlightWindow {
         input_row.append(&entry);
         input_row.append(&send_btn);
         input_row.append(&screenshot_toggle);
+        input_row.append(&copy_btn);
         input_row.append(&open_main_btn);
         card.append(&input_row);
 
@@ -171,6 +181,7 @@ impl SpotlightWindow {
             entry,
             send_btn,
             screenshot_toggle,
+            copy_btn,
             open_main_btn,
             status_revealer,
             spinner,
@@ -181,6 +192,7 @@ impl SpotlightWindow {
             pending_prompt_on_capture: RefCell::new(None),
             capturing_screenshot: RefCell::new(false),
             expanded_cards: new_expanded_cards(),
+            last_answer: RefCell::new(None),
             on_open_in_main: RefCell::new(None),
         });
 
@@ -240,6 +252,23 @@ impl SpotlightWindow {
                 btn.remove_css_class("suggested-action");
             }
             sp_toggle.inner.entry.grab_focus();
+        });
+
+        let sp_copy = self.clone();
+        self.inner.copy_btn.connect_clicked(move |btn| {
+            let text = sp_copy.inner.last_answer.borrow().clone();
+            if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
+                if let Some(display) = gdk::Display::default() {
+                    display.clipboard().set_text(&text);
+                }
+                btn.set_icon_name("emblem-ok-symbolic");
+                btn.set_tooltip_text(Some("Скопировано"));
+                let btn_reset = btn.clone();
+                glib::timeout_add_seconds_local_once(2, move || {
+                    btn_reset.set_icon_name("edit-copy-symbolic");
+                    btn_reset.set_tooltip_text(Some("Копировать ответ"));
+                });
+            }
         });
 
         let sp_open = self.clone();
@@ -667,17 +696,23 @@ impl SpotlightWindow {
             // spotlight session is being created.
             if let Some(pending) = st.pending_spotlight_user_msg.as_ref() {
                 self.inner.open_main_btn.set_visible(false);
+                self.inner.copy_btn.set_visible(false);
+                *self.inner.last_answer.borrow_mut() = None;
                 self.inner.response_revealer.set_reveal_child(true);
                 self.append_user_bubble(pending);
             } else {
                 self.inner.response_revealer.set_reveal_child(false);
                 self.inner.open_main_btn.set_visible(false);
+                self.inner.copy_btn.set_visible(false);
+                *self.inner.last_answer.borrow_mut() = None;
             }
             return;
         };
         let Some(sess) = st.live_sessions.get(&sid) else {
             self.inner.response_revealer.set_reveal_child(false);
             self.inner.open_main_btn.set_visible(false);
+            self.inner.copy_btn.set_visible(false);
+            *self.inner.last_answer.borrow_mut() = None;
             return;
         };
 
@@ -705,6 +740,12 @@ impl SpotlightWindow {
                 .rev()
                 .find(|m| m.role == MessageRole::Assistant),
         };
+
+        let answer_text = last_assistant
+            .map(|m| m.text.trim().to_string())
+            .filter(|t| !t.is_empty());
+        self.inner.copy_btn.set_visible(answer_text.is_some());
+        *self.inner.last_answer.borrow_mut() = answer_text;
 
         if let Some(last_assistant) = last_assistant {
             let msg_key = format!("{sid}:{}", last_assistant.id);
