@@ -260,6 +260,75 @@ impl MainWindow {
 
         assert!(copied.take().is_empty());
         assert!(commands.try_recv().is_err());
+
+        // A direct, already-cached navigation also retires the focused
+        // Copy button and must leave focus in the persistent draft control.
+        self.state().borrow_mut().live_sessions.insert(
+            "tool-cached-fixture".into(),
+            crate::state::SessionState {
+                live_id: "tool-cached-fixture".into(),
+                stored_id: "tool-cached-fixture".into(),
+                ..Default::default()
+            },
+        );
+        action(&get_card(), "tool-disclosure").emit_clicked();
+        settle().await;
+        assert!(action(&get_card(), "tool-copy-output").grab_focus());
+        self.select_history("tool-cached-fixture");
+        settle().await;
+        assert_eq!(self.active_id().as_deref(), Some("tool-cached-fixture"));
+        assert!(self.inner.input_view.has_focus() && text().is_empty());
+        self.select_history(&session);
+        settle().await;
+        assert_eq!(text(), "fixture tool draft");
+        assert!(commands.try_recv().is_err());
+        self.state()
+            .borrow_mut()
+            .live_sessions
+            .remove("tool-cached-fixture");
+
+        // History closes its modal immediately; the gateway is allowed to
+        // reply before the close animation finishes. Reproduce the focus
+        // handoff from a focused tool Copy without retaining that widget.
+        assert!(action(&get_card(), "tool-copy-output").grab_focus());
+        desktop::Route::History.open(self);
+        settle().await;
+        let history = self.window.visible_dialog().expect("native History dialog");
+        let open_label = self.lang().t("Открыть чат", "Open chat", "Chat öffnen");
+        let open = children::<gtk4::Button>(&history)
+            .into_iter()
+            .find(|b| b.tooltip_text().as_deref() == Some(open_label))
+            .expect("synthetic chat history row");
+        open.emit_clicked();
+        let UiCommand::ResumeSession {
+            selection,
+            stored_id,
+            for_spotlight: false,
+        } = commands.try_recv().unwrap()
+        else {
+            panic!("no history request");
+        };
+        assert_eq!(stored_id, "tool-history-fixture");
+        event(BackendEvent::SessionResumed {
+            selection,
+            owner: self.api(),
+            live_id: "tool-history-fixture".into(),
+            stored_id,
+            title: "Fixture next chat".into(),
+            messages: vec![],
+            running: false,
+            for_spotlight: false,
+            execution_generation: 3,
+        });
+        settle().await;
+        assert_eq!(self.active_id().as_deref(), Some("tool-history-fixture"));
+        assert!(self.window.visible_dialog().is_none() && text().is_empty());
+        self.select_history(&session);
+        assert_eq!(text(), "fixture tool draft");
+        self.state()
+            .borrow_mut()
+            .live_sessions
+            .remove("tool-history-fixture");
         {
             let mut s = self.state().borrow_mut();
             s.config.appearance.ui_style = original_style;

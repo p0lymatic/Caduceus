@@ -1102,7 +1102,8 @@ impl SpotlightWindow {
 
         self.inner.stream.take();
         let box_ref = &self.inner.response_box;
-        let tool_focus = ToolFocus::capture(box_ref);
+        let tool_focus =
+            ToolFocus::park(box_ref, || self.inner.entry.grab_focus_without_selecting());
         while let Some(c) = box_ref.first_child() {
             box_ref.remove(&c);
         }

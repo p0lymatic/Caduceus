@@ -2842,6 +2842,7 @@ impl MainWindow {
 
         let container = &self.inner.messages_box;
         let clear = || {
+            let focus = ToolFocus::park(container, || self.inner.input_view.grab_focus());
             while let Some(c) = container.first_child() {
                 container.remove(&c);
             }
@@ -2849,12 +2850,13 @@ impl MainWindow {
             *self.inner.streaming_thinking_label.borrow_mut() = None;
 
             self.inner.last_chat_sig.borrow_mut().clear();
+            focus
         };
         let st = self.inner.state.borrow();
         let lang = resolve_lang(&st.config.language);
         let desktop = st.config.appearance.ui_style != "classic";
         let Some(sid) = st.main_session_id.clone() else {
-            clear();
+            let _ = clear();
             if desktop {
                 container.append(&sidebar::welcome(lang));
             }
@@ -2866,7 +2868,7 @@ impl MainWindow {
         *self.inner.last_rendered_session.borrow_mut() = Some(sid.clone());
 
         let Some(sess) = st.live_sessions.get(&sid) else {
-            clear();
+            let _ = clear();
             return;
         };
 
@@ -2909,12 +2911,7 @@ impl MainWindow {
             drop(st);
             return;
         }
-        let tool_focus = if !session_changed {
-            ToolFocus::capture(container)
-        } else {
-            None
-        };
-        clear();
+        let tool_focus = clear().filter(|_| !session_changed);
         *self.inner.last_chat_sig.borrow_mut() = sig;
 
         let msg_count = sess.messages.len();

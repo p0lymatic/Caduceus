@@ -275,6 +275,22 @@ impl ToolFocus {
         })
     }
 
+    /// Before unparenting a focused card, park focus on a persistent
+    /// control. GTK's scroller can otherwise snapshot the outgoing focus
+    /// target during the next frame, especially on fast session changes.
+    pub fn park(
+        container: &impl IsA<gtk4::Widget>,
+        focus_draft: impl FnOnce() -> bool,
+    ) -> Option<Self> {
+        let focused = Self::capture(container)?;
+        if !focus_draft() {
+            if let Some(root) = container.root() {
+                root.set_focus(None::<&gtk4::Widget>);
+            }
+        }
+        Some(focused)
+    }
+
     pub fn restore(&self, container: &impl IsA<gtk4::Widget>) {
         fn find(
             w: &gtk4::Widget,

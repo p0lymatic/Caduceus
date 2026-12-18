@@ -148,6 +148,9 @@ async fn mock(
         ("POST", "/api/sessions/import") => {
             json!({"ok":true,"imported":1,"imported_ids":[v["sessions"][0]["id"]]})
         }
+        ("GET", "/api/sessions") if fields.get("limit").is_some_and(|s|s=="50") => json!({"total":1,"sessions":[
+            {"id":"tool-history-fixture","title":"Fixture next chat","message_count":1,"source":"gui"}
+        ]}),
         ("GET", "/api/profiles/sessions") => json!({"total":2,"sessions":[
             {"id":"artifact-chat","title":"Подготовка релиза","profile":"default","started_at":1_777_789_000.0},
             {"id":"unavailable","title":"Недоступный чат","profile":"default","started_at":1_777_789_000.0}
