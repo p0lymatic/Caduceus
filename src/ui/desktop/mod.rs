@@ -15,6 +15,7 @@ mod center;
 mod history;
 pub(super) use history::choose_workspace;
 mod forms;
+mod import;
 use forms::Form;
 mod cron;
 mod messaging;
@@ -23,6 +24,7 @@ mod webhooks;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Route {
+    Import,
     Archive,
     Projects,
     History,
@@ -54,6 +56,7 @@ impl Route {
             Self::History => l.t("История и поиск", "History and search", "Verlauf und Suche"),
             Self::Projects => l.t("Проекты", "Projects", "Projekte"),
             Self::Archive => l.t("Архив", "Archive", "Archiv"),
+            Self::Import => l.t("Импорт чатов", "Import chats", "Chats importieren"),
             Self::Cron => l.t("Расписание", "Scheduled jobs", "Zeitpläne"),
             Self::Inbox => l.t("Входящие", "Inbox", "Posteingang"),
         }
@@ -73,6 +76,7 @@ impl Route {
             Self::History => "system-search-symbolic",
             Self::Projects => "folder-symbolic",
             Self::Archive => "folder-documents-symbolic",
+            Self::Import => "document-open-symbolic",
             Self::Cron => "alarm-symbolic",
             Self::Inbox => "mail-unread-symbolic",
         }
@@ -107,6 +111,7 @@ impl Route {
             Self::History => history::show(&page),
             Self::Projects => history::projects(&page),
             Self::Archive => history::archive(&page),
+            Self::Import => import::show(&page),
             Self::Cron => cron::jobs(&page),
             Self::Inbox => cron::inbox(&page),
         }
@@ -487,6 +492,7 @@ impl Page {
 }
 
 pub const ROUTES: &[Route] = &[
+    Route::Import,
     Route::Archive,
     Route::Projects,
     Route::History,

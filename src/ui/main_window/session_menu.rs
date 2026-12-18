@@ -113,7 +113,11 @@ impl MainWindow {
                     b.emit_clicked()
                 }
             });
-            for route in [desktop::Route::History, desktop::Route::Projects] {
+            for route in [
+                desktop::Route::History,
+                desktop::Route::Projects,
+                desktop::Route::Import,
+            ] {
                 let mw = self.clone();
                 menu.add(route.icon(), route.label(l), move || route.open(&mw))
             }

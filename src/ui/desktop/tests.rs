@@ -60,13 +60,21 @@ async fn mock(request: axum::extract::Request, requests: Requests) -> axum::Json
     let body = axum::body::to_bytes(request.into_body(), 1024 * 1024)
         .await
         .unwrap();
-    let v = serde_json::from_slice(&body).unwrap_or_default();
+    let v: Value = serde_json::from_slice(&body).unwrap_or_default();
     requests
         .lock()
         .unwrap()
-        .push((method.clone(), url.clone(), v));
+        .push((method.clone(), url.clone(), v.clone()));
     let route = url.split('?').next().unwrap();
     axum::Json(match (method.as_str(), route) {
+        ("GET", path) if path.ends_with("/mutation-snapshot") => {
+            let id = percent_encoding::percent_decode_str(path.split('/').nth(3).unwrap())
+                .decode_utf8_lossy();
+            json!({"session_id":id,"exists":false,"runtime_revision":0})
+        }
+        ("POST", "/api/sessions/import") => {
+            json!({"ok":true,"imported":1,"imported_ids":[v["sessions"][0]["id"]]})
+        }
         ("GET", "/api/messaging/platforms") => json!({"platforms":[
             {"id":"telegram","name":"Telegram","enabled":true,"configured":true,"state":"connected","env_vars":[
                 {"key":"TOKEN","is_password":true,"is_set":true,"prompt":"Bot token"},
@@ -113,6 +121,8 @@ fn desktop_workflows() {
         tokio::spawn(async move{while let Some(call)=rx.recv().await{
             rpc_calls.lock().unwrap().push(("RPC".to_string(),call.method.to_string(),call.params.clone()));
             let value=match call.method {
+                "session.foreign.list"=>json!({"host":"fixture","sessions":[{"id":"sample","source":"codex","label":"Codex","title":"Проверка релиза","turn_count":2,"cwd":"~/Caduceus","excerpt":"Что проверить перед релизом?","mtime":1797624210.0}]}),
+                "session.foreign.preview"=>json!({"truncated":false,"total":2,"messages":[{"role":"user","content":"Что проверить перед релизом?"},{"role":"assistant","content":"Проверь **обе темы** и переключение чатов."}]}),
                 "subagent.list"=>json!({"subagents":[{"subagent_id":"child","goal":"Run tests","model":"Hermes 4","accepting_steer":true}]}),
                 "subagent.steer"=>json!({"status":"queued"}),
                 "subagent.tail"=>json!({"available":true,"text":"fixture output"}),
@@ -214,6 +224,24 @@ fn desktop_workflows() {
             event(BackendEvent::RequestCancelled{session_id:"draft".into(),request_id:"b".into()});
             assert!(st.borrow().live_sessions["draft"].prompts.is_empty());
         }
+        Route::Import.open(&mw);
+        settle().await;
+        click(&mw.window().visible_dialog().unwrap(),"Предпросмотр");
+        settle().await;
+        shot(&mw,"import");
+        click(&mw.window().visible_dialog().unwrap(),"В новый чат");
+        settle().await;
+        let imported=requests.lock().unwrap().iter().find(|r|r.1.starts_with("/api/sessions/import")).unwrap().2.clone();
+        let row=&imported["sessions"][0];
+        assert_eq!(row["messages"].as_array().unwrap().len(),2);
+        assert!(row["cwd"].is_null() && row["source"]=="gui");
+        let mut opened=false;
+        while let Ok(command)=commands.try_recv(){
+            if let crate::state::UiCommand::ResumeSession{stored_id,..}=command{
+                opened|=row["id"]==stored_id;
+            }
+        }
+        assert!(opened && mw.window().visible_dialog().is_none());
         Route::Cron.open(&mw);
         settle().await;
         shot(&mw, "cron");
