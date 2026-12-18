@@ -343,9 +343,9 @@ impl ToolFocus {
         Some(focused)
     }
 
-    pub fn belongs_to(&self, tool_key: impl FnOnce(&str) -> bool) -> bool {
+    pub fn belongs_to(&self, excluding_group: &str, tool_key: impl FnOnce(&str) -> bool) -> bool {
         let key = self.key.as_str();
-        tool_key(key.strip_prefix("steps-").unwrap_or(key))
+        key != excluding_group && tool_key(key.strip_prefix("steps-").unwrap_or(key))
     }
 
     pub fn restore(&self, container: &impl IsA<gtk4::Widget>) {
@@ -366,11 +366,13 @@ impl ToolFocus {
             None
         }
         let matches_key = |key: &str| {
-            find(container.as_ref(), &|w| is_tool_disclosure(w) && w.widget_name() == key)
+            find(container.as_ref(), &|w| {
+                is_tool_disclosure(w) && w.widget_name() == key
+            })
         };
         if let Some(card) = matches_key(self.key.as_str()) {
-            if let Some(action) = find(&card, &|w| w.has_css_class(self.action))
-                .or_else(|| card.first_child())
+            if let Some(action) =
+                find(&card, &|w| w.has_css_class(self.action)).or_else(|| card.first_child())
             {
                 action.grab_focus();
             }

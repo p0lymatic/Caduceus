@@ -12,8 +12,21 @@ use std::rc::Rc;
 fn quiet(tool: &ToolCallItem) -> bool {
     tool.status == ToolStatus::Done
         && !tool.tool_id.is_empty()
-        && tool.result_text.as_deref().is_some_and(|s| !s.trim().is_empty())
-        && matches!(tool.name.as_str(), "read_file" | "search_files" | "skill_view" | "web_search" | "web_extract")
+        && matches!(
+            tool.name.as_str(),
+            "read_file" | "search_files" | "skill_view" | "web_search" | "web_extract"
+        )
+        && tool
+            .result_text
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+}
+
+fn groupable_message(msg: &ChatMessage) -> bool {
+    let history = msg.saved_row().is_some() || msg.id.starts_with("hist-");
+    // A cold tool-only shell can be synthesized from adjacent legacy tool
+    // rows. Without an assistant row of its own we cannot prove its boundary.
+    !history || !msg.text.trim().is_empty() || !msg.thinking.trim().is_empty()
 }
 
 fn run_at(tools: &[ToolCallItem], start: usize) -> Range<usize> {
@@ -57,15 +70,38 @@ pub(in crate::ui) struct ToolSteps<'a> {
 impl ToolSteps<'_> {
     pub fn append(self, row: &gtk4::Box) {
         let tools = &self.message.tools;
+        let can_group = groupable_message(self.message);
         let mut i = 0;
         while i < tools.len() {
-            let span = run_at(tools, i);
-            let anchor = ToolSource::new(self.state, ToolSurface::Chat, self.session, &self.message.id, i, &tools[i].tool_id);
+            let span = if can_group {
+                run_at(tools, i)
+            } else {
+                i..i + 1
+            };
+            let anchor = ToolSource::new(
+                self.state,
+                ToolSurface::Chat,
+                self.session,
+                &self.message.id,
+                i,
+                &tools[i].tool_id,
+            );
             let end = span.end;
             if span.len() > 1 {
-                row.append(&StepsSource { anchor, span }.build(self.lang, self.expanded, self.steps, self.previous_focus, tools));
+                row.append(&StepsSource { anchor, span }.build(
+                    self.lang,
+                    self.expanded,
+                    self.steps,
+                    self.previous_focus,
+                    tools,
+                ));
             } else {
-                row.append(&build_tool_card(&tools[i], self.lang, anchor, self.expanded));
+                row.append(&build_tool_card(
+                    &tools[i],
+                    self.lang,
+                    anchor,
+                    self.expanded,
+                ));
             }
             i = end;
         }
@@ -90,28 +126,40 @@ impl StepsSource {
     }
 
     fn body(&self, lang: ResolvedLang, expanded: &ExpandedCards) -> Option<gtk4::Box> {
-        self.anchor.with_current_message(|message| {
-            if !self.same_run(&message.tools) {
-                return None;
-            }
-            let body = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Vertical)
-                .spacing(4)
-                .css_classes(["tool-steps-body"])
-                .build();
-            for index in self.span.clone() {
-                let tool = &message.tools[index];
-                body.append(&build_tool_card(tool, lang, self.anchor.at(index, tool), expanded));
-            }
-            Some(body)
-        }).flatten()
+        self.anchor
+            .with_current_message(|message| {
+                if !groupable_message(message) || !self.same_run(&message.tools) {
+                    return None;
+                }
+                let body = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Vertical)
+                    .spacing(4)
+                    .css_classes(["tool-steps-body"])
+                    .build();
+                for index in self.span.clone() {
+                    let tool = &message.tools[index];
+                    body.append(&build_tool_card(
+                        tool,
+                        lang,
+                        self.anchor.at(index, tool),
+                        expanded,
+                    ));
+                }
+                Some(body)
+            })
+            .flatten()
     }
 
     fn contains_key(&self, tools: &[ToolCallItem], prefix: &str, key: &str) -> bool {
-        let Some((index, _)) = key.strip_prefix(prefix).and_then(|tail| tail.split_once(':')) else {
+        let Some((index, _)) = key
+            .strip_prefix(prefix)
+            .and_then(|tail| tail.split_once(':'))
+        else {
             return false;
         };
-        let Ok(index) = index.parse::<usize>() else { return false; };
+        let Ok(index) = index.parse::<usize>() else {
+            return false;
+        };
         self.span.contains(&index) && self.anchor.at(index, &tools[index]).key() == key
     }
 
@@ -129,7 +177,11 @@ impl StepsSource {
             .css_classes(["tool-card", "tool-steps"])
             .build();
         card.set_widget_name(&key);
-        let text = format!("{} · {}", lang.t("Шаги", "Steps", "Schritte"), self.span.len());
+        let text = format!(
+            "{} · {}",
+            lang.t("Шаги", "Steps", "Schritte"),
+            self.span.len()
+        );
         let header = gtk4::Button::builder()
             .tooltip_text(&text)
             .css_classes(["flat", "tool-card-header", "tool-steps-disclosure"])
@@ -142,13 +194,24 @@ impl StepsSource {
                 "Erfolgreiche Lese- und Suchaufrufe",
             )),
         ]);
-        let label = gtk4::Label::builder().label(&text).xalign(0.0).hexpand(true)
-            .css_classes(["tool-name"]).build();
-        let chevron = gtk4::Image::builder().icon_name("pan-end-symbolic")
-            .css_classes(["tool-chevron"]).build();
+        let label = gtk4::Label::builder()
+            .label(&text)
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["tool-name"])
+            .build();
+        let chevron = gtk4::Image::builder()
+            .icon_name("pan-end-symbolic")
+            .css_classes(["tool-chevron"])
+            .build();
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         row.append(&chevron);
-        row.append(&gtk4::Image::builder().icon_name("view-list-symbolic").css_classes(["tool-icon"]).build());
+        row.append(
+            &gtk4::Image::builder()
+                .icon_name("view-list-symbolic")
+                .css_classes(["tool-icon"])
+                .build(),
+        );
         row.append(&label);
         header.set_child(Some(&row));
         card.append(&header);
@@ -162,16 +225,21 @@ impl StepsSource {
         // If that tool was focused/open, keep it reachable on the already
         // in-progress inspection. This is separate from explicit Collapse.
         let prefix = self.anchor.key_prefix();
-        let preserve_focus = previous_focus.is_some_and(|focus| focus.belongs_to(
-            |key| self.contains_key(tools, &prefix, key)
-        ));
-        let open = preserve_focus || steps.get(&key).unwrap_or_else(|| {
-            expanded.borrow().iter().any(|k| self.contains_key(tools, &prefix, k))
+        let preserve_focus = previous_focus.is_some_and(|focus| {
+            focus.belongs_to(&key, |key| self.contains_key(tools, &prefix, key))
         });
-        let shown = open && self.body(lang, expanded).is_some_and(|body| {
-            rev.set_child(Some(&body));
-            true
-        });
+        let open = preserve_focus
+            || steps.get(&key).unwrap_or_else(|| {
+                expanded
+                    .borrow()
+                    .iter()
+                    .any(|k| self.contains_key(tools, &prefix, k))
+            });
+        let shown = open
+            && self.body(lang, expanded).is_some_and(|body| {
+                rev.set_child(Some(&body));
+                true
+            });
         if shown {
             steps.put(&key, true);
             chevron.add_css_class("expanded");
@@ -188,16 +256,24 @@ impl StepsSource {
         let expanded = expanded.clone();
         let rev_weak = rev.downgrade();
         header.connect_clicked(move |header| {
-            let Some(rev) = rev_weak.upgrade().filter(|_| header.is_mapped()) else { return; };
+            let Some(rev) = rev_weak.upgrade().filter(|_| header.is_mapped()) else {
+                return;
+            };
             let open = !rev.reveals_child();
             if open {
                 if let Some(body) = rev.child() {
-                    if !self.anchor.with_current_message(|m| self.same_run(&m.tools)).unwrap_or(false) {
+                    if !self
+                        .anchor
+                        .with_current_message(|m| groupable_message(m) && self.same_run(&m.tools))
+                        .unwrap_or(false)
+                    {
                         return;
                     }
                     body.set_sensitive(true);
                 } else {
-                    let Some(body) = self.body(lang, &expanded) else { return; };
+                    let Some(body) = self.body(lang, &expanded) else {
+                        return;
+                    };
                     rev.set_child(Some(&body));
                 }
                 chevron.add_css_class("expanded");
@@ -216,5 +292,137 @@ impl StepsSource {
             }
         });
         card
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(name: &str, status: ToolStatus, receipt: Option<&str>) -> ToolCallItem {
+        ToolCallItem {
+            tool_id: "stable-id".into(),
+            name: name.into(),
+            args_text: String::new(),
+            result_text: receipt.map(str::to_owned),
+            status,
+            duration_s: None,
+        }
+    }
+
+    #[test]
+    fn only_adjacent_explicit_safe_receipts_form_a_run() {
+        let yes = item("read_file", ToolStatus::Done, Some("result"));
+        let also = item("web_search", ToolStatus::Done, Some("result"));
+        let mut no_id = yes.clone();
+        no_id.tool_id.clear();
+        let tools = [
+            yes.clone(),
+            also.clone(),
+            item("read_file", ToolStatus::Running, None),
+            yes.clone(),
+            item("read_file", ToolStatus::Unknown, None),
+            yes.clone(),
+            item("read_file", ToolStatus::Unverified, Some("unproven")),
+            item("read_file", ToolStatus::Unverified, None),
+            item("read_file", ToolStatus::LegacyError, Some("legacy")),
+            item("read_file", ToolStatus::Error, Some("failed")),
+            item("read_file", ToolStatus::Done, None),
+            item("read_file", ToolStatus::Done, Some(" \n")),
+            item("write_file", ToolStatus::Done, Some("saved")),
+            item("clarify", ToolStatus::Done, Some("answer")),
+            item("terminal", ToolStatus::Done, Some("ok")),
+            item("wrapper_read_file", ToolStatus::Done, Some("ok")),
+            no_id,
+            yes,
+            also,
+        ];
+        let mut at = 0;
+        let mut runs = vec![];
+        while at < tools.len() {
+            let span = run_at(&tools, at);
+            at = span.end;
+            if span.len() > 1 {
+                runs.push(span);
+            }
+        }
+        assert_eq!(runs, [0..2, 17..19]);
+    }
+
+    #[test]
+    fn inferred_tool_only_history_is_not_a_confirmed_boundary() {
+        use crate::state::MessageRole::Assistant;
+        for id in ["hist-5", "message-7"] {
+            let mut item = ChatMessage::plain(id.into(), Assistant, String::new());
+            assert!(!groupable_message(&item));
+            item.thinking = "saved reasoning".into();
+            assert!(groupable_message(&item));
+        }
+        let live = ChatMessage::plain("current-viewer-turn".into(), Assistant, String::new());
+        assert!(groupable_message(&live));
+    }
+
+    #[test]
+    fn disclosure_identity_includes_its_origin_profile_session_and_assistant_row() {
+        let config = crate::config::Config::default();
+        let state = Rc::new(RefCell::new(AppState::new(config)));
+        let steps = StepDisclosures::default();
+        let anchor = |session, message| StepsSource {
+            anchor: ToolSource::new(&state, ToolSurface::Chat, session, message, 0, "same-tool"),
+            span: 0..2,
+        };
+        let old = anchor("same-live", "same-message").key();
+        steps.put(&old, true);
+        assert!(steps
+            .get(&anchor("different-live", "same-message").key())
+            .is_none());
+        assert!(steps
+            .get(&anchor("same-live", "different-message").key())
+            .is_none());
+        {
+            let mut s = state.borrow_mut();
+            let id = s.config.hermes.active_instance_id.clone();
+            let i = s
+                .config
+                .hermes
+                .instances
+                .iter_mut()
+                .find(|i| i.id == id)
+                .unwrap();
+            i.profile = "test-profile".into();
+        }
+        let other_profile = anchor("same-live", "same-message").key();
+        assert_ne!(other_profile, old);
+        assert!(steps.get(&other_profile).is_none());
+        {
+            let mut s = state.borrow_mut();
+            let id = s.config.hermes.active_instance_id.clone();
+            let i = s
+                .config
+                .hermes
+                .instances
+                .iter_mut()
+                .find(|i| i.id == id)
+                .unwrap();
+            i.ws_url = "ws://127.0.0.1:99/api/ws".into();
+        }
+        let other_host = anchor("same-live", "same-message").key();
+        assert_ne!(other_host, other_profile);
+        assert!(steps.get(&other_host).is_none());
+    }
+
+    #[test]
+    fn only_explicit_or_focus_retained_disclosures_are_bounded_by_identity() {
+        let steps = StepDisclosures::default();
+        assert_eq!(steps.get("unseen"), None);
+        steps.put("known", true);
+        steps.put("known", false);
+        assert_eq!(steps.get("known"), Some(false));
+        for n in 0..128 {
+            steps.put(&format!("other-{n}"), true);
+        }
+        assert_eq!(steps.0.borrow().len(), 128);
+        assert_eq!(steps.get("known"), None);
+        assert_eq!(steps.get("other-127"), Some(true));
     }
 }

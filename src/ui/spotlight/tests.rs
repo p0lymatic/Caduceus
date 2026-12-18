@@ -353,6 +353,46 @@ impl SpotlightWindow {
         ));
         settle().await;
         assert!(sp.window.is_mapped() && !copy_out.is_mapped() && rx.try_recv().is_err());
+        {
+            // The compact floating shell keeps ordinary tool cards rather
+            // than adding another level of keyboard disclosure.
+            let mut s = st.borrow_mut();
+            let tools = &mut s
+                .live_sessions
+                .get_mut("sample")
+                .unwrap()
+                .messages
+                .last_mut()
+                .unwrap()
+                .tools;
+            for name in ["read_file", "search_files"] {
+                tools.push(crate::state::ToolCallItem {
+                    tool_id: name.into(),
+                    name: name.into(),
+                    args_text: String::new(),
+                    result_text: Some("received".into()),
+                    status: crate::state::ToolStatus::Done,
+                    duration_s: None,
+                });
+            }
+        }
+        sp.refresh_response();
+        settle().await;
+        assert!(widgets::<gtk4::Box>(&sp.inner.response_box)
+            .iter()
+            .all(|w| !w.has_css_class("tool-steps")));
+        assert!(button(&sp.window, "read_file · Успешно").is_mapped());
+        assert!(button(&sp.window, "search_files · Успешно").is_mapped());
+        st.borrow_mut()
+            .live_sessions
+            .get_mut("sample")
+            .unwrap()
+            .messages
+            .last_mut()
+            .unwrap()
+            .tools
+            .truncate(1);
+        sp.refresh_response();
         assert!(gtk4::prelude::GtkWindowExt::focus(&sp.window)
             .is_some_and(|w| w.has_css_class("tool-disclosure")));
         st.borrow_mut()

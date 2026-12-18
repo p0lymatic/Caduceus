@@ -123,16 +123,20 @@ impl ToolSource {
         if active != Some(self.session.as_str()) {
             return None;
         }
-        let msg = state.live_sessions.get(&self.session)?
-            .messages.iter().find(|m| m.id == self.message)?;
+        let msg = state
+            .live_sessions
+            .get(&self.session)?
+            .messages
+            .iter()
+            .find(|m| m.id == self.message)?;
         let tool = msg.tools.get(self.index)?;
-        (tool.tool_id == self.id && msg.role == crate::state::MessageRole::Assistant).then(|| f(msg))
+        (tool.tool_id == self.id && msg.role == crate::state::MessageRole::Assistant)
+            .then(|| f(msg))
     }
 
     fn with_current_tool<R>(&self, f: impl FnOnce(&ToolCallItem) -> R) -> Option<R> {
         self.with_current_message(|msg| f(&msg.tools[self.index]))
     }
-
 }
 
 #[derive(Clone, Copy)]

@@ -5,6 +5,8 @@ mod message_actions;
 mod session_menu;
 mod sidebar;
 #[cfg(test)]
+mod steps_tests;
+#[cfg(test)]
 mod tool_tests;
 pub(super) mod workspace;
 use super::desktop;
@@ -21,8 +23,9 @@ use crate::ui::skills;
 use crate::ui::tools;
 use crate::ui::welcome;
 use crate::ui::widgets::{
-    attachment_thumbnail, build_thinking_card_with_label, collapse_focused_tool, new_expanded_cards,
-    tool_fingerprint, tool_signature, ExpandedCards, StepDisclosures, ToolFocus, ToolSteps,
+    attachment_thumbnail, build_thinking_card_with_label, collapse_focused_tool,
+    new_expanded_cards, tool_fingerprint, tool_signature, ExpandedCards, StepDisclosures,
+    ToolFocus, ToolSteps,
 };
 use base64::Engine;
 use chrono::{DateTime, Local, TimeZone};
@@ -3068,7 +3071,8 @@ impl MainWindow {
                         expanded: &self.inner.expanded_cards,
                         steps: &self.inner.step_disclosures,
                         previous_focus: tool_focus.as_ref(),
-                    }.append(&row);
+                    }
+                    .append(&row);
 
                     let body_box = gtk4::Box::builder()
                         .orientation(gtk4::Orientation::Vertical)

@@ -152,6 +152,16 @@ if the tool IDs match. This is not a full transcript replay engine: without
 a reliable owner and boundary, old untagged receipts cannot be assigned
 to a retired turn.
 
+Desktop and Classic can fold two or more adjacent, explicitly successful
+read/search steps with received output into one native “Steps · N” disclosure.
+Failure, active/unknown status, unverified history, empty or missing output,
+edits and request cards stay visible. Expanding creates the ordinary per-tool
+cards and retains their individual input/output and copy actions. Escape
+closes an inner card before the group. Spotlight keeps its flat, compact view.
+Groups never span assistant messages or infer a boundary for orphaned
+tool-only history. Caduceus stores text and tool rows separately, so this preserves the order of the stored tools, not an
+interleaving of text and calls that the local transcript doesn't record.
+
 ## Reproducing coverage
 
 Run `bash scripts/coverage.sh` (optionally followed by a report directory).
