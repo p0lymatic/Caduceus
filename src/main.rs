@@ -125,7 +125,8 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
 
 .model-picker-btn {{
     border-radius: 8px;
-    padding: 3px 8px;
+    min-height: 32px;
+    padding: 0 8px;
     font-size: 0.88em;
     opacity: 0.88;
     transition: background-color {anim} ease, opacity {anim} ease;
@@ -340,13 +341,20 @@ const BASE_CSS: &str = r#"
     background-color: @card_bg_color;
     border: 1px solid @borders;
     border-radius: 14px;
-    padding: 2px 5px;
+    padding: 4px 6px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
     transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
 .composer-box:focus-within {
     border-color: alpha(@accent_bg_color, 0.65);
-    box-shadow: 0 0 0 2px alpha(@accent_bg_color, 0.16);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 2px alpha(@accent_bg_color, 0.16);
+}
+
+.composer-toolbar .composer-icon-btn {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
 }
 
 .composer-box textview,
@@ -391,15 +399,25 @@ const BASE_CSS: &str = r#"
 }
 
 .attachment-chip {
-    background-color: @card_bg_color;
-    border: 1px solid @borders;
-    border-radius: 8px;
-    padding: 4px 8px;
+    background-color: alpha(@view_bg_color, 0.55);
+    border: 1px solid alpha(@borders, 0.9);
+    border-radius: 10px;
+    padding: 3px 4px;
 }
 
 .attachment-thumb {
-    border-radius: 8px;
-    border: 1px solid @borders;
+    border-radius: 6px;
+    border: 1px solid alpha(@borders, 0.8);
+}
+
+.attachment-name {
+    font-size: 0.88em;
+}
+
+.attachment-remove {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
 }
 
 window.transparent-window,

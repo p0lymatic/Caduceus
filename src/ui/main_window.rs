@@ -56,6 +56,7 @@ struct MainWindowInner {
     messages_scroll: gtk4::ScrolledWindow,
     auto_scroll: RefCell<bool>,
     attachments_strip: gtk4::Box,
+    attachments_scroll: gtk4::ScrolledWindow,
     pending_attachments: RefCell<Vec<Attachment>>,
     input_scroll: gtk4::ScrolledWindow,
     input_view: gtk4::TextView,
@@ -339,14 +340,17 @@ impl MainWindow {
         let attachments_strip = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(6)
-            .visible(false)
             .build();
         let attachments_scroll = gtk4::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk4::PolicyType::Automatic)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Never)
+            .margin_top(2)
+            .margin_start(2)
+            .margin_end(2)
+            .margin_bottom(2)
+            .visible(false)
             .child(&attachments_strip)
             .build();
-        composer_outer.append(&attachments_scroll);
 
         let (comp_max_h, show_model, show_timer, show_ctx) = {
             let st = state.borrow();
@@ -363,22 +367,23 @@ impl MainWindow {
             .spacing(2)
             .css_classes(["composer-box"])
             .build();
+        composer_box.append(&attachments_scroll);
 
         let add_menu_btn = gtk4::Button::builder()
             .icon_name("list-add-symbolic")
             .tooltip_text(tr(lang, "add"))
             .valign(gtk4::Align::Center)
-            .css_classes(["flat", "circular"])
+            .css_classes(["flat", "circular", "composer-icon-btn"])
             .build();
 
         let input_view = gtk4::TextView::builder()
             .wrap_mode(gtk4::WrapMode::WordChar)
             .accepts_tab(false)
             .hexpand(true)
-            .top_margin(2)
-            .bottom_margin(2)
-            .left_margin(6)
-            .right_margin(6)
+            .top_margin(3)
+            .bottom_margin(3)
+            .left_margin(8)
+            .right_margin(8)
             .build();
         // Placeholder is vertically centered in the input area, exactly
         // like the text line itself: the TextView uses symmetric 2px
@@ -389,7 +394,7 @@ impl MainWindow {
             .label(tr(lang, "message_placeholder"))
             .halign(gtk4::Align::Start)
             .valign(gtk4::Align::Center)
-            .margin_start(6)
+            .margin_start(8)
             .css_classes(["dim-label"])
             .can_target(false)
             .build();
@@ -401,7 +406,7 @@ impl MainWindow {
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
             .propagate_natural_height(true)
-            .min_content_height(22)
+            .min_content_height(24)
             .max_content_height(comp_max_h)
             .hexpand(true)
             .child(&input_overlay)
@@ -421,6 +426,7 @@ impl MainWindow {
         let model_btn = gtk4::Button::builder()
             .child(&model_btn_box)
             .valign(gtk4::Align::Center)
+            .tooltip_text(tr(lang, "select_model"))
             .visible(show_model)
             .css_classes(["flat", "model-picker-btn"])
             .build();
@@ -441,8 +447,8 @@ impl MainWindow {
         let context_ring = gtk4::DrawingArea::builder()
             .content_width(24)
             .content_height(24)
+            .halign(gtk4::Align::Center)
             .valign(gtk4::Align::Center)
-            .margin_end(4)
             .visible(show_ctx)
             .tooltip_text("0%")
             .build();
@@ -452,7 +458,12 @@ impl MainWindow {
             .tooltip_text(tr(lang, "send"))
             .valign(gtk4::Align::Center)
             .sensitive(false)
-            .css_classes(["suggested-action", "circular", "composer-send-btn"])
+            .css_classes([
+                "suggested-action",
+                "circular",
+                "composer-send-btn",
+                "composer-icon-btn",
+            ])
             .build();
 
         // Context ring lives in its own flat button next to the model
@@ -462,14 +473,14 @@ impl MainWindow {
             .child(&context_ring)
             .valign(gtk4::Align::Center)
             .visible(show_ctx)
-            .css_classes(["flat", "circular"])
+            .css_classes(["flat", "circular", "composer-icon-btn"])
             .tooltip_text("0%")
             .build();
 
         let composer_toolbar = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(4)
-            .margin_top(2)
+            .spacing(2)
+            .css_classes(["composer-toolbar"])
             .build();
         composer_toolbar.append(&add_menu_btn);
         composer_toolbar.append(&model_btn);
@@ -550,6 +561,7 @@ impl MainWindow {
             messages_scroll,
             auto_scroll: RefCell::new(true),
             attachments_strip,
+            attachments_scroll,
             pending_attachments: RefCell::new(Vec::new()),
             input_scroll,
             input_view,
@@ -1049,35 +1061,46 @@ impl MainWindow {
             strip.remove(&c);
         }
         let atts = self.inner.pending_attachments.borrow().clone();
-        strip.set_visible(!atts.is_empty());
+        self.inner.attachments_scroll.set_visible(!atts.is_empty());
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
 
         for att in atts {
             let chip = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Horizontal)
                 .spacing(6)
+                .valign(gtk4::Align::Center)
                 .css_classes(["attachment-chip"])
                 .build();
 
             if att.is_image {
-                if let Some(thumb) = attachment_thumbnail(&att.id, &att.raw_bytes, 36, 36) {
+                if let Some(thumb) = attachment_thumbnail(&att.id, &att.raw_bytes, 32, 32) {
                     chip.append(&thumb);
+                } else {
+                    let icon = gtk4::Image::from_icon_name("image-x-generic-symbolic");
+                    icon.set_pixel_size(18);
+                    chip.append(&icon);
                 }
             } else {
                 let icon = gtk4::Image::from_icon_name("text-x-generic-symbolic");
+                icon.set_pixel_size(18);
                 chip.append(&icon);
             }
 
             let lbl = gtk4::Label::builder()
                 .label(&att.name)
-                .max_width_chars(18)
+                .max_width_chars(20)
                 .ellipsize(gtk4::pango::EllipsizeMode::Middle)
+                .css_classes(["attachment-name"])
                 .build();
             chip.append(&lbl);
 
+            let rm_icon = gtk4::Image::from_icon_name("window-close-symbolic");
+            rm_icon.set_pixel_size(12);
             let rm_btn = gtk4::Button::builder()
-                .icon_name("window-close-symbolic")
-                .tooltip_text("Удалить")
-                .css_classes(["flat", "circular"])
+                .child(&rm_icon)
+                .tooltip_text(tr(lang, "delete"))
+                .valign(gtk4::Align::Center)
+                .css_classes(["flat", "circular", "attachment-remove"])
                 .build();
             let mw_rm = self.clone();
             let att_id = att.id.clone();
