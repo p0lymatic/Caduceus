@@ -205,30 +205,48 @@ pub fn build_tool_card(
         .css_classes(["tool-card-body"])
         .build();
 
-    if !tool.args_text.trim().is_empty() {
-        let args_lbl = gtk4::Label::builder()
-            .label(tool.args_text.trim())
-            .wrap(true)
-            .wrap_mode(gtk4::pango::WrapMode::WordChar)
-            .selectable(true)
-            .xalign(0.0)
-            .css_classes(["code-content"])
-            .build();
-        details.append(&args_lbl);
-    }
-
-    if let Some(res) = &tool.result_text {
-        if !res.trim().is_empty() {
-            let res_lbl = gtk4::Label::builder()
-                .label(res.trim())
-                .wrap(true)
-                .wrap_mode(gtk4::pango::WrapMode::WordChar)
-                .selectable(true)
-                .xalign(0.0)
-                .css_classes(["code-content"])
-                .build();
-            details.append(&res_lbl);
-        }
+    // Build the (potentially very large) detail labels only while the card is
+    // open. A closed GtkRevealer still participates in layout, so eagerly
+    // creating labels for every historical tool call made long chats take
+    // seconds to lay out on session switch.
+    let args_text = tool.args_text.trim().to_string();
+    let result_text = tool
+        .result_text
+        .as_deref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let populate_details = {
+        let details = details.clone();
+        Rc::new(move || {
+            while let Some(child) = details.first_child() {
+                details.remove(&child);
+            }
+            if !args_text.is_empty() {
+                let args_lbl = gtk4::Label::builder()
+                    .label(&args_text)
+                    .wrap(true)
+                    .wrap_mode(gtk4::pango::WrapMode::WordChar)
+                    .selectable(true)
+                    .xalign(0.0)
+                    .css_classes(["code-content"])
+                    .build();
+                details.append(&args_lbl);
+            }
+            if let Some(res) = &result_text {
+                let res_lbl = gtk4::Label::builder()
+                    .label(res)
+                    .wrap(true)
+                    .wrap_mode(gtk4::pango::WrapMode::WordChar)
+                    .selectable(true)
+                    .xalign(0.0)
+                    .css_classes(["code-content"])
+                    .build();
+                details.append(&res_lbl);
+            }
+        })
+    };
+    if is_open {
+        populate_details();
     }
 
     revealer.set_child(Some(&details));
@@ -238,15 +256,28 @@ pub fn build_tool_card(
     let chev_c = chevron.clone();
     let key_owned = key.to_string();
     let expanded_owned = expanded.clone();
+    let details_c = details.clone();
+    let populate_c = populate_details.clone();
     header_btn.connect_clicked(move |_| {
         let next = !rev_c.reveals_child();
-        rev_c.set_reveal_child(next);
         if next {
+            populate_c();
+            rev_c.set_reveal_child(true);
             chev_c.add_css_class("expanded");
             expanded_owned.borrow_mut().insert(key_owned.clone());
         } else {
+            rev_c.set_reveal_child(false);
             chev_c.remove_css_class("expanded");
             expanded_owned.borrow_mut().remove(&key_owned);
+            let rev_clear = rev_c.clone();
+            let details_clear = details_c.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(240), move || {
+                if !rev_clear.reveals_child() {
+                    while let Some(child) = details_clear.first_child() {
+                        details_clear.remove(&child);
+                    }
+                }
+            });
         }
     });
 
@@ -337,7 +368,11 @@ pub fn build_thinking_card_with_label(
         .xalign(0.0)
         .css_classes(["dim-label"])
         .build();
-    body.append(&t_lbl);
+    // Same lazy-body rule as tool cards: keep collapsed reasoning out of
+    // layout until the user opens the card.
+    if is_open {
+        body.append(&t_lbl);
+    }
     revealer.set_child(Some(&body));
     card.append(&revealer);
 
@@ -345,15 +380,32 @@ pub fn build_thinking_card_with_label(
     let chev_c = chevron.clone();
     let key_owned = key.to_string();
     let expanded_owned = expanded.clone();
+    let body_c = body.clone();
+    let lbl_c = t_lbl.clone();
     header_btn.connect_clicked(move |_| {
         let next = !rev_c.reveals_child();
-        rev_c.set_reveal_child(next);
         if next {
+            if lbl_c.parent().is_none() {
+                body_c.append(&lbl_c);
+            }
+            rev_c.set_reveal_child(true);
             chev_c.add_css_class("expanded");
             expanded_owned.borrow_mut().insert(key_owned.clone());
         } else {
+            rev_c.set_reveal_child(false);
             chev_c.remove_css_class("expanded");
             expanded_owned.borrow_mut().remove(&key_owned);
+            let rev_clear = rev_c.clone();
+            let lbl_clear = lbl_c.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(240), move || {
+                if !rev_clear.reveals_child() {
+                    if let Some(parent) = lbl_clear.parent() {
+                        if let Some(box_parent) = parent.downcast_ref::<gtk4::Box>() {
+                            box_parent.remove(&lbl_clear);
+                        }
+                    }
+                }
+            });
         }
     });
 
