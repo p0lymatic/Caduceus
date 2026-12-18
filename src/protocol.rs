@@ -1,5 +1,5 @@
 use crate::state::{
-    ChatMessage, ContextUsage, McpServerRow, MessageRole, PluginRow, ProviderOption,
+    ChatMessage, ContextUsage, FrameOrder, McpServerRow, MessageRole, PluginRow, ProviderOption,
     SessionSummary, SkillCategory, SkillSearchHit, SlashCommand, ToolCallItem, ToolUpdate,
     TurnStamp,
 };
@@ -107,6 +107,10 @@ pub enum GatewayEvent {
     SessionUsage {
         session_id: String,
         usage: ContextUsage,
+    },
+    SessionReplayGap {
+        session_id: String,
+        order: FrameOrder,
     },
     ToolGenerating {
         session_id: String,
@@ -306,6 +310,17 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
             generation: stamp()?.generation,
             request_id: payload["prompt_id"].as_str()?.to_owned(),
         }),
+        "session.replay_gap" if !sid.is_empty() => {
+            let epoch = payload["replay_epoch"]
+                .as_str()
+                .filter(|s| !s.is_empty())?
+                .to_owned();
+            let seq = payload["latest_seq"].as_u64()?;
+            Some(GatewayEvent::SessionReplayGap {
+                session_id: sid,
+                order: FrameOrder { epoch, seq },
+            })
+        }
         "gateway.ready" => Some(GatewayEvent::GatewayReady),
         "message.start" if !sid.is_empty() && (payload.is_null() || payload.is_object()) => {
             let turn = stamp()?;

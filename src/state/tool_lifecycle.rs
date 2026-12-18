@@ -1,6 +1,6 @@
 //! Track the tool receipts of the current response, not globally by tool id.
 use super::{AgentStatus, ChatMessage, MessageRole, SessionState, ToolCallItem, ToolStatus};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
 #[derive(Clone, Debug, Default)]
@@ -91,7 +91,47 @@ pub struct ToolTurn {
     stamp: TurnStamp,
     phase: Phase,
     response_id: Option<String>,
-    completions: HashMap<String, FrameOrder>,
+    receipts: ReceiptOrder,
+}
+
+#[derive(Debug, Default)]
+struct ReceiptOrder {
+    epoch: Option<String>,
+    retired: VecDeque<String>,
+    orders: HashMap<String, u64>,
+}
+
+impl ReceiptOrder {
+    fn observe_epoch(&mut self, epoch: &str) -> bool {
+        if self.epoch.as_deref() == Some(epoch) {
+            return true;
+        }
+        if self.retired.iter().any(|old| old == epoch) {
+            return false;
+        }
+        if let Some(old) = self.epoch.replace(epoch.to_owned()) {
+            self.retired.push_back(old);
+            if self.retired.len() > 16 {
+                self.retired.pop_front();
+            }
+            self.orders.clear();
+        }
+        true
+    }
+
+    fn accept(&mut self, id: &str, order: &FrameOrder) -> bool {
+        if !self.observe_epoch(&order.epoch)
+            || self.orders.get(id).is_some_and(|seq| *seq >= order.seq)
+        {
+            return false;
+        }
+        self.orders.insert(id.to_owned(), order.seq);
+        true
+    }
+
+    fn gap(&mut self, order: &FrameOrder) -> bool {
+        self.observe_epoch(&order.epoch) && self.orders.values().all(|seq| *seq <= order.seq)
+    }
 }
 
 impl SessionState {
@@ -290,20 +330,11 @@ impl SessionState {
             order: Some(order), ..
         } = &update.phase
         {
-            if !update.id.is_empty() {
-                if self
-                    .tool_turn
-                    .completions
-                    .get(&update.id)
-                    .is_some_and(|prior| prior.epoch == order.epoch && prior.seq >= order.seq)
-                {
-                    return false;
-                }
-                if active || found.is_some() {
-                    self.tool_turn
-                        .completions
-                        .insert(update.id.clone(), order.clone());
-                }
+            if !update.id.is_empty()
+                && (active || found.is_some())
+                && !self.tool_turn.receipts.accept(&update.id, order)
+            {
+                return false;
             }
         }
 
@@ -414,6 +445,14 @@ impl SessionState {
         self.tool_turn.phase = phase;
         self.is_generating = false;
         self.agent_status = AgentStatus::Idle;
+    }
+
+    pub fn lose_subscription(&mut self, order: FrameOrder) -> bool {
+        if !self.is_generating || !self.tool_turn.receipts.gap(&order) {
+            return false;
+        }
+        self.lose_turn();
+        true
     }
 
     pub fn lose_turn(&mut self) {
@@ -642,6 +681,58 @@ mod tests {
             s.messages[0].tools[1].result_text.as_deref(),
             Some("original")
         );
+    }
+
+    #[test]
+    fn retired_receipt_epoch_cannot_overwrite_and_a_live_gap_only_marks_unknown() {
+        let mut s = SessionState {
+            execution_generation: 4,
+            ..Default::default()
+        };
+        let t = stamp(4, "A");
+        assert!(s.start_turn(t.clone(), None));
+        assert!(s.update_tool(t.clone(), tool("pending", ToolPhase::Started)));
+        let received = |epoch: &str, seq, value: &str| {
+            tool(
+                "result",
+                ToolPhase::Completed {
+                    status: ToolStatus::Unverified,
+                    receipt: Some(value.into()),
+                    duration_s: None,
+                    order: Some(FrameOrder {
+                        epoch: epoch.into(),
+                        seq,
+                    }),
+                },
+            )
+        };
+        assert!(s.update_tool(t.clone(), received("A", 20, "first")));
+        assert!(s.update_tool(t.clone(), received("B", 2, "current")));
+        // The earlier epoch may deliver a frame with a number we never
+        // saw; neither that nor a stale gap can supersede the latest epoch.
+        assert!(!s.update_tool(t.clone(), received("A", 21, "retired")));
+        assert!(!s.lose_subscription(FrameOrder {
+            epoch: "A".into(),
+            seq: 25
+        }));
+        assert!(!s.lose_subscription(FrameOrder {
+            epoch: "B".into(),
+            seq: 1
+        }));
+        assert!(s.is_generating);
+        assert!(s.lose_subscription(FrameOrder {
+            epoch: "B".into(),
+            seq: 3
+        }));
+        assert!(!s.is_generating);
+        assert_eq!(s.messages[0].tools[0].status, ToolStatus::Unknown);
+        assert_eq!(
+            s.messages[0].tools[1].result_text.as_deref(),
+            Some("current")
+        );
+        assert!(!s.update_tool(t.clone(), tool("pending", ToolPhase::Started)));
+        assert!(finish(&mut s, t));
+        assert_eq!(s.messages[0].tools[0].status, ToolStatus::Unverified);
     }
 
     #[test]

@@ -432,6 +432,13 @@ pub fn handle_backend_event(
                 spotlight.refresh_response();
             }
         }
+        BackendEvent::SessionReplayGap { session_id, order } => {
+            // The socket can stay healthy after loss of this one
+            // subscription. Do not start a new turn or claim completion.
+            change_turn(&session_id, state, main_win, spotlight, |sess| {
+                sess.lose_subscription(order)
+            });
+        }
         BackendEvent::ToolGenerating {
             session_id,
             turn,

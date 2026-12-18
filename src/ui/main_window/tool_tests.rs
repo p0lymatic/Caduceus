@@ -598,23 +598,48 @@ impl MainWindow {
                 json!({"tool_id":"same","name":name}),
             );
             assert!(self.inner.agent_spinner.is_spinning());
-            event(BackendEvent::ConnectionChanged(
-                ConnectionStatus::Disconnected,
-            ));
-            assert!(label(&buttons(&name), unknown));
-            assert!(!self.inner.agent_spinner.is_spinning());
-            dispatch(
-                "tool.complete",
-                g,
-                &name,
-                session,
-                json!({"tool_id":"same","is_error":false,"result":"discard offline"}),
-            );
-            event(BackendEvent::ConnectionChanged(ConnectionStatus::Connected));
-            assert!(
-                label(&buttons(&name), unknown),
-                "connection alone does not prove a verdict"
-            );
+            if lang == "de" {
+                let gap = |sid: &str| {
+                    let wire = json!({"method":"event","params":{"session_id":sid,
+                        "type":"session.replay_gap","payload":{"replay_epoch":"native-ring","latest_seq":32}}});
+                    let IncomingFrame::Event(GatewayEvent::SessionReplayGap { session_id, order }) =
+                        protocol::parse_frame_value(wire)
+                    else {
+                        panic!("native gap fixture not parsed")
+                    };
+                    event(BackendEvent::SessionReplayGap { session_id, order });
+                };
+                gap("unrelated-chat");
+                assert!(self.inner.agent_spinner.is_spinning());
+                gap(session);
+                assert!(label(&buttons(&name), unknown));
+                assert_eq!(
+                    self.state().borrow().connection,
+                    ConnectionStatus::Connected
+                );
+                assert!(
+                    commands.try_recv().is_err(),
+                    "loss of subscription never triggers a new read or send"
+                );
+            } else {
+                event(BackendEvent::ConnectionChanged(
+                    ConnectionStatus::Disconnected,
+                ));
+                assert!(label(&buttons(&name), unknown));
+                assert!(!self.inner.agent_spinner.is_spinning());
+                dispatch(
+                    "tool.complete",
+                    g,
+                    &name,
+                    session,
+                    json!({"tool_id":"same","is_error":false,"result":"discard offline"}),
+                );
+                event(BackendEvent::ConnectionChanged(ConnectionStatus::Connected));
+                assert!(
+                    label(&buttons(&name), unknown),
+                    "connection alone does not prove a verdict"
+                );
+            }
             assert!(!self.inner.agent_spinner.is_spinning());
             for cmd in std::iter::from_fn(|| commands.try_recv().ok()) {
                 assert!(matches!(

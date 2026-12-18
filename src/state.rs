@@ -306,6 +306,10 @@ pub enum BackendEvent {
         text: String,
         already_streamed: bool,
     },
+    SessionReplayGap {
+        session_id: String,
+        order: FrameOrder,
+    },
     ToolGenerating {
         session_id: String,
         turn: TurnStamp,

@@ -1682,6 +1682,9 @@ async fn handle_incoming_frame(
                 GatewayEvent::SessionUsage { session_id, usage } => {
                     Some(BackendEvent::UsageUpdated { session_id, usage })
                 }
+                GatewayEvent::SessionReplayGap { session_id, order } => {
+                    Some(BackendEvent::SessionReplayGap { session_id, order })
+                }
                 GatewayEvent::ToolGenerating {
                     session_id,
                     turn,

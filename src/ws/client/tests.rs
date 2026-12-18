@@ -389,6 +389,9 @@ async fn wire_tool_verdict_fences_and_stop_ack_remain_distinct() {
                 text,
                 error,
             } if session_id == "fixture" => return s.finish_turn(turn, text, error, "Error"),
+            BackendEvent::SessionReplayGap { session_id, order } if session_id == "fixture" => {
+                return s.lose_subscription(order)
+            }
             _ => {}
         }
         false
@@ -541,6 +544,39 @@ async fn wire_tool_verdict_fences_and_stop_ack_remain_distinct() {
     assert!(!sess.is_generating);
     assert_eq!(sess.messages[0].tools[1].status, ToolStatus::Unverified);
     assert_eq!(sess.messages[0].tools[1].result_text, None);
+    let gap = |sid: &str| {
+        json!({"method":"event","params":{"session_id":sid,"type":"session.replay_gap",
+        "payload":{"replay_epoch":"owner-ring","latest_seq":102}}})
+    };
+    server
+        .send(send(vec![
+            wire("message.start", 5, "next", "fixture", json!({})),
+            wire(
+                "tool.start",
+                5,
+                "next",
+                "fixture",
+                json!({"name":"pending","tool_id":"dupe"}),
+            ),
+            gap("other"),
+            gap("fixture"),
+        ]))
+        .await
+        .unwrap();
+    loop {
+        let ev = event_timeout().await;
+        if matches!(&ev,BackendEvent::SessionReplayGap{session_id,..} if session_id=="other") {
+            assert!(
+                sess.is_generating,
+                "gap in another session cannot retire this one"
+            );
+        }
+        if apply(&mut sess, ev) {
+            break;
+        }
+    }
+    assert_eq!(sess.messages[1].tools[0].status, ToolStatus::Unknown);
+    assert!(!sess.is_generating);
     server.close(None).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), task)
         .await

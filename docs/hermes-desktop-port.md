@@ -140,8 +140,10 @@ A summary is not a receipt. Empty received text and absent output are
 different; the app never fills the gap by reading raw input or output. A
 matching terminal turn retires its outstanding spinners without asserting
 that those tools succeeded or failed. Stop, RPC acknowledgments and unrelated
-errors do not settle calls. A disconnected running call has unknown status
-until a correlatable receipt/terminal event or an explicit history refresh.
+errors do not settle calls. On a disconnected transport or a lost session
+subscription the call's status is unknown until a correlatable terminal
+event, receipt, or explicit history refresh. The gap does not trigger a replay
+or prompt submission.
 
 Within the current response, a stable tool ID updates that card in place;
 a repeated start cannot reopen a settled card, and partial replays cannot
