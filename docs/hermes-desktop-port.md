@@ -34,6 +34,35 @@ links are opened only on explicit request; HTML/SVG/code previews use source
 text rather than executing untrusted content. Changes are pinned to the
 gateway connection and profile from which the view was opened.
 
+## Transcript ownership and message actions
+
+Hermes can store its background process reports as model-facing user turns.
+Caduceus displays the gateway’s typed notices as separate, plain-text cards
+in Desktop, Classic and Spotlight. Untyped historical process reports need the
+complete gateway envelope, real process ID shape and exact provenance footer;
+a quoted headline, standalone footer or ordinary foreign transcript is not
+machine provenance. A byte-for-byte pasted old envelope with no author metadata
+cannot be distinguished on the old wire. This rule affects presentation, not
+permissions or tool execution. Opening details does not run code or follow URLs.
+
+Settled user and assistant text can be copied without reasoning, logs or metadata.
+Message-level branching requires a positive durable row ID and a gateway with
+revision-checked mutations. It includes the selected message in a new child and
+does not edit, replay or resubmit the parent. Synthetic notices and streaming
+messages are never branch targets.
+
+## Reproducing coverage
+
+Run `bash scripts/coverage.sh` (optionally followed by a report directory).
+It instruments only Caduceus and runs unit tests plus real GTK workflows against
+fixtures on private D-Bus/Wayland, then writes a file-by-file report, LLVM
+summary JSON and LCOV. Requires Mutter, GTK/libadwaita development libraries,
+Python 3 and matching `llvm-cov`/`llvm-profdata` (`rustup component add
+llvm-tools-preview` or compatible system LLVM). No external provider, mic, or
+real gateway is required. Live-gateway checks remain opt-in. Totals include
+compiled test code under `src/`: line coverage is **not** feature parity.
+The same report is an artifact of the GitHub workflow for `overhaul`.
+
 ## Not yet equivalent to upstream
 
 - Full provider onboarding/OAuth and every Skills/Plugins catalog install/update flow.

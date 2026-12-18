@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, overhaul]
   pull_request:
 
 jobs:
@@ -15,12 +15,12 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config mutter dbus-daemon libgl1-mesa-dri
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: rustfmt, clippy, llvm-tools-preview
 
       - name: Cache cargo registry and build
         uses: Swatinem/rust-cache@v2
@@ -29,7 +29,17 @@ jobs:
         run: cargo fmt --check
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Tests
-        run: cargo test
+      - name: Unit and private Wayland tests with LLVM coverage
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "1"
+        run: bash scripts/coverage.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: caduceus-coverage
+          path: target/coverage-report/
+          if-no-files-found: error
