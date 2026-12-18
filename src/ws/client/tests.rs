@@ -166,3 +166,146 @@ async fn disposable_gateway() {
     }
     worker.abort();
 }
+
+/// Real client loop and WebSocket framing over an in-memory duplex; no installed
+/// gateway, HTTP server, accounts or provider. Record every outgoing method.
+#[tokio::test]
+async fn wire_resume_scopes_projects_dedupes_and_never_resubmits() {
+    use crate::state::MessageRole;
+    use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+    let (a, b) = tokio::io::duplex(128 * 1024);
+    let sock = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+    let mut server = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+    let (cmd, rx) = async_channel::unbounded();
+    let (events, mut_events) = async_channel::unbounded();
+    let (tx, rpc_rx) = mpsc::channel(16);
+    let owner = Api::new("ws://127.0.0.1:9/api/ws", false, None, "demo", tx).unwrap();
+    let task = tokio::spawn(async move {
+        handle_connection(
+            sock,
+            &mut Config::default(),
+            false,
+            &rx,
+            &events,
+            rpc_rx,
+            Some(owner),
+        )
+        .await
+    });
+    let resume = |id: &str| UiCommand::ResumeSession {
+        stored_id: id.into(),
+        for_spotlight: false,
+    };
+    cmd.send(resume("previous")).await.unwrap();
+    cmd.send(resume("selected")).await.unwrap();
+    let mut pending = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5),async {
+        while pending.len()<2 {
+            let frame=server.next().await.unwrap().unwrap();let req:Value=serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            let method=req["method"].as_str().unwrap();
+            assert!(!matches!(method,"prompt.submit"|"session.steer"));
+            if method=="session.resume" {pending.push(req["id"].clone());}
+            else {server.send(Message::Text(json!({"jsonrpc":"2.0","id":req["id"],"result":{"sessions":[],"servers":[],"plugins":[]}}).to_string().into())).await.unwrap();}
+        }
+    }).await.unwrap();
+    let snapshot = |id: &Value, name: &str, g: u64| json!({"jsonrpc":"2.0","id":id,"result":{"session_id":format!("live-{name}"),"resumed":name,"profile":"demo","execution_generation":g,"running":true,"messages":[{"row_id":5,"role":"user","text":"asked"}],"inflight":{"user":"asked","assistant":"part","streaming":true}}});
+    for frame in [
+        snapshot(&pending[1], "selected", 2),
+        snapshot(&pending[0], "previous", 1),
+        snapshot(&pending[1], "selected", 2),
+    ] {
+        server
+            .send(Message::Text(frame.to_string().into()))
+            .await
+            .unwrap();
+    }
+    let first = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let e = mut_events.recv().await.unwrap();
+            if matches!(e, BackendEvent::SessionResumed { .. }) {
+                break e;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    cmd.send(resume("next")).await.unwrap();
+    let req: Value = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let msg = server.next().await.unwrap().unwrap();
+            let r: Value = serde_json::from_str(msg.to_text().unwrap()).unwrap();
+            assert_ne!(r["method"], "prompt.submit");
+            if r["method"] == "session.resume" {
+                break r;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let mut foreign = snapshot(&req["id"], "next", 3);
+    foreign["result"]["profile"] = json!("other");
+    server
+        .send(Message::Text(foreign.to_string().into()))
+        .await
+        .unwrap();
+    server.close(None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut resumed = 0;
+    let mut refused = false;
+    for ev in std::iter::once(first).chain(std::iter::from_fn(|| mut_events.try_recv().ok())) {
+        match ev {
+            BackendEvent::SessionResumed {
+                live_id,
+                stored_id,
+                messages,
+                owner,
+                ..
+            } => {
+                assert_eq!(
+                    (live_id.as_str(), stored_id.as_str()),
+                    ("live-selected", "selected")
+                );
+                assert_eq!(owner.unwrap().profile, "demo");
+                assert_eq!(messages.len(), 2);
+                assert_eq!(messages[0].role, MessageRole::User);
+                assert_eq!(messages[1].text, "part");
+                assert!(messages[1].is_streaming);
+                resumed += 1;
+            }
+            BackendEvent::ManagementError(_) => refused = true,
+            _ => {}
+        }
+    }
+    assert_eq!(resumed, 1);
+    assert!(refused);
+    assert!(resume_identity(
+        &json!({"session_id":"bad","resumed":"s","stored_session_id":"other"}),
+        "s",
+        None
+    )
+    .is_none());
+}
+
+#[test]
+fn canonical_tip_needs_verified_lineage_not_just_a_different_live_handle() {
+    let snapshot = json!({"session_id":"root","stored_session_id":"root","profile":"default"});
+    assert!(resume_identity(&snapshot, "tip", Some("default")).is_none());
+    assert_eq!(
+        resume_owners(&snapshot, "tip", Some("default")),
+        Some(("root", "root"))
+    );
+    assert!(resume_owners(&snapshot, "tip", Some("other")).is_none());
+    let proof =
+        json!({"requested_session_id":"root","session_id":"newest","path":["root","tip","newest"]});
+    assert!(lineage_proves("root", "tip", &proof));
+    assert!(!lineage_proves("root", "unrelated", &proof));
+    assert!(!lineage_proves("other", "tip", &proof));
+    assert!(!lineage_proves(
+        "root",
+        "tip",
+        &json!({"requested_session_id":"root","session_id":"other","path":["root","tip"]})
+    ));
+}

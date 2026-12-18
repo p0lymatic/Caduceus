@@ -248,6 +248,7 @@ pub enum BackendEvent {
         execution_generation: u64,
     },
     SessionResumed {
+        owner: Option<crate::desktop_api::Api>,
         live_id: String,
         stored_id: String,
         title: String,

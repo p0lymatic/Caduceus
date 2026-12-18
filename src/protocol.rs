@@ -577,37 +577,38 @@ pub fn parse_session_list(result: &Value) -> Vec<SessionSummary> {
 /// content either as a plain string or as an array of content parts
 /// (`[{"type":"text","text":"..."}]`); the latter used to parse to an
 /// empty string, which made user messages render as empty bubbles.
-pub fn extract_content_text(row: &Value) -> String {
-    fn value_text(v: &Value) -> String {
-        match v {
-            Value::String(s) => s.clone(),
-            Value::Array(parts) => {
-                let mut out = String::new();
-                for part in parts {
-                    out.push_str(&value_text(part));
-                }
-                out
+fn value_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => {
+            let mut out = String::new();
+            for part in parts {
+                out.push_str(&value_text(part));
             }
-            Value::Object(_) => {
-                for key in ["text", "content", "value"] {
-                    if let Some(inner) = v.get(key) {
-                        let t = value_text(inner);
-                        if !t.is_empty() {
-                            return t;
-                        }
+            out
+        }
+        Value::Object(_) => {
+            for key in ["text", "content", "value"] {
+                if let Some(inner) = v.get(key) {
+                    let t = value_text(inner);
+                    if !t.is_empty() {
+                        return t;
                     }
                 }
-                String::new()
             }
-            _ => String::new(),
+            String::new()
         }
+        _ => String::new(),
     }
+}
 
-    // A display projection (including an explicitly empty one) overrides
-    // model-facing text; falling back could expose hidden prompt context.
-    if let Some(v) = row.get("display_content") {
-        return value_text(v);
-    }
+pub fn extract_content_text(row: &Value) -> String {
+    // Even an empty display projection is authoritative.
+    row.get("display_content")
+        .map(value_text)
+        .unwrap_or_else(|| raw_content_text(row))
+}
+pub(super) fn raw_content_text(row: &Value) -> String {
     for key in ["text", "content", "message"] {
         if let Some(v) = row.get(key) {
             let t = value_text(v);
@@ -631,8 +632,9 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
             .unwrap_or("assistant");
         let text = extract_content_text(row);
         let reasoning = row
-            .get("reasoning")
-            .and_then(|v| v.as_str())
+            .get("display_reasoning")
+            .or_else(|| row.get("reasoning"))
+            .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
 

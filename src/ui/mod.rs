@@ -229,6 +229,7 @@ pub fn handle_backend_event(
             }
         }
         BackendEvent::SessionResumed {
+            owner,
             live_id,
             stored_id,
             title,
@@ -239,6 +240,21 @@ pub fn handle_backend_event(
         } => {
             {
                 let mut st = state.borrow_mut();
+                if owner.as_ref().is_some_and(|o| {
+                    !st.desktop_api.as_ref().is_some_and(|a| {
+                        a.is_active() && a.same_connection(o) && a.profile == o.profile
+                    })
+                }) {
+                    return;
+                }
+                if execution_generation > 0
+                    && st.live_sessions.get(&live_id).is_some_and(|old| {
+                        old.stored_id == stored_id
+                            && old.execution_generation > execution_generation
+                    })
+                {
+                    return;
+                }
                 st.live_sessions.insert(
                     live_id.clone(),
                     SessionState {

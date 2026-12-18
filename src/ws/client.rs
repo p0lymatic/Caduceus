@@ -17,7 +17,7 @@ use crate::protocol::{
 use crate::screenshot;
 use crate::state::{Attachment, BackendEvent, ConnectionStatus, UiCommand};
 use futures_util::{SinkExt, StreamExt};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -57,6 +57,8 @@ enum PendingRpc {
     },
     SessionResume {
         for_spotlight: bool,
+        requested: String,
+        owner: Option<crate::desktop_api::Api>,
     },
     SessionDelete {
         stored_id: String,
@@ -684,9 +686,11 @@ where
                                 );
                             }
                             UiCommand::ResumeSession { stored_id, for_spotlight } => {
+                                // A late response may not steal focus from a later selection.
+                                pending.retain(|_,r|!matches!(r, PendingRpc::SessionResume{for_spotlight:f,..} if *f==for_spotlight));
                                 send_rpc(
                                     build_session_resume(&next_id("resume"), &stored_id),
-                                    PendingRpc::SessionResume { for_spotlight },
+                                    PendingRpc::SessionResume { for_spotlight, requested:stored_id, owner:desktop.clone() },
                                     &mut pending,
                                     &out_tx,
                                 );
@@ -1034,6 +1038,81 @@ fn continue_attachment_plan(
     let _ = out_tx.send(line);
 }
 
+fn resume_identity(
+    row: &Value,
+    requested: &str,
+    profile: Option<&str>,
+) -> Option<(String, String)> {
+    let (live, owner) = resume_owners(row, requested, profile)?;
+    (owner == requested).then(|| (live.to_owned(), owner.to_owned()))
+}
+fn resume_owners<'a>(
+    row: &'a Value,
+    requested: &str,
+    profile: Option<&str>,
+) -> Option<(&'a str, &'a str)> {
+    let live = row["session_id"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())?;
+    if requested.is_empty()
+        || profile.is_some_and(|expected| {
+            [&row["profile"], &row["info"]["profile"]]
+                .iter()
+                .filter_map(|v| v.as_str())
+                .any(|p| !p.is_empty() && p != expected)
+        })
+    {
+        return None;
+    }
+    let resumed = row["resumed"].as_str().filter(|s| !s.is_empty());
+    if resumed.is_some_and(|s| s != requested) {
+        return None;
+    }
+    let owner = row["stored_session_id"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            row["info"]["stored_session_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+        })
+        .or(resumed)
+        .or_else(|| row["session_key"].as_str().filter(|s| *s == requested))
+        .unwrap_or(live);
+    Some((live, owner))
+}
+fn lineage_proves(root: &str, tip: &str, proof: &Value) -> bool {
+    proof["requested_session_id"] == root
+        && proof["path"].as_array().is_some_and(|path| {
+            path.first().is_some_and(|s| s == root)
+                && path.last() == proof.get("session_id")
+                && path.iter().any(|s| s == tip)
+        })
+}
+async fn scoped_resume(
+    row: &Value,
+    requested: &str,
+    api: Option<&crate::desktop_api::Api>,
+) -> Option<(String, String)> {
+    let profile = api.map(|a| a.profile.as_str());
+    if let Some(ids) = resume_identity(row, requested, profile) {
+        return Some(ids);
+    }
+    let (live, root) = resume_owners(row, requested, profile)?;
+    let api = api.filter(|a| a.is_active() && live == root && row["stored_session_id"] == root)?;
+    // The canonical owner may normalize a compressed physical tip to its
+    // logical root. Verify that exact relation once, on this same profile.
+    let path = format!(
+        "/api/sessions/{}/latest-descendant",
+        crate::desktop_api::enc(root)
+    );
+    let proof = tokio::time::timeout(std::time::Duration::from_secs(3), api.get(&path))
+        .await
+        .ok()?
+        .ok()?;
+    lineage_proves(root, requested, &proof).then(|| (live.into(), root.into()))
+}
+
 async fn handle_incoming_frame(
     frame: IncomingFrame,
     pending: &mut HashMap<String, PendingRpc>,
@@ -1223,17 +1302,16 @@ async fn handle_incoming_frame(
                     pending.insert(list_req.id, PendingRpc::SessionList);
                     let _ = out_tx.send(line);
                 }
-                PendingRpc::SessionResume { for_spotlight } => {
-                    let live_id = val
-                        .get("session_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    let stored_id = val
-                        .get("stored_session_id")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(&live_id)
-                        .to_string();
+                PendingRpc::SessionResume {
+                    for_spotlight,
+                    requested,
+                    owner,
+                } => {
+                    let scope = scoped_resume(&val, &requested, owner.as_ref()).await;
+                    let Some((live_id, stored_id)) = scope else {
+                        let _ = ev_tx.send(BackendEvent::ManagementError("Hermes returned a different session or profile; history was not applied".into())).await;
+                        return;
+                    };
                     let title = val
                         .get("info")
                         .and_then(|i| i.get("title"))
@@ -1245,7 +1323,7 @@ async fn handle_incoming_frame(
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     let mut messages = parse_transcript_messages(&val);
-                    crate::transcript::restore_notice(&mut messages, &val["inflight"], running);
+                    crate::transcript::recovery::apply(&mut messages, &val, running);
                     let tools = parse_tools_map(val.get("info").and_then(|i| i.get("tools")));
                     if !tools.is_empty() {
                         let _ = ev_tx.send(BackendEvent::ToolsLoaded(tools)).await;
@@ -1260,6 +1338,7 @@ async fn handle_incoming_frame(
                         .unwrap_or(0);
                     let _ = ev_tx
                         .send(BackendEvent::SessionResumed {
+                            owner,
                             live_id: live_id.clone(),
                             stored_id,
                             title,

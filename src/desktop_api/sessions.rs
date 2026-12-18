@@ -155,6 +155,13 @@ impl Api {
 }
 
 fn branch_child<'a>(parent: &str, result: &'a Value) -> Result<&'a str> {
+    if result["operation"]
+        .as_str()
+        .is_some_and(|op| op != "branch")
+        || result["session_id"].as_str().is_some_and(|id| id != parent)
+    {
+        return Err("Hermes returned a different branch receipt".into());
+    }
     result["branched_session_id"]
         .as_str()
         .or_else(|| result["child_session_id"].as_str())
