@@ -171,6 +171,11 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
 }
 
 const BASE_CSS: &str = r#"
+.sidebar-shell {
+    background-color: @window_bg_color;
+    border-right: 1px solid @borders;
+}
+
 .sidebar-status-bar {
     padding: 6px 10px;
     border-top: 1px solid @borders;

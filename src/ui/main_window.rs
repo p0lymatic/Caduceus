@@ -33,7 +33,7 @@ struct MainWindowInner {
     ui_tx: async_channel::Sender<UiCommand>,
     root_stack: gtk4::Stack,
     welcome_view: welcome::WelcomeView,
-    split_view: adw::NavigationSplitView,
+    sidebar_revealer: gtk4::Revealer,
     session_list: gtk4::ListBox,
     search_entry: gtk4::SearchEntry,
     status_dot: gtk4::Box,
@@ -58,7 +58,6 @@ struct MainWindowInner {
     context_ring: gtk4::DrawingArea,
     context_btn: gtk4::Button,
     send_btn: gtk4::Button,
-    sidebar_page: adw::NavigationPage,
     sidebar_visible: RefCell<bool>,
     last_rendered_session: RefCell<Option<String>>,
     streaming_body_box: RefCell<Option<gtk4::Box>>,
@@ -71,7 +70,6 @@ struct MainWindowInner {
     last_sessions_sig: RefCell<String>,
     context_anim_pct: RefCell<f64>,
     context_anim_source: RefCell<Option<glib::SourceId>>,
-    sidebar_anim_source: RefCell<Option<glib::SourceId>>,
 }
 
 impl MainWindow {
@@ -86,8 +84,6 @@ impl MainWindow {
             .default_width(1100)
             .default_height(740)
             .build();
-
-        let split_view = adw::NavigationSplitView::new();
 
         // ── Sidebar ──────────────────────────────────────────────────────────
         let sidebar_toolbar = adw::ToolbarView::new();
@@ -197,9 +193,20 @@ impl MainWindow {
         sidebar_vbox.append(&status_bar);
 
         sidebar_toolbar.set_content(Some(&sidebar_vbox));
-        let sidebar_page = adw::NavigationPage::builder()
-            .title("Сессии")
-            .child(&sidebar_toolbar)
+        sidebar_toolbar.set_vexpand(true);
+        let sidebar_shell = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .width_request(280)
+            .hexpand(false)
+            .vexpand(true)
+            .css_classes(["sidebar-shell"])
+            .build();
+        sidebar_shell.append(&sidebar_toolbar);
+        let sidebar_revealer = gtk4::Revealer::builder()
+            .transition_type(gtk4::RevealerTransitionType::SlideRight)
+            .transition_duration(220)
+            .reveal_child(true)
+            .child(&sidebar_shell)
             .build();
 
         // ── Content (Chat) ───────────────────────────────────────────────────
@@ -431,13 +438,16 @@ impl MainWindow {
         content_vbox.append(&composer_clamp);
 
         content_toolbar.set_content(Some(&content_vbox));
-        let content_page = adw::NavigationPage::builder()
-            .title("Caduceus")
-            .child(&content_toolbar)
-            .build();
+        content_toolbar.set_hexpand(true);
+        content_toolbar.set_vexpand(true);
 
-        split_view.set_sidebar(Some(&sidebar_page));
-        split_view.set_content(Some(&content_page));
+        let main_shell = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        main_shell.append(&sidebar_revealer);
+        main_shell.append(&content_toolbar);
 
         let root_stack = gtk4::Stack::builder()
             .transition_type(gtk4::StackTransitionType::Crossfade)
@@ -456,7 +466,7 @@ impl MainWindow {
         let _ = state_for_done;
 
         root_stack.add_named(&welcome_view.root, Some("welcome"));
-        root_stack.add_named(&split_view, Some("main"));
+        root_stack.add_named(&main_shell, Some("main"));
         if state.borrow().config.onboarding_completed {
             root_stack.set_visible_child_name("main");
         } else {
@@ -470,7 +480,7 @@ impl MainWindow {
             ui_tx,
             root_stack: root_stack.clone(),
             welcome_view,
-            split_view: split_view.clone(),
+            sidebar_revealer: sidebar_revealer.clone(),
             session_list,
             search_entry,
             status_dot,
@@ -495,7 +505,6 @@ impl MainWindow {
             context_ring: context_ring.clone(),
             context_btn,
             send_btn,
-            sidebar_page: sidebar_page.clone(),
             sidebar_visible: RefCell::new(true),
             last_rendered_session: RefCell::new(None),
             streaming_body_box: RefCell::new(None),
@@ -508,7 +517,6 @@ impl MainWindow {
             last_sessions_sig: RefCell::new(String::new()),
             context_anim_pct: RefCell::new(0.0),
             context_anim_source: RefCell::new(None),
-            sidebar_anim_source: RefCell::new(None),
         });
 
         let inner_ring = inner.clone();
@@ -599,18 +607,10 @@ impl MainWindow {
         toggle_sidebar_btn.connect_clicked(move |_| {
             let mut visible = mw_side.inner.sidebar_visible.borrow_mut();
             *visible = !*visible;
-            if *visible {
-                mw_side
-                    .inner
-                    .split_view
-                    .set_sidebar(Some(&mw_side.inner.sidebar_page));
-                mw_side.fade_in_sidebar();
-            } else {
-                mw_side
-                    .inner
-                    .split_view
-                    .set_sidebar(None::<&adw::NavigationPage>);
-            }
+            mw_side
+                .inner
+                .sidebar_revealer
+                .set_reveal_child(*visible);
         });
 
         let mw_sk = self.clone();
@@ -1453,25 +1453,6 @@ impl MainWindow {
             glib::ControlFlow::Continue
         });
         *self.inner.context_anim_source.borrow_mut() = Some(id);
-    }
-
-    fn fade_in_sidebar(&self) {
-        let page = self.inner.sidebar_page.clone();
-        page.set_opacity(0.0);
-        if let Some(src) = self.inner.sidebar_anim_source.borrow_mut().take() {
-            src.remove();
-        }
-        let inner = self.inner.clone();
-        let id = glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
-            let next = (page.opacity() + 0.14).min(1.0);
-            page.set_opacity(next);
-            if next >= 1.0 {
-                *inner.sidebar_anim_source.borrow_mut() = None;
-                return glib::ControlFlow::Break;
-            }
-            glib::ControlFlow::Continue
-        });
-        *self.inner.sidebar_anim_source.borrow_mut() = Some(id);
     }
 
     pub fn refresh_status_only(&self) {
