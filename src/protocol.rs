@@ -57,6 +57,7 @@ pub enum ServerRequest {
 
 #[derive(Debug, Clone)]
 pub enum GatewayEvent {
+    Subagent { session_id: String, kind: String, data: Value },
     GatewayReady,
     MessageStart {
         session_id: String,
@@ -264,6 +265,9 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
     let payload = params.get("payload").cloned().unwrap_or(Value::Null);
 
     match ev_type {
+        kind if kind.starts_with("subagent.") && !sid.is_empty() => {
+            Some(GatewayEvent::Subagent { session_id: sid, kind: kind.into(), data: payload })
+        }
         "gateway.ready" => Some(GatewayEvent::GatewayReady),
         "message.start" => Some(GatewayEvent::MessageStart { session_id: sid }),
         "message.delta" => {

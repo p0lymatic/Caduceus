@@ -104,11 +104,17 @@ fn desktop_workflows() {
         let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr=listener.local_addr().unwrap();
         let requests=requests.clone();
+        let rpc_calls=requests.clone();
         let server=axum::Router::new().fallback(move |req|mock(req,requests.clone()));
         tokio::spawn(async move{axum::serve(listener,server).await.unwrap()});
         let (tx,mut rx)=tokio::sync::mpsc::channel::<crate::desktop_api::Rpc>(32);
         tokio::spawn(async move{while let Some(call)=rx.recv().await{
+            rpc_calls.lock().unwrap().push(("RPC".to_string(),call.method.to_string(),call.params.clone()));
             let value=match call.method {
+                "subagent.list"=>json!({"subagents":[{"subagent_id":"child","goal":"Run tests","model":"Hermes 4","accepting_steer":true}]}),
+                "subagent.steer"=>json!({"status":"queued"}),
+                "subagent.tail"=>json!({"available":true,"text":"fixture output"}),
+                "process.list"=>json!({"processes":[{"session_id":"job","command":"cargo test","status":"running","output_tail":"test 1 ok"}]}),
                 "inbox.list"=>json!({"items":[{"job_name":"Weekly brief","session_id":"fixture","preview":"Inbox test","unread":true}]}),
                 _=>json!({"ok":true}),
             };
@@ -237,6 +243,32 @@ fn desktop_workflows() {
         hooks.close();
         settle().await;
         messaging.close();
+        settle().await;
+        Route::Agents.open(&mw);
+        settle().await;
+        let agents = mw.window().visible_dialog().unwrap();
+        shot(&mw, "agents");
+        click(&agents, "Уточнить задачу");
+        settle().await;
+        let steer = mw.window().visible_dialog().unwrap();
+        let inputs: Vec<gtk4::TextView> = descendants(&steer);
+        inputs[0].buffer().set_text("Run GTK tests");
+        click(&steer, "Отправить");
+        settle().await;
+        assert!(requests.lock().unwrap().contains(&(
+            "RPC".into(),
+            "subagent.steer".into(),
+            json!({"session_id":"draft","subagent_id":"child","text":"Run GTK tests"})
+        )));
+        click(&agents, "Показать вывод");
+        settle().await;
+        let output = mw.window().visible_dialog().unwrap();
+        assert!(descendants::<gtk4::Label>(&output)
+            .iter()
+            .any(|b| b.text() == "test 1 ok"));
+        output.close();
+        settle().await;
+        agents.close();
         settle().await;
         st.borrow_mut().config.appearance.ui_style = "classic".into();
         mw.retranslate();

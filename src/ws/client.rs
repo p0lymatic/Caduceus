@@ -1464,6 +1464,9 @@ async fn handle_incoming_frame(
         IncomingFrame::Event(ev) => {
             let mapped = match ev {
                 GatewayEvent::GatewayReady => None,
+                GatewayEvent::Subagent { session_id, kind, data } => {
+                    Some(BackendEvent::Subagent { session_id, kind, data })
+                }
                 GatewayEvent::MessageStart { session_id } => {
                     Some(BackendEvent::MessageStart { session_id })
                 }

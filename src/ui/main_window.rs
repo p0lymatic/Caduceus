@@ -841,6 +841,21 @@ impl MainWindow {
         resolve_lang(&self.inner.state.borrow().config.language)
     }
 
+    pub(super) fn state(&self) -> &Rc<RefCell<AppState>> {
+        &self.inner.state
+    }
+
+    pub(super) fn active_id(&self) -> Option<String> {
+        self.state().borrow().main_session_id.clone()
+    }
+
+    pub(super) fn refresh_agents_count(&self) {
+        let st = self.state().borrow();
+        let count = st.main_session_id.as_ref().and_then(|id| st.rosters.get(id))
+            .map(|r| r.agents.iter().filter(|a| a.active()).count()).unwrap_or_default();
+        self.inner.status.agent_count(resolve_lang(&st.config.language), count);
+    }
+
     pub(super) fn api(&self) -> Option<crate::desktop_api::Api> {
         let st = self.inner.state.borrow();
         st.desktop_api.clone().filter(|api| api.is_active() && st.connection == ConnectionStatus::Connected)
@@ -2260,6 +2275,7 @@ impl MainWindow {
     }
 
     pub fn refresh_chat(&self) {
+        self.refresh_agents_count();
         self.sync_draft();
         self.refresh_status_only();
 

@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::future::Future;
 use std::rc::Rc;
 
+mod agents;
 mod center;
 mod forms;
 use forms::Form;
@@ -20,6 +21,7 @@ mod webhooks;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Route {
+    Agents,
     Updates,
     Logs,
     Analytics,
@@ -43,6 +45,7 @@ impl Route {
             Self::Analytics => l.t("Статистика", "Usage", "Nutzung"),
             Self::Logs => l.t("Журнал", "Logs", "Protokolle"),
             Self::Updates => l.t("Обновления Hermes", "Hermes updates", "Hermes-Updates"),
+            Self::Agents => l.t("Агенты", "Agents", "Agenten"),
             Self::Cron => l.t("Расписание", "Scheduled jobs", "Zeitpläne"),
             Self::Inbox => l.t("Входящие", "Inbox", "Posteingang"),
         }
@@ -58,6 +61,7 @@ impl Route {
             Self::Analytics => "view-list-symbolic",
             Self::Logs => "utilities-terminal-symbolic",
             Self::Updates => "system-software-install-symbolic",
+            Self::Agents => "system-users-symbolic",
             Self::Cron => "alarm-symbolic",
             Self::Inbox => "mail-unread-symbolic",
         }
@@ -88,6 +92,7 @@ impl Route {
             Self::Analytics => center::analytics(&page),
             Self::Logs => center::logs(&page),
             Self::Updates => center::updates(&page),
+            Self::Agents => agents::show(&page),
             Self::Cron => cron::jobs(&page),
             Self::Inbox => cron::inbox(&page),
         }
@@ -349,13 +354,14 @@ impl Page {
             };
             let serial = page.serial.get() + 1;
             page.serial.set(serial);
-            clear(&body);
-            let spinner = gtk4::Spinner::builder()
-                .spinning(true)
-                .margin_top(64)
-                .height_request(28)
-                .build();
-            body.append(&spinner);
+            if body.first_child().is_none() {
+                let spinner = gtk4::Spinner::builder()
+                    .spinning(true)
+                    .margin_top(64)
+                    .height_request(28)
+                    .build();
+                body.append(&spinner);
+            }
             let page = page.clone();
             let render = render.clone();
             let result = fetch(page.api.clone());
@@ -383,6 +389,22 @@ impl Page {
             });
         });
         reload.emit_clicked();
+    }
+    // Keep the content visible until the next reply. A closed or replaced
+    // view retires its watcher, even if an old request finishes late.
+    fn watch(&self, seconds: u64, changed: impl Fn(&Page) -> bool + 'static) {
+        let p = self.clone();
+        let serial = p.serial.get();
+        glib::timeout_add_local(std::time::Duration::from_secs(seconds), move || {
+            if !p.api.is_active() || p.serial.get() != serial || p.body.upgrade().is_none() {
+                return glib::ControlFlow::Break;
+            }
+            if p.dialog.upgrade().is_some_and(|d| d.is_mapped()) && changed(&p) {
+                p.refresh();
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
     }
     fn run<F>(&self, btn: &gtk4::Button, task: F)
     where
@@ -451,6 +473,7 @@ impl Page {
 }
 
 pub const ROUTES: &[Route] = &[
+    Route::Agents,
     Route::Updates,
     Route::Logs,
     Route::Analytics,
@@ -499,7 +522,7 @@ impl StatusBar {
         connection.set_max_width_chars(28);
         root.append(&host);
         let mut links = vec![];
-        for route in [Route::Cron, Route::Inbox] {
+        for route in [Route::Agents, Route::Cron, Route::Inbox, Route::Center] {
             let (btn, lab) = labeled_button(route.icon(), route.label(l));
             root.append(&btn);
             links.push((route, btn, lab));
@@ -531,6 +554,17 @@ impl StatusBar {
             let mw = mw.clone();
             let route = *route;
             button.connect_clicked(move |_| route.open(&mw));
+        }
+    }
+    pub fn agent_count(&self, l: Lang, n: usize) {
+        if let Some((r, _, lab)) = self.links.iter().find(|(r, _, _)| *r == Route::Agents) {
+            if n > 0 {
+                lab.set_label(&format!("{} · {n}", r.label(l)));
+                lab.add_css_class("accent");
+            } else {
+                lab.set_label(r.label(l));
+                lab.remove_css_class("accent");
+            }
         }
     }
     pub fn translate(&self, l: Lang) {

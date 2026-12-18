@@ -231,6 +231,7 @@ pub enum UiCommand {
 
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
+    Subagent { session_id: String, kind: String, data: serde_json::Value },
     DesktopApi(crate::desktop_api::Api),
     ConnectionChanged(ConnectionStatus),
     ConnectionNote(String),
@@ -394,6 +395,7 @@ pub struct SessionState {
 
 pub struct AppState {
     pub config: Config,
+    pub rosters: HashMap<String, crate::agents::Roster>,
     pub desktop_api: Option<crate::desktop_api::Api>,
     pub connection: ConnectionStatus,
     pub connection_note: String,
@@ -422,6 +424,7 @@ impl AppState {
     pub fn new(config: Config) -> Self {
         Self {
             config,
+            rosters: HashMap::new(),
             desktop_api: None,
             connection: ConnectionStatus::Disconnected,
             connection_note: String::new(),
