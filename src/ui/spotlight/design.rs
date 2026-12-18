@@ -276,3 +276,78 @@ fn stylesheet(scope: &str, v: &Look, c: &Palette, enabled: bool) -> String {
     }
     css
 }
+
+/// The settings preview uses the same controls and spacing as the real input.
+pub(super) struct Strip {
+    pub input_row: gtk4::Box,
+    pub motion: motion::Motion,
+    pub entry: gtk4::Entry,
+    pub status_dot: gtk4::Button,
+    pub send_btn: gtk4::Button,
+    pub screenshot_toggle: gtk4::ToggleButton,
+    pub screen_label: gtk4::Label,
+    pub screen_reveal: gtk4::Revealer,
+}
+impl Strip {
+    pub fn new(lang: Lang) -> Self {
+        // Top input row
+        let input_row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .css_classes(["spotlight-input-row"])
+            .build();
+
+        let status_dot = gtk4::Button::builder()
+            .valign(gtk4::Align::Center)
+            .css_classes(["flat", "spotlight-mark"])
+            .build();
+
+        let entry = gtk4::Entry::builder()
+            .width_chars(2)
+            .max_width_chars(2)
+            .hexpand(true)
+            .has_frame(false)
+            .css_classes(["spotlight-entry"])
+            .build();
+
+        let send_btn = gtk4::Button::builder()
+            .icon_name("go-up-symbolic")
+            .tooltip_text(tr(lang, "send_enter"))
+            .valign(gtk4::Align::Center)
+            .css_classes(["flat", "circular", "spotlight-send-btn"])
+            .sensitive(false)
+            .build();
+
+        let screen_label = gtk4::Label::new(Some(lang.t("Экран", "Screen", "Bildschirm")));
+        let screen_reveal = gtk4::Revealer::builder()
+            .child(&screen_label)
+            .transition_type(gtk4::RevealerTransitionType::SlideRight)
+            .transition_duration(190)
+            .build();
+        let screen_content = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        screen_content.append(&gtk4::Image::from_icon_name("video-display-symbolic"));
+        screen_content.append(&screen_reveal);
+        let screenshot_toggle = gtk4::ToggleButton::builder()
+            .child(&screen_content)
+            .tooltip_text(format!("{}  Ctrl+S", tr(lang, "screenshot")))
+            .valign(gtk4::Align::Center)
+            .css_classes(["flat", "spotlight-screen"])
+            .build();
+        input_row.append(&status_dot);
+        input_row.append(&entry);
+        input_row.append(&screenshot_toggle);
+        input_row.append(&send_btn);
+        let motion = motion::Motion::new(&input_row);
+
+        Self {
+            input_row,
+            motion,
+            entry,
+            status_dot,
+            send_btn,
+            screenshot_toggle,
+            screen_label,
+            screen_reveal,
+        }
+    }
+}
