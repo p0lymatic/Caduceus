@@ -56,7 +56,10 @@ pub fn handle_backend_event(
             let auto_resume = {
                 let mut st = state.borrow_mut();
                 st.sessions = sessions;
-                if st.main_session_id.is_none() && !st.auto_resume_attempted {
+                if let Some(id) = st.startup_session.take() {
+                    st.auto_resume_attempted = true;
+                    Some(id)
+                } else if st.main_session_id.is_none() && !st.auto_resume_attempted {
                     // Prefer the most recent conversation that actually has
                     // messages; empty sessions (e.g. created by another
                     // client) should not hijack the landing view.

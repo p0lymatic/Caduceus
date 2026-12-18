@@ -24,7 +24,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashSet, HashMap};
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -33,7 +33,18 @@ pub struct MainWindow {
     inner: Rc<MainWindowInner>,
 }
 
+#[derive(Default)]
+struct Draft {
+    text: String,
+    cursor: i32,
+    attachments: Vec<Attachment>,
+}
+
+type DraftKey = (String, Option<String>);
+
 struct MainWindowInner {
+    draft_key: RefCell<Option<DraftKey>>,
+    drafts: RefCell<HashMap<DraftKey, Draft>>,
     state: Rc<RefCell<AppState>>,
     ui_tx: async_channel::Sender<UiCommand>,
     root_stack: gtk4::Stack,
@@ -565,6 +576,8 @@ impl MainWindow {
         window.set_content(Some(&root_stack));
 
         let inner = Rc::new(MainWindowInner {
+            draft_key: RefCell::new(None),
+            drafts: RefCell::new(HashMap::new()),
             state: state.clone(),
             ui_tx,
             root_stack: root_stack.clone(),
@@ -698,6 +711,18 @@ impl MainWindow {
                 glib::Propagation::Stop
             })),
         ));
+        let weak_inner = Rc::downgrade(&inner);
+        let weak_window = mw.window.downgrade();
+        shortcut.add_shortcut(gtk4::Shortcut::new(
+            gtk4::ShortcutTrigger::parse_string("<Control><Shift>n"),
+            Some(gtk4::CallbackAction::new(move |_, _| {
+                if let (Some(inner),Some(window)) = (weak_inner.upgrade(),weak_window.upgrade()) {
+                    let mw = MainWindow {window,inner};
+                    if let Err(e)=mw.new_window(None,None) { mw.show_error(&e); }
+                }
+                glib::Propagation::Stop
+            })),
+        ));
         mw.window.add_controller(shortcut);
 
         let palette_shortcut = gtk4::ShortcutController::new();
@@ -725,6 +750,7 @@ impl MainWindow {
         }));
 
         mw.refresh_appearance();
+        mw.sync_draft();
         mw
     }
 
@@ -2194,7 +2220,38 @@ impl MainWindow {
         self.refresh_chat();
     }
 
+    fn sync_draft(&self) {
+        let key = {
+            let st = self.inner.state.borrow();
+            let id = st.main_session_id.as_ref().and_then(|id| st.live_sessions.get(id))
+                .map(|session| session.stored_id.clone());
+            (st.config.hermes.active_instance_id.clone(), id)
+        };
+        let previous = self.inner.draft_key.replace(Some(key.clone()));
+        let Some(old) = previous else { return };
+        if old == key { return; }
+        let buf = self.inner.input_view.buffer();
+        let draft = Draft {
+            text: buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string(),
+            cursor: buf.cursor_position(),
+            attachments: self.inner.pending_attachments.take(),
+        };
+        let mut drafts = self.inner.drafts.borrow_mut();
+        if !draft.text.is_empty() || !draft.attachments.is_empty() {
+            drafts.insert(old, draft);
+        }
+        let next = drafts.remove(&key).unwrap_or_default();
+        drop(drafts);
+        self.inner.pending_attachments.replace(next.attachments);
+        buf.set_text(&next.text);
+        buf.place_cursor(&buf.iter_at_offset(next.cursor));
+        self.hide_slash_popover();
+        self.refresh_attachments_strip();
+        *self.inner.auto_scroll.borrow_mut() = true;
+    }
+
     pub fn refresh_chat(&self) {
+        self.sync_draft();
         self.refresh_status_only();
 
         let container = &self.inner.messages_box;
@@ -3296,35 +3353,101 @@ impl MainWindow {
         pop.popup();
     }
 
+    pub(super) fn show_error(&self, message: &str) {
+        let alert = adw::AlertDialog::new(Some(self.lang().t("Ошибка","Error","Fehler")),Some(message));
+        alert.add_response("ok","OK");
+        alert.present(Some(&self.window));
+    }
+
+    pub(super) fn new_window(&self, profile: Option<&str>, session: Option<&str>) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e|e.to_string())?;
+        let mut process = std::process::Command::new(exe);
+        process.arg("--new-window");
+        let active = self.inner.state.borrow().config.active_instance();
+        if let Some(name) = profile.or_else(||(!active.profile.is_empty()).then_some(active.profile.as_str())) {
+            process.arg(format!("--profile={name}"));
+        } else {
+            process.arg(format!("--instance={}",active.id));
+        }
+        if let Some(id) = session {process.arg(format!("--session={id}"));}
+        let mut child = process.spawn().map_err(|e| e.to_string())?;
+        std::thread::spawn(move || { let _ = child.wait(); });
+        Ok(())
+    }
+
+    pub(super) fn select_profile(&self, name: &str, startup: bool) -> Result<(), String> {
+        let mut st = self.inner.state.borrow_mut();
+        let id = st.config.register_profile(name)?;
+        if startup {
+            if st.config.hermes.startup_instance_id.as_deref() == Some(&id) {
+                st.config.hermes.startup_instance_id = None;
+            } else {
+                st.config.hermes.startup_instance_id = Some(id);
+            }
+            return st.config.save();
+        }
+        drop(st);
+        self.switch_instance(&id);
+        Ok(())
+    }
+
+    pub(super) fn default_profile(&self) -> Option<String> {
+        let st = self.inner.state.borrow();
+        let h = &st.config.hermes;
+        let id = h.startup_instance_id.as_ref()?;
+        h.instances.iter().find(|i| &i.id == id).map(|i|i.profile.clone())
+    }
+
+    pub(super) fn profile_changed(&self, old: &str, new: Option<&str>) {
+        let mut st = self.inner.state.borrow_mut();
+        let h = &mut st.config.hermes;
+        let id = format!("hermes-profile-{old}");
+        if let Some(new) = new {
+            let next = format!("hermes-profile-{new}");
+            for i in &mut h.instances {
+                if i.id == id { i.id = next.clone(); i.profile = new.into(); i.name = format!("Hermes · {new}"); }
+            }
+            if h.startup_instance_id.as_ref()==Some(&id){h.startup_instance_id=Some(next.clone());}
+            if let Some(pins)=h.pins.remove(&id){h.pins.insert(next,pins);}
+        } else {
+            h.instances.retain(|i| i.id != id);
+            h.pins.remove(&id);
+            if h.startup_instance_id.as_ref()==Some(&id){h.startup_instance_id=None;}
+        }
+        let active = h.active_instance_id==id;
+        let target = new.map(|s|format!("hermes-profile-{s}")).unwrap_or_else(||"local".into());
+        if !active { let _ = st.config.save(); }
+        drop(st);
+        if active {self.switch_instance(&target);}
+    }
+
     fn switch_instance(&self, id: &str) {
         let new_cfg = {
             let mut st = self.inner.state.borrow_mut();
-            st.config.hermes.active_instance_id = id.to_string();
-            let active = st.config.active_instance();
-            st.config.hermes.ws_url = active.ws_url;
-            st.config.hermes.auth_token = active.auth_token;
-            st.sessions.clear();
-            st.live_sessions.clear();
-            st.main_session_id = None;
-            st.spotlight_session_id = None;
-            if let Err(err) = st.config.save() {
-                tracing::warn!("Failed to save config: {err}");
+            let mut next = st.config.clone();
+            if let Err(e) = next.select_instance(id).and_then(|_| next.save()) {
+                drop(st); self.show_error(&e); return;
             }
-            st.config.clone()
+            *st = AppState::new(next.clone());
+            st.connection = ConnectionStatus::Connecting;
+            next
         };
+        self.inner.last_sessions_sig.borrow_mut().clear();
+        self.inner.last_chat_sig.borrow_mut().clear();
+        self.inner.known_msg_keys.borrow_mut().clear();
+        self.refresh_model_selector();
         self.refresh_connection();
         self.refresh_sessions();
         self.refresh_chat();
-        let _ = self
-            .inner
-            .ui_tx
-            .send_blocking(UiCommand::Reconnect(new_cfg));
+        let _ = self.inner.ui_tx.try_send(UiCommand::Reconnect(new_cfg));
     }
 
     fn delete_instance(&self, id: &str) {
         let need_reconnect = {
             let mut st = self.inner.state.borrow_mut();
             st.config.hermes.instances.retain(|i| i.id != id);
+            st.config.hermes.pins.remove(id);
+            if st.config.hermes.startup_instance_id.as_deref()==Some(id) {st.config.hermes.startup_instance_id=None;}
             let was_active = st.config.hermes.active_instance_id == id;
             if was_active {
                 st.config.hermes.active_instance_id = "local".to_string();
@@ -3336,9 +3459,7 @@ impl MainWindow {
             was_active
         };
         if need_reconnect {
-            let cfg = self.inner.state.borrow().config.clone();
-            self.refresh_connection();
-            let _ = self.inner.ui_tx.send_blocking(UiCommand::Reconnect(cfg));
+            self.switch_instance("local");
         }
     }
 

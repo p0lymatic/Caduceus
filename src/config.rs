@@ -101,6 +101,8 @@ impl Default for AppearanceConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    #[serde(skip)]
+    pub peer_window: bool,
     pub onboarding_completed: bool,
     pub language: String,
     pub hermes: HermesConfig,
@@ -117,6 +119,7 @@ pub struct HermesConfig {
     pub ws_url: String,
     pub auth_token: String,
     pub active_instance_id: String,
+    pub startup_instance_id: Option<String>,
     pub instances: Vec<HermesInstance>,
 }
 
@@ -152,6 +155,7 @@ impl Default for HermesConfig {
             auth_token: String::new(),
             pins: Default::default(),
             active_instance_id: "local".to_string(),
+            startup_instance_id: None,
             instances: vec![HermesInstance::default()],
         }
     }
@@ -191,6 +195,7 @@ impl Default for OverlayConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            peer_window: false,
             onboarding_completed: false,
             language: "auto".to_string(),
             hermes: HermesConfig::default(),
@@ -306,6 +311,31 @@ impl Config {
             })
     }
 
+    pub fn register_profile(&mut self, profile: &str) -> Result<String, String> {
+        if profile.is_empty() || profile.len() > 64 || !profile.as_bytes()[0].is_ascii_alphanumeric()
+            || !profile.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-')) {
+            return Err("Invalid Hermes profile name".into());
+        }
+        let id = format!("hermes-profile-{profile}");
+        if !self.hermes.instances.iter().any(|i| i.id == id) {
+            self.hermes.instances.push(HermesInstance {
+                id: id.clone(), name: format!("Hermes · {profile}"),
+                profile: profile.to_string(), ..Default::default()
+            });
+        }
+        Ok(id)
+    }
+
+    pub fn select_instance(&mut self, id: &str) -> Result<(), String> {
+        let Some(instance) = self.hermes.instances.iter().find(|i| i.id == id) else {
+            return Err("Unknown connection".into());
+        };
+        self.hermes.active_instance_id = id.to_string();
+        self.hermes.ws_url.clone_from(&instance.ws_url);
+        self.hermes.auth_token.clone_from(&instance.auth_token);
+        Ok(())
+    }
+
     fn migrate(&mut self) -> bool {
         let mut changed = false;
         let old_url = self.hermes.ws_url.trim().to_string();
@@ -393,6 +423,19 @@ impl Config {
 
     pub fn save(&self) -> Result<(), String> {
         let path = Self::config_path();
+        if self.peer_window && path.exists() {
+            // A secondary window owns its current selection, not the next launch.
+            let contents = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let saved: Self = toml::from_str(&contents).map_err(|e| e.to_string())?;
+            let mut cfg = self.clone();
+            for instance in saved.hermes.instances {
+                if !cfg.hermes.instances.iter().any(|i| i.id == instance.id) {
+                    cfg.hermes.instances.push(instance);
+                }
+            }
+            cfg.select_instance(&saved.hermes.active_instance_id)?;
+            return cfg.save_to(&path);
+        }
         self.save_to(&path)
     }
 
@@ -456,6 +499,20 @@ pub fn tighten_permissions(path: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_profiles_have_independent_instance_keys() {
+        let mut cfg=Config::default();
+        for bad in ["../bad", "", "-p", "bad name", "ABC"] {
+            assert!(cfg.register_profile(bad).is_err());
+        }
+        let id=cfg.register_profile("coder-2").unwrap();
+        assert_eq!(cfg.register_profile("coder-2").unwrap(),id);
+        assert_eq!(cfg.hermes.instances.len(),2);
+        assert_eq!(cfg.hermes.active_instance_id,"local");
+        cfg.select_instance(&id).unwrap();
+        assert_eq!(cfg.active_instance().profile,"coder-2");
+    }
 
     #[test]
     fn test_config_roundtrip() {

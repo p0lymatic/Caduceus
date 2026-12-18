@@ -651,7 +651,7 @@ popover > contents {
 }
 "#;
 
-#[derive(Debug, Parser, Clone)]
+#[derive(Debug, Parser, Clone, Default)]
 #[command(
     name = "caduceus",
     version,
@@ -660,6 +660,19 @@ popover > contents {
 pub struct Cli {
     #[arg(long)]
     pub daemon: bool,
+
+    /// Open an independent peer window without taking over Spotlight or MCP.
+    #[arg(long)]
+    pub new_window: bool,
+
+    #[arg(long, conflicts_with = "instance")]
+    pub profile: Option<String>,
+
+    #[arg(long)]
+    pub instance: Option<String>,
+
+    #[arg(long)]
+    pub session: Option<String>,
 
     #[arg(long, alias = "toggle-spotlight")]
     pub spotlight: bool,
@@ -710,9 +723,13 @@ fn main() -> gtk4::glib::ExitCode {
         .with_writer(std::io::stderr)
         .init();
 
+    let peer = initial_cli.new_window || initial_cli.profile.is_some()
+        || initial_cli.instance.is_some() || initial_cli.session.is_some();
+    let mut flags = gio::ApplicationFlags::HANDLES_COMMAND_LINE;
+    if peer { flags |= gio::ApplicationFlags::NON_UNIQUE; }
     let app = adw::Application::builder()
         .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .flags(flags)
         .build();
 
     let ui_tx_cell: Rc<RefCell<Option<async_channel::Sender<UiCommand>>>> =
@@ -734,13 +751,30 @@ fn main() -> gtk4::glib::ExitCode {
     let overlay_startup = overlay_cell.clone();
 
     app.connect_startup(move |app| {
-        let config = Config::load_or_create();
+        let mut config = Config::load_or_create();
+        config.peer_window = peer;
+        let target = if let Some(name) = &initial_cli.profile {
+            match config.register_profile(name) {
+                Ok(id) => Some(id),
+                Err(err) => { tracing::error!("{err}"); app.quit(); return; }
+            }
+        } else {
+            initial_cli.instance.clone().or_else(|| config.hermes.startup_instance_id.clone())
+        };
+        if let Some(id) = target {
+            if let Err(err) = config.select_instance(&id) {
+                tracing::warn!("{err}");
+                if peer { app.quit(); return; }
+            }
+        }
         load_css(&config.appearance);
 
         let (ui_tx, ui_rx) = async_channel::unbounded::<UiCommand>();
         let (ev_tx, ev_rx) = async_channel::unbounded::<BackendEvent>();
 
-        let app_state = Rc::new(RefCell::new(AppState::new(config.clone())));
+        let mut state = AppState::new(config.clone());
+        state.startup_session = initial_cli.session.clone();
+        let app_state = Rc::new(RefCell::new(state));
 
         let ws_cfg = config.clone();
         let ws_ev_tx = ev_tx.clone();
@@ -756,9 +790,11 @@ fn main() -> gtk4::glib::ExitCode {
                 rt.block_on(async move {
                     let mcp_bind = ws_cfg.overlay.mcp_bind.clone();
                     let mcp_auth_token = ws_cfg.overlay.mcp_auth_token.clone();
-                    tokio::spawn(async move {
-                        mcp_overlay::run_server(mcp_bind, mcp_auth_token, mcp_ev_tx).await;
-                    });
+                    if !peer {
+                        tokio::spawn(async move {
+                            mcp_overlay::run_server(mcp_bind, mcp_auth_token, mcp_ev_tx).await;
+                        });
+                    }
                     tokio::spawn(async move {
                         ui::icons::ensure_brand_icons_cached(icon_ev_tx).await;
                     });
@@ -801,6 +837,7 @@ fn main() -> gtk4::glib::ExitCode {
             daemon: false,
             spotlight: false,
             debug_ws: false,
+            ..Default::default()
         });
 
         if parsed.daemon {

@@ -414,6 +414,7 @@ pub struct AppState {
     pub pending_main_user_msg: Option<ChatMessage>,
     pub pending_spotlight_user_msg: Option<ChatMessage>,
     pub auto_resume_attempted: bool,
+    pub startup_session: Option<String>,
     pub agent_tools: Vec<(String, Vec<String>)>,
 }
 
@@ -441,6 +442,7 @@ impl AppState {
             pending_main_user_msg: None,
             pending_spotlight_user_msg: None,
             auto_resume_attempted: false,
+            startup_session: None,
             agent_tools: Vec::new(),
         }
     }
