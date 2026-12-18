@@ -69,6 +69,9 @@ struct MainWindowInner {
     slash_list: RefCell<Option<gtk4::ListBox>>,
     last_chat_sig: RefCell<String>,
     last_sessions_sig: RefCell<String>,
+    context_anim_pct: RefCell<f64>,
+    context_anim_source: RefCell<Option<glib::SourceId>>,
+    sidebar_anim_source: RefCell<Option<glib::SourceId>>,
 }
 
 impl MainWindow {
@@ -503,18 +506,16 @@ impl MainWindow {
             slash_list: RefCell::new(None),
             last_chat_sig: RefCell::new(String::new()),
             last_sessions_sig: RefCell::new(String::new()),
+            context_anim_pct: RefCell::new(0.0),
+            context_anim_source: RefCell::new(None),
+            sidebar_anim_source: RefCell::new(None),
         });
 
-        let st_ring = state.clone();
+        let inner_ring = inner.clone();
         context_ring.set_draw_func(move |_, cr, w, h| {
-            let pct = {
-                let st = st_ring.borrow();
-                st.main_session_id
-                    .as_ref()
-                    .and_then(|sid| st.live_sessions.get(sid))
-                    .map(|s| s.context_usage.percent)
-                    .unwrap_or(0)
-            };
+            let pct = (*inner_ring.context_anim_pct.borrow())
+                .round()
+                .clamp(0.0, 100.0) as u8;
             draw_context_ring(cr, w as f64, h as f64, pct);
         });
 
@@ -603,6 +604,7 @@ impl MainWindow {
                     .inner
                     .split_view
                     .set_sidebar(Some(&mw_side.inner.sidebar_page));
+                mw_side.fade_in_sidebar();
             } else {
                 mw_side
                     .inner
@@ -1418,7 +1420,58 @@ impl MainWindow {
             .unwrap_or_else(|| "Контекст: 0%".to_string());
         self.inner.context_ring.set_tooltip_text(Some(&tip));
         self.inner.context_btn.set_tooltip_text(Some(&tip));
+        self.start_context_animation();
         self.inner.context_ring.queue_draw();
+    }
+
+    fn start_context_animation(&self) {
+        if self.inner.context_anim_source.borrow().is_some() {
+            return;
+        }
+        let mw = self.clone();
+        let id = glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+            let target = {
+                let st = mw.inner.state.borrow();
+                st.main_session_id
+                    .as_ref()
+                    .and_then(|sid| st.live_sessions.get(sid))
+                    .map(|s| s.context_usage.percent as f64)
+                    .unwrap_or(0.0)
+            };
+            let mut pct = mw.inner.context_anim_pct.borrow_mut();
+            let diff = target - *pct;
+            if diff.abs() < 0.6 {
+                *pct = target;
+                drop(pct);
+                mw.inner.context_ring.queue_draw();
+                *mw.inner.context_anim_source.borrow_mut() = None;
+                return glib::ControlFlow::Break;
+            }
+            *pct += diff * 0.22;
+            drop(pct);
+            mw.inner.context_ring.queue_draw();
+            glib::ControlFlow::Continue
+        });
+        *self.inner.context_anim_source.borrow_mut() = Some(id);
+    }
+
+    fn fade_in_sidebar(&self) {
+        let page = self.inner.sidebar_page.clone();
+        page.set_opacity(0.0);
+        if let Some(src) = self.inner.sidebar_anim_source.borrow_mut().take() {
+            src.remove();
+        }
+        let inner = self.inner.clone();
+        let id = glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+            let next = (page.opacity() + 0.14).min(1.0);
+            page.set_opacity(next);
+            if next >= 1.0 {
+                *inner.sidebar_anim_source.borrow_mut() = None;
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+        *self.inner.sidebar_anim_source.borrow_mut() = Some(id);
     }
 
     pub fn refresh_status_only(&self) {
