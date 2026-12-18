@@ -1840,7 +1840,7 @@ impl MainWindow {
         new_chat.connect_clicked(move |_| {
             if let Some(target) = target.upgrade() { target.emit_clicked(); }
         });
-        for route in [desktop::Route::Capabilities, desktop::Route::Artifacts, desktop::Route::Messaging] {
+        for route in [desktop::Route::Capabilities, desktop::Route::Artifacts, desktop::Route::Starmap, desktop::Route::Messaging] {
             let btn = add_nav(route.icon(), route.label(lang));
             let mw = self.clone();
             btn.connect_clicked(move |_| route.open(&mw));

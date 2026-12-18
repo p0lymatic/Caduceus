@@ -22,6 +22,7 @@ use forms::Form;
 mod cron;
 mod messaging;
 mod profiles;
+mod starmap;
 mod voice;
 mod webhooks;
 mod workspace;
@@ -31,6 +32,7 @@ pub enum Route {
     Artifacts,
     Capabilities,
     Workspace,
+    Starmap,
     Voice,
     Git,
     Import,
@@ -69,6 +71,7 @@ impl Route {
             Self::Capabilities => l.t("Возможности", "Capabilities", "Funktionen"),
             Self::Workspace => l.t("Файлы проекта", "Workspace files", "Projektdateien"),
             Self::Git => l.t("Изменения Git", "Git changes", "Git-Änderungen"),
+            Self::Starmap => l.t("Звёздная карта", "Star map", "Sternkarte"),
             Self::Voice => l.t("Голос", "Voice", "Sprache"),
             Self::Import => l.t("Импорт чатов", "Import chats", "Chats importieren"),
             Self::Cron => l.t("Расписание", "Scheduled jobs", "Zeitpläne"),
@@ -94,6 +97,7 @@ impl Route {
             Self::Capabilities => "preferences-system-symbolic",
             Self::Workspace => "folder-symbolic",
             Self::Git => "vcs-normal-symbolic",
+            Self::Starmap => "starred-symbolic",
             Self::Voice => "audio-input-microphone-symbolic",
             Self::Import => "document-open-symbolic",
             Self::Cron => "alarm-symbolic",
@@ -116,7 +120,7 @@ impl Route {
             alert.present(Some(mw.window()));
             return;
         };
-        let page = if matches!(self, Self::Artifacts | Self::Capabilities) {
+        let page = if matches!(self, Self::Artifacts | Self::Capabilities | Self::Starmap) {
             Page::destination(mw, api, self.label(l))
         } else {
             Page::new(mw, api, self.label(l))
@@ -136,6 +140,7 @@ impl Route {
             Self::Archive => history::archive(&page),
             Self::Artifacts => artifacts::show(&page),
             Self::Capabilities => capabilities::show(&page),
+            Self::Starmap => starmap::show(&page),
             Self::Voice => voice::show(&page),
             Self::Workspace => {
                 let (cwd, session, backend) = mw.workspace();
@@ -558,6 +563,7 @@ impl Page {
 pub const ROUTES: &[Route] = &[
     Route::Artifacts,
     Route::Capabilities,
+    Route::Starmap,
     Route::Workspace,
     Route::Git,
     Route::Voice,
