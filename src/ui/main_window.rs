@@ -2101,15 +2101,19 @@ impl MainWindow {
         self.refresh_status_only();
 
         let container = &self.inner.messages_box;
-        while let Some(c) = container.first_child() {
-            container.remove(&c);
-        }
-        *self.inner.streaming_body_box.borrow_mut() = None;
-        *self.inner.streaming_thinking_label.borrow_mut() = None;
-
+        let clear = || {
+            while let Some(c) = container.first_child() {
+                container.remove(&c);
+            }
+            *self.inner.streaming_body_box.borrow_mut() = None;
+            *self.inner.streaming_thinking_label.borrow_mut() = None;
+    
+            self.inner.last_chat_sig.borrow_mut().clear();
+        };
         let st = self.inner.state.borrow();
         let lang = resolve_lang(&st.config.language);
         let Some(sid) = st.main_session_id.clone() else {
+            clear();
             *self.inner.last_rendered_session.borrow_mut() = None;
             return;
         };
@@ -2118,6 +2122,7 @@ impl MainWindow {
         *self.inner.last_rendered_session.borrow_mut() = Some(sid.clone());
 
         let Some(sess) = st.live_sessions.get(&sid) else {
+            clear();
             return;
         };
 
@@ -2136,8 +2141,8 @@ impl MainWindow {
                     "|{}:{:?}:{}:{}:{}:{}/{}:{:?}",
                     m.id,
                     m.role,
-                    m.text.len(),
-                    m.thinking.len(),
+                    &m.text,
+                    &m.thinking,
                     m.tools.len(),
                     m.approvals.len(),
                     m.attachments.len(),
@@ -2156,6 +2161,7 @@ impl MainWindow {
             drop(st);
             return;
         }
+        clear();
         *self.inner.last_chat_sig.borrow_mut() = sig;
 
         let msg_count = sess.messages.len();
