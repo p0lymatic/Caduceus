@@ -308,6 +308,12 @@ const BASE_CSS: &str = r#"
     padding: 6px 10px;
 }
 
+.saved-history-row {
+    background-color: @card_bg_color;
+    border-radius: 10px;
+    padding: 8px 10px;
+}
+.saved-history-explanation { color: alpha(@window_fg_color, 0.79); }
 .tool-steps-body {
     border-top: 1px solid @borders;
     padding: 5px 7px 7px;

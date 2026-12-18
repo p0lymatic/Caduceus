@@ -2,6 +2,7 @@
 mod composer_tests;
 mod inspector;
 mod message_actions;
+mod saved_history;
 mod session_menu;
 mod sidebar;
 #[cfg(test)]
@@ -59,6 +60,7 @@ struct MainWindowInner {
     opening_serial: std::cell::Cell<u64>,
     opening: std::cell::Cell<Option<u64>>,
     opening_banner: adw::Banner,
+    saved_history: saved_history::Strip,
     draft_key: RefCell<Option<DraftKey>>,
     drafts: RefCell<HashMap<DraftKey, Draft>>,
     state: Rc<RefCell<AppState>>,
@@ -469,6 +471,8 @@ impl MainWindow {
             .revealed(false)
             .build();
         content_vbox.append(&opening_banner);
+        let saved_history = saved_history::Strip::new();
+        content_vbox.append(&saved_history.banner);
         let notices = adw::ToastOverlay::new();
         notices.set_child(Some(&messages_scroll));
         content_vbox.append(&notices);
@@ -756,6 +760,7 @@ impl MainWindow {
             opening_serial: Default::default(),
             opening: Default::default(),
             opening_banner,
+            saved_history,
             draft_key: RefCell::new(None),
             drafts: RefCell::new(HashMap::new()),
             state: state.clone(),
@@ -1065,6 +1070,7 @@ impl MainWindow {
                 .send_blocking(UiCommand::Reconnect(cfg));
         });
 
+        mw.inner.saved_history.bind(&mw);
         mw.connect_signals(
             &new_session_btn,
             &skills_btn,
@@ -2031,6 +2037,7 @@ impl MainWindow {
     }
 
     pub fn refresh_connection(&self) {
+        self.refresh_saved_history();
         self.refresh_workspace();
         let st = self.inner.state.borrow();
         let lang = resolve_lang(&st.config.language);
@@ -2840,6 +2847,7 @@ impl MainWindow {
     }
 
     pub fn refresh_chat(&self) {
+        self.refresh_saved_history();
         self.refresh_agents_count();
         self.sync_draft();
         self.refresh_status_only();

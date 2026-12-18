@@ -74,6 +74,24 @@ Legacy gateways returning `inflight` can restore a partial response, error
 and corrections. Committed display text wins over related model-only snapshots.
 This does not implement full canonical owner-event replay or queued-turn recovery.
 
+### Reading saved history after a lost live stream
+
+A previously confirmed saved chat shows when its connection or subscription
+was lost. When the same gateway/profile is ready, **Refresh saved history**
+opens a separate read-only preview of text from up to 120 latest saved rows.
+It does not replace the chat, resend a prompt, or reattach a live viewer;
+local draft text, attachments, and unconfirmed messages stay in place.
+The lost-live notice remains after a read. A new chat without a proven
+stored identity has no shortcut.
+
+This reader requires the exact saved ID and profile on the page and the same
+physical owner for each row. It does not show redirected, ancestor, unstamped
+or malformed history. The preview excludes model reasoning and tool output.
+It makes one bounded GET on an explicit click, never on a reconnect or a
+subscription-loss event. Leaving the view, switching chat/owner, or closing
+the preview prevents a delayed response from opening or replacing a view,
+even when the user has since returned to the original chat.
+
 ## Workspace and Git review
 
 A Desktop chat with a known workspace can open Files or Git next to its

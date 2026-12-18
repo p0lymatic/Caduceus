@@ -14,7 +14,7 @@ mod wordmark;
 
 use crate::state::{
     AgentStatus, AppState, BackendEvent, CaptureTarget, ChatMessage, ConnectionStatus, MessageRole,
-    SessionState, UiCommand,
+    SavedIdentity, SessionState, StreamLoss, UiCommand,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -84,6 +84,7 @@ pub fn handle_backend_event(
                 if changed {
                     main_win.refresh_chat();
                 }
+                main_win.refresh_saved_history();
                 main_win.refresh_model_selector();
                 main_win.refresh_status_only();
                 if data["operation"] == "compress" {
@@ -111,11 +112,13 @@ pub fn handle_backend_event(
         BackendEvent::DesktopApi(api) => {
             state.borrow_mut().desktop_api = Some(api);
             main_win.refresh_workspace();
+            main_win.refresh_saved_history();
         }
         BackendEvent::ConnectionChanged(status) => {
             let connected = matches!(status, ConnectionStatus::Connected);
             {
                 let mut st = state.borrow_mut();
+                let lost_link = !connected && st.connection == ConnectionStatus::Connected;
                 st.connection = status;
                 if !connected {
                     // Allow the next healthy connection to auto-open the
@@ -124,6 +127,9 @@ pub fn handle_backend_event(
                     st.desktop_api = None;
                     st.rosters.clear();
                     for session in st.live_sessions.values_mut() {
+                        if lost_link && session.saved_identity.is_some() {
+                            session.stream_loss = Some(StreamLoss::Connection);
+                        }
                         session.prompts.clear();
                         session.lose_turn();
                     }
@@ -271,11 +277,20 @@ pub fn handle_backend_event(
                 {
                     return;
                 }
+                let saved_identity = owner
+                    .as_ref()
+                    .filter(|_| crate::desktop_api::saved_history::valid_id(&stored_id))
+                    .and_then(|a| a.saved_history_owner())
+                    .map(|owner| SavedIdentity {
+                        owner,
+                        instance: st.config.hermes.active_instance_id.clone(),
+                    });
                 let mut session = SessionState {
                     live_id: live_id.clone(),
                     stored_id,
                     title,
                     execution_generation,
+                    saved_identity,
                     messages,
                     ..Default::default()
                 };

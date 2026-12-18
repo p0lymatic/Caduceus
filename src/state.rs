@@ -418,6 +418,18 @@ pub enum BackendEvent {
     ClearPointer,
 }
 
+#[derive(Clone, Debug)]
+pub struct SavedIdentity {
+    pub instance: String,
+    pub owner: crate::desktop_api::saved_history::Owner,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamLoss {
+    Subscription,
+    Connection,
+}
+
 #[derive(Debug, Default)]
 pub struct SessionState {
     pub prompts: Vec<crate::prompts::Prompt>,
@@ -426,6 +438,8 @@ pub struct SessionState {
     pub stored_id: String,
     pub title: String,
     pub execution_generation: u64,
+    pub saved_identity: Option<SavedIdentity>,
+    pub stream_loss: Option<StreamLoss>,
     pub messages: Vec<ChatMessage>,
     pub tool_turn: ToolTurn,
     pub start_ids: std::collections::VecDeque<String>,

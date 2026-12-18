@@ -1,6 +1,7 @@
 //! Track the tool receipts of the current response, not globally by tool id.
 use super::{
-    AgentStatus, ChatMessage, MessageRole, SessionState, ToolCallItem, ToolRunScope, ToolStatus,
+    AgentStatus, ChatMessage, MessageRole, SessionState, StreamLoss, ToolCallItem, ToolRunScope,
+    ToolStatus,
 };
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
@@ -451,11 +452,16 @@ impl SessionState {
     }
 
     pub fn lose_subscription(&mut self, order: FrameOrder) -> bool {
-        if !self.is_generating || !self.tool_turn.receipts.gap(&order) {
+        if !self.tool_turn.receipts.gap(&order) {
             return false;
         }
-        self.lose_turn();
-        true
+        let was_running = self.is_generating;
+        if was_running {
+            self.lose_turn();
+        }
+        let changed =
+            self.stream_loss.replace(StreamLoss::Subscription) != Some(StreamLoss::Subscription);
+        was_running || changed
     }
 
     pub fn lose_turn(&mut self) {
