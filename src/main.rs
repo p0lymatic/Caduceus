@@ -181,6 +181,30 @@ const BASE_CSS: &str = r#"
     border-top: 1px solid @borders;
 }
 
+.connection-detail {
+    font-size: 0.78em;
+    opacity: 0.72;
+}
+
+.connection-banner {
+    margin: 8px 16px 0 16px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background-color: alpha(@warning_color, 0.12);
+    border: 1px solid alpha(@warning_color, 0.40);
+    transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.connection-banner-error {
+    background-color: alpha(@error_color, 0.12);
+    border-color: alpha(@error_color, 0.45);
+}
+
+.banner-action {
+    border-radius: 8px;
+    padding: 2px 10px;
+}
+
 .instance-btn {
     border-radius: 8px;
     padding: 4px 8px;
@@ -202,6 +226,13 @@ const BASE_CSS: &str = r#"
 .status-connecting {
     background-color: @warning_color;
     box-shadow: 0 0 6px alpha(@warning_color, 0.45);
+    animation: status-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes status-pulse {
+    0% { opacity: 1; }
+    50% { opacity: 0.35; }
+    100% { opacity: 1; }
 }
 
 .status-disconnected {

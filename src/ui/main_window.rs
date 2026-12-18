@@ -39,6 +39,10 @@ struct MainWindowInner {
     status_dot: gtk4::Box,
     status_icon_slot: gtk4::Box,
     status_host_lbl: gtk4::Label,
+    status_detail_lbl: gtk4::Label,
+    instance_btn: gtk4::Button,
+    connection_banner: gtk4::Revealer,
+    connection_banner_lbl: gtk4::Label,
     chat_title_lbl: gtk4::Label,
     agent_activity_box: gtk4::Box,
     agent_spinner: gtk4::Spinner,
@@ -163,9 +167,22 @@ impl MainWindow {
         let status_host_lbl = gtk4::Label::builder()
             .label(&active_inst.name)
             .xalign(0.0)
-            .hexpand(true)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
+        let status_detail_lbl = gtk4::Label::builder()
+            .label("")
+            .xalign(0.0)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .css_classes(["dim-label", "connection-detail"])
+            .build();
+        let status_text_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .valign(gtk4::Align::Center)
+            .build();
+        status_text_box.append(&status_host_lbl);
+        status_text_box.append(&status_detail_lbl);
         let instance_chevron = gtk4::Image::from_icon_name("pan-down-symbolic");
         let instance_btn_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -173,7 +190,7 @@ impl MainWindow {
             .build();
         instance_btn_box.append(&status_dot);
         instance_btn_box.append(&status_icon_slot);
-        instance_btn_box.append(&status_host_lbl);
+        instance_btn_box.append(&status_text_box);
         instance_btn_box.append(&instance_chevron);
 
         let instance_btn = gtk4::Button::builder()
@@ -274,6 +291,33 @@ impl MainWindow {
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .child(&messages_clamp)
             .build();
+
+        let connection_banner_lbl = gtk4::Label::builder()
+            .label("")
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .build();
+        let banner_btn = gtk4::Button::builder()
+            .label("Повторить")
+            .valign(gtk4::Align::Center)
+            .css_classes(["flat", "banner-action"])
+            .build();
+        let banner_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(10)
+            .css_classes(["connection-banner"])
+            .build();
+        banner_box.append(&gtk4::Image::from_icon_name("dialog-warning-symbolic"));
+        banner_box.append(&connection_banner_lbl);
+        banner_box.append(&banner_btn);
+        let connection_banner = gtk4::Revealer::builder()
+            .transition_type(gtk4::RevealerTransitionType::SlideDown)
+            .transition_duration(200)
+            .reveal_child(false)
+            .child(&banner_box)
+            .build();
+        content_vbox.append(&connection_banner);
         content_vbox.append(&messages_scroll);
 
         // ── Composer ─────────────────────────────────────────────────────────
@@ -486,6 +530,10 @@ impl MainWindow {
             status_dot,
             status_icon_slot,
             status_host_lbl,
+            status_detail_lbl,
+            instance_btn: instance_btn.clone(),
+            connection_banner,
+            connection_banner_lbl,
             chat_title_lbl,
             agent_activity_box,
             agent_spinner,
@@ -538,6 +586,15 @@ impl MainWindow {
                 mw_stack.refresh_connection();
                 mw_stack.refresh_appearance();
             }
+        });
+
+        let mw_banner = mw.clone();
+        banner_btn.connect_clicked(move |_| {
+            let cfg = mw_banner.inner.state.borrow().config.clone();
+            let _ = mw_banner
+                .inner
+                .ui_tx
+                .send_blocking(UiCommand::Reconnect(cfg));
         });
 
         mw.connect_signals(
@@ -1159,6 +1216,60 @@ impl MainWindow {
             .status_icon_slot
             .append(&agent_icon(active.kind, 18));
 
+        let note = st.connection_note.trim();
+        let (detail, tooltip, show_banner, banner_text, banner_error) = match &st.connection {
+            ConnectionStatus::Connected => {
+                let detail = if note.is_empty() {
+                    "Подключено".to_string()
+                } else {
+                    format!("Подключено · {note}")
+                };
+                (detail.clone(), detail, false, String::new(), false)
+            }
+            ConnectionStatus::Connecting => {
+                let detail = "Подключение…".to_string();
+                let tip = if note.is_empty() {
+                    detail.clone()
+                } else {
+                    format!("Подключение · {note}…")
+                };
+                (detail, tip, false, String::new(), false)
+            }
+            ConnectionStatus::Disconnected => {
+                let show = !note.is_empty();
+                let tip = if note.is_empty() {
+                    "Нет подключения".to_string()
+                } else {
+                    format!("Нет связи · {note}")
+                };
+                (
+                    "Нет связи".to_string(),
+                    tip,
+                    show,
+                    "Hermes недоступен — проверьте, что сервер запущен".to_string(),
+                    true,
+                )
+            }
+            ConnectionStatus::Error(e) => {
+                let tip = if e.trim().is_empty() {
+                    "Ошибка подключения".to_string()
+                } else {
+                    format!("Ошибка подключения: {e}")
+                };
+                (
+                    "Ошибка подключения".to_string(),
+                    tip,
+                    true,
+                    format!("Hermes недоступен · {e}"),
+                    true,
+                )
+            }
+        };
+
+        self.inner.status_detail_lbl.set_label(&detail);
+        self.inner.status_detail_lbl.set_tooltip_text(Some(&tooltip));
+        self.inner.instance_btn.set_tooltip_text(Some(&tooltip));
+
         let dot = &self.inner.status_dot;
         dot.remove_css_class("status-connected");
         dot.remove_css_class("status-connecting");
@@ -1169,6 +1280,21 @@ impl MainWindow {
             ConnectionStatus::Disconnected | ConnectionStatus::Error(_) => {
                 dot.add_css_class("status-disconnected");
             }
+        }
+        dot.set_tooltip_text(Some(&tooltip));
+
+        if show_banner {
+            self.inner.connection_banner_lbl.set_label(&banner_text);
+            self.inner
+                .connection_banner
+                .set_reveal_child(true);
+            if banner_error {
+                self.inner
+                    .connection_banner
+                    .add_css_class("connection-banner-error");
+            }
+        } else {
+            self.inner.connection_banner.set_reveal_child(false);
         }
     }
 

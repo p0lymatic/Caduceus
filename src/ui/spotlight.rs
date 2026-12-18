@@ -406,6 +406,26 @@ impl SpotlightWindow {
         dot.remove_css_class("status-connected");
         dot.remove_css_class("status-connecting");
         dot.remove_css_class("status-disconnected");
+        let note = st.connection_note.trim();
+        let tip = match &st.connection {
+            ConnectionStatus::Connected => {
+                if note.is_empty() {
+                    "Подключено".to_string()
+                } else {
+                    format!("Подключено · {note}")
+                }
+            }
+            ConnectionStatus::Connecting => "Подключение…".to_string(),
+            ConnectionStatus::Disconnected => {
+                if note.is_empty() {
+                    "Нет подключения".to_string()
+                } else {
+                    format!("Нет связи · {note}")
+                }
+            }
+            ConnectionStatus::Error(e) => format!("Ошибка подключения: {e}"),
+        };
+        dot.set_tooltip_text(Some(&tip));
         match &st.connection {
             ConnectionStatus::Connected => dot.add_css_class("status-connected"),
             ConnectionStatus::Connecting => dot.add_css_class("status-connecting"),

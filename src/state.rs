@@ -230,6 +230,7 @@ pub enum UiCommand {
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
     ConnectionChanged(ConnectionStatus),
+    ConnectionNote(String),
     SessionsLoaded(Vec<SessionSummary>),
     SessionCreated {
         live_id: String,
@@ -384,6 +385,7 @@ pub struct SessionState {
 pub struct AppState {
     pub config: Config,
     pub connection: ConnectionStatus,
+    pub connection_note: String,
     pub sessions: Vec<SessionSummary>,
     pub live_sessions: HashMap<String, SessionState>,
     pub main_session_id: Option<String>,
@@ -399,6 +401,8 @@ pub struct AppState {
     pub mcp_servers: Vec<McpServerRow>,
     pub plugins: Vec<PluginRow>,
     pub pending_main_user_msg: Option<ChatMessage>,
+    pub pending_spotlight_user_msg: Option<ChatMessage>,
+    pub auto_resume_attempted: bool,
     pub agent_tools: Vec<(String, Vec<String>)>,
 }
 
@@ -407,6 +411,7 @@ impl AppState {
         Self {
             config,
             connection: ConnectionStatus::Disconnected,
+            connection_note: String::new(),
             sessions: Vec::new(),
             live_sessions: HashMap::new(),
             main_session_id: None,
@@ -422,6 +427,8 @@ impl AppState {
             mcp_servers: Vec::new(),
             plugins: Vec::new(),
             pending_main_user_msg: None,
+            pending_spotlight_user_msg: None,
+            auto_resume_attempted: false,
             agent_tools: Vec::new(),
         }
     }

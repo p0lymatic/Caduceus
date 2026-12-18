@@ -92,6 +92,9 @@ struct ResolvedWsTarget {
     url: String,
     subprotocols: Option<String>,
     bearer_token: Option<String>,
+    /// Human-readable connection mode shown in the UI, so a green dot
+    /// always says *how* we are connected (direct serve vs gateway).
+    note: Option<String>,
 }
 
 fn append_token_query(url: &str, token: &str) -> String {
@@ -200,6 +203,7 @@ async fn resolve_connection_target(instance: &HermesInstance) -> ResolvedWsTarge
                 url: append_token_query("ws://127.0.0.1:9119/api/ws", &token),
                 subprotocols: None,
                 bearer_token: Some(token),
+                note: Some("Hermes serve".to_string()),
             };
         }
         if let Some((url, protos)) = probe_hermes_gateway_attach().await {
@@ -207,12 +211,14 @@ async fn resolve_connection_target(instance: &HermesInstance) -> ResolvedWsTarge
                 url,
                 subprotocols: Some(protos),
                 bearer_token: None,
+                note: Some("Hermes gateway".to_string()),
             };
         }
         return ResolvedWsTarget {
             url: normalize_ws_url(&instance.ws_url),
             subprotocols: None,
             bearer_token: None,
+            note: Some("Hermes".to_string()),
         };
     }
 
@@ -224,6 +230,7 @@ async fn resolve_connection_target(instance: &HermesInstance) -> ResolvedWsTarge
             url,
             subprotocols: None,
             bearer_token: Some(token),
+            note: Some("Hermes remote".to_string()),
         };
     }
 
@@ -235,6 +242,7 @@ async fn resolve_connection_target(instance: &HermesInstance) -> ResolvedWsTarge
                     url,
                     subprotocols: None,
                     bearer_token: Some(auto_tok),
+                    note: Some("Hermes remote".to_string()),
                 };
             }
         }
@@ -244,6 +252,7 @@ async fn resolve_connection_target(instance: &HermesInstance) -> ResolvedWsTarge
         url,
         subprotocols: None,
         bearer_token: None,
+        note: Some("Hermes remote".to_string()),
     }
 }
 
@@ -297,6 +306,11 @@ pub async fn run_backend(
         }
 
         let target = resolve_connection_target(&active).await;
+        if let Some(note) = &target.note {
+            let _ = ev_tx
+                .send(BackendEvent::ConnectionNote(note.clone()))
+                .await;
+        }
 
         if debug_ws {
             eprintln!("[WS] Connecting to {}", redact_url(&target.url));
@@ -338,10 +352,7 @@ pub async fn run_backend(
                 if debug_ws {
                     eprintln!("[WS] Handshake HTTP {}", resp.status());
                 }
-                tracing::info!("Connected to Hermes gateway ({})", active.name);
-                let _ = ev_tx
-                    .send(BackendEvent::ConnectionChanged(ConnectionStatus::Connected))
-                    .await;
+                tracing::info!("Hermes transport ready ({}), verifying RPC…", active.name);
 
                 let reconnect_now =
                     handle_connection(ws_stream, &mut config, debug_ws, &ui_rx, &ev_tx).await;
@@ -448,6 +459,9 @@ where
     let (mut write, mut read) = ws_stream.split();
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
     let mut pending: HashMap<String, PendingRpc> = HashMap::new();
+    let mut verified = false;
+    let verify_deadline = tokio::time::sleep(Duration::from_secs(8));
+    tokio::pin!(verify_deadline);
 
     let send_rpc = |req: JsonRpcRequest,
                     kind: PendingRpc,
@@ -518,6 +532,15 @@ where
             _ = ping_interval.tick() => {
                 send_rpc(build_ping(&next_id("ping")), PendingRpc::Ping, &mut pending, &out_tx);
             }
+            _ = &mut verify_deadline, if !verified => {
+                tracing::warn!("Hermes RPC verification timed out");
+                let _ = ev_tx
+                    .send(BackendEvent::ConnectionChanged(ConnectionStatus::Error(
+                        "Hermes не отвечает на запросы".to_string(),
+                    )))
+                    .await;
+                return false;
+            }
             ws_msg = read.next() => {
                 match ws_msg {
                     Some(Ok(Message::Text(text))) => {
@@ -536,6 +559,7 @@ where
                                 &out_tx,
                                 ev_tx,
                                 debug_ws,
+                                &mut verified,
                             ).await;
                         }
                     }
@@ -898,6 +922,7 @@ async fn handle_incoming_frame(
     out_tx: &mpsc::UnboundedSender<String>,
     ev_tx: &async_channel::Sender<BackendEvent>,
     debug_ws: bool,
+    verified: &mut bool,
 ) {
     match frame {
         IncomingFrame::Response { id, result, error } => {
@@ -905,6 +930,17 @@ async fn handle_incoming_frame(
                 return;
             };
             if let Some(err) = error {
+                if !*verified {
+                    // The socket opened but the server rejected our first
+                    // RPC. This is not a healthy connection: surface the
+                    // error instead of a misleading green dot.
+                    *verified = true;
+                    let _ = ev_tx
+                        .send(BackendEvent::ConnectionChanged(ConnectionStatus::Error(
+                            err.message.clone(),
+                        )))
+                        .await;
+                }
                 match rpc {
                     PendingRpc::Ping | PendingRpc::Capabilities => {}
                     PendingRpc::SessionCloseBeforeDelete {
@@ -939,6 +975,12 @@ async fn handle_incoming_frame(
                 return;
             }
             let val = result.unwrap_or(serde_json::Value::Null);
+            if !*verified {
+                *verified = true;
+                let _ = ev_tx
+                    .send(BackendEvent::ConnectionChanged(ConnectionStatus::Connected))
+                    .await;
+            }
             match rpc {
                 PendingRpc::Capabilities
                 | PendingRpc::Ping

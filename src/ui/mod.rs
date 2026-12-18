@@ -27,7 +27,15 @@ pub fn handle_backend_event(
     match event {
         BackendEvent::ConnectionChanged(status) => {
             let connected = matches!(status, ConnectionStatus::Connected);
-            state.borrow_mut().connection = status;
+            {
+                let mut st = state.borrow_mut();
+                st.connection = status;
+                if !connected {
+                    // Allow the next healthy connection to auto-open the
+                    // most recent session again.
+                    st.auto_resume_attempted = false;
+                }
+            }
             main_win.refresh_connection();
             spotlight.refresh_connection();
             if connected {
@@ -36,9 +44,40 @@ pub fn handle_backend_event(
                 let _ = ui_tx.send_blocking(UiCommand::FetchModels);
             }
         }
+        BackendEvent::ConnectionNote(note) => {
+            state.borrow_mut().connection_note = note;
+            main_win.refresh_connection();
+            spotlight.refresh_connection();
+        }
         BackendEvent::SessionsLoaded(sessions) => {
-            state.borrow_mut().sessions = sessions;
+            let auto_resume = {
+                let mut st = state.borrow_mut();
+                st.sessions = sessions;
+                if st.main_session_id.is_none() && !st.auto_resume_attempted {
+                    let latest = st
+                        .sessions
+                        .iter()
+                        .max_by(|a, b| {
+                            a.started_at
+                                .partial_cmp(&b.started_at)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .map(|s| s.stored_id.clone());
+                    if latest.is_some() {
+                        st.auto_resume_attempted = true;
+                    }
+                    latest
+                } else {
+                    None
+                }
+            };
             main_win.refresh_sessions();
+            if let Some(stored_id) = auto_resume {
+                let _ = ui_tx.send_blocking(UiCommand::ResumeSession {
+                    stored_id,
+                    for_spotlight: false,
+                });
+            }
         }
         BackendEvent::SessionCreated {
             live_id,
@@ -52,13 +91,16 @@ pub fn handle_backend_event(
                 let mut is_generating = false;
                 let mut agent_status = AgentStatus::Idle;
                 let mut turn_started_at = None;
-                if !for_spotlight {
-                    if let Some(pending_msg) = st.pending_main_user_msg.take() {
-                        messages.push(pending_msg);
-                        is_generating = true;
-                        agent_status = AgentStatus::Thinking;
-                        turn_started_at = Some(std::time::Instant::now());
-                    }
+                let pending = if for_spotlight {
+                    st.pending_spotlight_user_msg.take()
+                } else {
+                    st.pending_main_user_msg.take()
+                };
+                if let Some(pending_msg) = pending {
+                    messages.push(pending_msg);
+                    is_generating = true;
+                    agent_status = AgentStatus::Thinking;
+                    turn_started_at = Some(std::time::Instant::now());
                 }
                 st.live_sessions.insert(
                     live_id.clone(),
