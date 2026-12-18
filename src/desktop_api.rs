@@ -324,12 +324,18 @@ impl Api {
         body: Option<Value>,
         limit: usize,
     ) -> Result<Vec<u8>> {
-        let url = endpoint(&self.inner.origin, path)?;
+        let mut url = endpoint(&self.inner.origin, path)?;
+        // Many dashboard readers resolve their own default profile instead of
+        // inheriting the request context. Pin that selector on the wire, too.
+        if !path.starts_with("/api/profiles") && !url.query_pairs().any(|(k, _)| k == "profile") {
+            url.query_pairs_mut().append_pair("profile", &self.profile);
+        }
         if !self.is_active() {
             return Err("Hermes disconnected".into());
         }
         let seconds = match (method.as_str(), path.split('?').next().unwrap_or("")) {
             ("POST", "/api/profiles") => 300,
+            ("POST", p) if p.ends_with("/install") => 300,
             ("POST", p) if p.starts_with("/api/cron/jobs/") && p.ends_with("/trigger") => 86400,
             (_, p) if p.starts_with("/api/audio/") => 600,
             _ => 60,

@@ -13,16 +13,21 @@ use std::rc::Rc;
 mod forms;
 use forms::Form;
 mod cron;
+mod messaging;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Route {
     Cron,
+    Messaging,
+    Pairing,
     Inbox,
 }
 
 impl Route {
     pub fn label(self, l: Lang) -> &'static str {
         match self {
+            Self::Messaging => l.t("Мессенджеры", "Messaging", "Messenger"),
+            Self::Pairing => l.t("Доступ к боту", "Bot access", "Bot-Zugriff"),
             Self::Cron => l.t("Расписание", "Scheduled jobs", "Zeitpläne"),
             Self::Inbox => l.t("Входящие", "Inbox", "Posteingang"),
         }
@@ -30,8 +35,10 @@ impl Route {
 
     pub fn icon(self) -> &'static str {
         match self {
+            Self::Messaging => "chat-message-new-symbolic",
+            Self::Pairing => "system-users-symbolic",
             Self::Cron => "alarm-symbolic",
-            Self::Inbox => "mail-inbox-symbolic",
+            Self::Inbox => "mail-unread-symbolic",
         }
     }
 
@@ -52,6 +59,8 @@ impl Route {
         };
         let page = Page::new(mw, api, self.label(l));
         match self {
+            Self::Messaging => messaging::platforms(&page),
+            Self::Pairing => messaging::pairing(&page),
             Self::Cron => cron::jobs(&page),
             Self::Inbox => cron::inbox(&page),
         }
@@ -81,6 +90,27 @@ fn caption(text: &str) -> gtk4::Label {
     lab.add_css_class("dim-label");
     lab.add_css_class("caption");
     lab
+}
+fn csv(s: &str) -> Vec<&str> {
+    s.split([',', '\n'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+fn joined(v: &Value) -> String {
+    rows(v)
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+fn human(s: &str) -> String {
+    let name = s.replace(['_', '-'], " ");
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+        None => name,
+    }
 }
 fn heading(text: &str) -> gtk4::Label {
     let lab = label(text);
@@ -163,6 +193,7 @@ struct Page {
     reload: glib::WeakRef<gtk4::Button>,
     overlay: glib::WeakRef<adw::ToastOverlay>,
     serial: Rc<Cell<u64>>,
+    submit_button: Rc<std::cell::RefCell<Option<glib::WeakRef<gtk4::Button>>>>,
 }
 
 impl Page {
@@ -207,6 +238,7 @@ impl Page {
             reload: reload.downgrade(),
             overlay: overlay.downgrade(),
             serial: Rc::new(Cell::new(0)),
+            submit_button: Default::default(),
         };
         dialog.present(Some(mw.window()));
         page
@@ -391,7 +423,7 @@ impl Page {
     }
 }
 
-pub const ROUTES: &[Route] = &[Route::Cron, Route::Inbox];
+pub const ROUTES: &[Route] = &[Route::Cron, Route::Inbox, Route::Messaging, Route::Pairing];
 
 pub struct StatusBar {
     pub root: gtk4::Box,

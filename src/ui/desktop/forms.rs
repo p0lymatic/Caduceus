@@ -127,6 +127,18 @@ impl Form {
     {
         let save = button(title);
         save.add_css_class("suggested-action");
+        if let Some(h) = self.page.header.upgrade() {
+            if let Some(old) = self
+                .page
+                .submit_button
+                .borrow()
+                .as_ref()
+                .and_then(|b| b.upgrade())
+            {
+                h.remove(&old);
+            }
+            *self.page.submit_button.borrow_mut() = Some(save.downgrade());
+        }
         self.page.header(&save);
         let fields = self.fields;
         self.page.action(&save, move |p| {

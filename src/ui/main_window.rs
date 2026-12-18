@@ -42,7 +42,6 @@ struct MainWindowInner {
     artifacts_btn: gtk4::Button,
     status: desktop::StatusBar,
     desktop_nav: gtk4::Box,
-    desktop_nav_labels: Vec<gtk4::Label>,
     session_list: gtk4::ListBox,
     search_entry: gtk4::SearchEntry,
     status_dot: gtk4::Box,
@@ -113,6 +112,7 @@ impl MainWindow {
         let sidebar_toolbar = adw::ToolbarView::new();
         let sidebar_header = adw::HeaderBar::new();
         sidebar_header.set_show_title(false);
+        sidebar_header.set_show_end_title_buttons(false);
 
         let lang = resolve_lang(&state.borrow().config.language);
 
@@ -161,24 +161,6 @@ impl MainWindow {
             .spacing(2)
             .css_classes(["desktop-navigation"])
             .build();
-        let mut desktop_nav_labels = Vec::new();
-        for (key, icon, target) in [
-            ("new_session", "list-add-symbolic", &new_session_btn),
-            ("skills", "accessories-dictionary-symbolic", &skills_btn),
-            ("tools", "preferences-system-symbolic", &tools_btn),
-        ] {
-            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
-            row.append(&gtk4::Image::from_icon_name(icon));
-            let label = gtk4::Label::builder().label(tr(lang, key)).xalign(0.0).build();
-            row.append(&label);
-            desktop_nav_labels.push(label);
-            let button = gtk4::Button::builder().child(&row).css_classes(["flat"]).build();
-            let target = target.downgrade();
-            button.connect_clicked(move |_| {
-                if let Some(target) = target.upgrade() { target.emit_clicked(); }
-            });
-            desktop_nav.append(&button);
-        }
         sidebar_vbox.append(&desktop_nav);
 
         let session_list = gtk4::ListBox::builder()
@@ -591,7 +573,6 @@ impl MainWindow {
             artifacts_btn,
             status,
             desktop_nav,
-            desktop_nav_labels,
             session_list,
             search_entry,
             status_dot,
@@ -754,9 +735,6 @@ impl MainWindow {
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
         self.inner.status.translate(lang);
         self.inner.artifacts_btn.set_tooltip_text(Some(tr(lang, "artifacts")));
-        for (label, key) in self.inner.desktop_nav_labels.iter().zip(["new_session", "skills", "tools"]) {
-            label.set_label(tr(lang, key));
-        }
         self.inner
             .new_session_btn
             .set_tooltip_text(Some(tr(lang, "new_session")));
@@ -1806,11 +1784,38 @@ impl MainWindow {
         dialog.present();
     }
 
+    fn desktop_navigation(&self, lang: crate::i18n::ResolvedLang) {
+        let nav = &self.inner.desktop_nav;
+        while let Some(c) = nav.first_child() { nav.remove(&c); }
+        for (name, symbol, target) in [
+            (tr(lang, "new_session"), "list-add-symbolic", Some(&self.inner.new_session_btn)),
+            (tr(lang, "skills"), "accessories-dictionary-symbolic", Some(&self.inner.skills_btn)),
+            (tr(lang, "tools"), "preferences-system-symbolic", Some(&self.inner.tools_btn)),
+            (desktop::Route::Messaging.label(lang), desktop::Route::Messaging.icon(), None),
+            (tr(lang, "artifacts"), "folder-documents-symbolic", Some(&self.inner.artifacts_btn)),
+        ] {
+            let (btn, lab) = desktop::labeled_button(symbol, name);
+            lab.set_hexpand(true);
+            lab.set_xalign(0.);
+            if let Some(target) = target {
+                let target = target.downgrade();
+                btn.connect_clicked(move |_| {
+                    if let Some(target) = target.upgrade() { target.emit_clicked(); }
+                });
+            } else {
+                let mw = self.clone();
+                btn.connect_clicked(move |_| desktop::Route::Messaging.open(&mw));
+            }
+            nav.append(&btn);
+        }
+    }
+
     pub fn refresh_appearance(&self) {
         let st = self.inner.state.borrow();
         let desktop = st.config.appearance.ui_style != "classic";
         if desktop {
             self.window.add_css_class("hermes-desktop");
+            self.desktop_navigation(resolve_lang(&st.config.language));
         } else {
             self.window.remove_css_class("hermes-desktop");
         }
