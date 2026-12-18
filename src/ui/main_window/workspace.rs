@@ -227,6 +227,17 @@ impl MainWindow {
         self.workspace_scope().is_some_and(|s| s.same(scope))
     }
 
+    pub(in crate::ui) fn workspace_generation(&self, scope: &Scope) -> Option<u64> {
+        if !self.workspace_is_current(scope) {
+            return None;
+        }
+        self.state()
+            .borrow()
+            .live_sessions
+            .get(&scope.live)
+            .map(|s| s.execution_generation)
+    }
+
     pub(in crate::ui) fn refresh_workspace(&self) {
         let scope = self.workspace_scope();
         let desktop = self.uses_desktop_shell();

@@ -295,17 +295,34 @@ impl Api {
             .runtime
             .spawn(async move {
                 let bytes = api.request(method, &path, body, 32 * 1024 * 1024).await?;
-                if bytes.is_empty() {
-                    return Ok(Value::Null);
+                decode_json(&bytes)
+            })
+            .await
+            .map_err(|_| "Hermes request cancelled")?
+    }
+
+    /// The normal FastAPI missing-route response is capability evidence.
+    /// A resource-specific 404, malformed JSON, proxy error, or denied request
+    /// does not authorize trying a different endpoint.
+    pub(crate) async fn get_optional_route(
+        &self,
+        path: &str,
+        limit: usize,
+    ) -> Result<Option<Value>> {
+        let api = self.clone();
+        let path = path.to_string();
+        self.inner
+            .runtime
+            .spawn(async move {
+                let (status, bytes) = api.request_raw(Method::GET, &path, None, limit).await?;
+                if missing_route(status, &bytes) {
+                    return Ok(None);
                 }
-                let v: Value =
-                    serde_json::from_slice(&bytes).map_err(|_| "Invalid Hermes JSON response")?;
-                if v.get("ok") == Some(&Value::Bool(false)) {
-                    return Err(
-                        error_detail(&v).unwrap_or_else(|| "Hermes rejected this operation".into())
-                    );
+                let body = checked_response(status, bytes)?;
+                if body.is_empty() {
+                    return Err("Empty Hermes JSON response".into());
                 }
-                Ok(v)
+                decode_json(&body).map(Some)
             })
             .await
             .map_err(|_| "Hermes request cancelled")?
@@ -328,6 +345,17 @@ impl Api {
         body: Option<Value>,
         limit: usize,
     ) -> Result<Vec<u8>> {
+        let (status, bytes) = self.request_raw(method, path, body, limit).await?;
+        checked_response(status, bytes)
+    }
+
+    async fn request_raw(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        limit: usize,
+    ) -> Result<(reqwest::StatusCode, Vec<u8>)> {
         let mut url = endpoint(&self.inner.origin, path)?;
         // Many dashboard readers resolve their own default profile instead of
         // inheriting the request context. Pin that selector on the wire, too.
@@ -393,18 +421,38 @@ impl Api {
             }
             bytes.extend_from_slice(&chunk);
         }
-        if !status.is_success() {
-            let detail = serde_json::from_slice::<Value>(&bytes)
-                .ok()
-                .as_ref()
-                .and_then(error_detail);
-            return Err(match detail {
-                Some(message) => format!("{status} · {message}"),
-                None => status.to_string(),
-            });
-        }
-        Ok(bytes)
+        Ok((status, bytes))
     }
+}
+
+fn missing_route(status: reqwest::StatusCode, bytes: &[u8]) -> bool {
+    status == reqwest::StatusCode::NOT_FOUND
+        && serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v == json!({"detail":"Not Found"}))
+}
+
+fn checked_response(status: reqwest::StatusCode, bytes: Vec<u8>) -> Result<Vec<u8>> {
+    if !status.is_success() {
+        let detail = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .as_ref()
+            .and_then(error_detail);
+        return Err(match detail {
+            Some(message) => format!("{status} · {message}"),
+            None => status.to_string(),
+        });
+    }
+    Ok(bytes)
+}
+
+fn decode_json(bytes: &[u8]) -> Result<Value> {
+    if bytes.is_empty() {
+        return Ok(Value::Null);
+    }
+    let v: Value = serde_json::from_slice(bytes).map_err(|_| "Invalid Hermes JSON response")?;
+    if v.get("ok") == Some(&Value::Bool(false)) {
+        return Err(error_detail(&v).unwrap_or_else(|| "Hermes rejected this operation".into()));
+    }
+    Ok(v)
 }
 
 fn error_detail(v: &Value) -> Option<String> {
@@ -423,6 +471,34 @@ fn error_detail(v: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_real_missing_route_can_select_legacy_review() {
+        use reqwest::StatusCode;
+        for non_missing in [
+            StatusCode::OK,
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ] {
+            assert!(!super::missing_route(
+                non_missing,
+                br#"{"detail":"Not Found"}"#
+            ));
+        }
+        assert!(!super::missing_route(
+            StatusCode::NOT_FOUND,
+            b"<html>404</html>"
+        ));
+        assert!(!super::missing_route(
+            StatusCode::NOT_FOUND,
+            br#"{"detail":"Repository not found"}"#
+        ));
+        assert!(super::missing_route(
+            StatusCode::NOT_FOUND,
+            br#"{"detail":"Not Found"}"#
+        ));
+    }
+
     use super::*;
     #[test]
     fn native_credentials_stay_on_loopback_and_inside_api() {

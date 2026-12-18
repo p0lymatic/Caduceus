@@ -90,6 +90,30 @@ preview and does not continue its request chain. Typing, resizing and switching 
 Git or the file server. No staging, commit, reset, network Git actions, embedded
 terminal or automatic file opening is added by this workflow.
 
+## Read-only Git review
+
+The native inspector splits confirmed repository changes into Index, Working
+tree, and Untracked files, with conflicts shown separately. A file can appear
+in both tracked groups; the app asks Hermes for the exact per-side text
+instead of showing a branch-, turn- or HEAD-wide diff for that row. The count
+by the composer remains the gateway's unique-file total, not the number of
+visible rows. Status is limited to 200 files; partial or inconsistent snapshots
+are marked rather than presented as a clean repository.
+
+Hermes reports the destination of a rename but does not supply its original
+path in this read contract. The destination can be reviewed and is marked as
+such. An untracked file is shown as additions. If Hermes' tracked worktree
+endpoint falls back to an entire-file addition after changes moved, that
+ambiguous patch is not displayed as an exact tracked diff.
+
+Older gateways only enter the separately marked combined HEAD comparison when
+their authenticated endpoint responds with the standard route-not-found
+reply. An authorization failure, server or format error, resource-specific
+404, or failure of a single exact diff never silently changes diff mode.
+Reading again or choosing another file does not run Git mutations. The selected
+chat, workspace, connection, profile and execution generation stay pinned
+for each explicit request; an old result cannot replace a different preview.
+
 ## Reproducing coverage
 
 Run `bash scripts/coverage.sh` (optionally followed by a report directory).

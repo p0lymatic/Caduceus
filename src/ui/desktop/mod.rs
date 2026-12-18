@@ -14,6 +14,7 @@ mod agents;
 mod artifacts;
 mod capabilities;
 mod center;
+mod git_review;
 mod history;
 pub(super) use history::choose_workspace;
 mod forms;
@@ -131,7 +132,7 @@ impl Route {
             if self == Self::Workspace {
                 workspace::browse(&page, scope.cwd, scope.session, scope.backend);
             } else {
-                workspace::git(&page, scope.cwd, &scope.backend);
+                git_review::show(&page, scope.cwd, &scope.backend);
             }
             return;
         }
@@ -310,6 +311,7 @@ struct Page {
     workspace_scope: Option<crate::ui::main_window::workspace::Scope>,
     workspace_route: Option<Route>,
     closed: Rc<Cell<bool>>,
+    loading_label: Option<&'static str>,
     submit_button: Rc<std::cell::RefCell<Option<glib::WeakRef<gtk4::Button>>>>,
 }
 
@@ -471,6 +473,7 @@ impl Page {
             workspace_scope,
             workspace_route,
             closed,
+            loading_label: None,
             submit_button: Default::default(),
         }
     }
@@ -622,7 +625,7 @@ impl Page {
             }
             let serial = page.serial.get() + 1;
             page.serial.set(serial);
-            if page.workspace_route.is_some() {
+            if page.workspace_route.is_some() || page.loading_label.is_some() {
                 if let Some(scope) = page
                     .workspace_scope
                     .as_ref()
@@ -638,16 +641,18 @@ impl Page {
                     .height_request(26)
                     .build();
                 loading.append(&spinner);
-                let lab = caption(match page.workspace_route {
-                    Some(Route::Workspace) => page.l.t(
-                        "Загружаю файлы…",
-                        "Loading files…",
-                        "Dateien werden geladen…",
-                    ),
-                    _ => page
-                        .l
-                        .t("Проверяю Git…", "Checking Git…", "Git wird geprüft…"),
-                });
+                let lab = label(page.loading_label.unwrap_or_else(|| {
+                    match page.workspace_route {
+                        Some(Route::Workspace) => page.l.t(
+                            "Загружаю файлы…",
+                            "Loading files…",
+                            "Dateien werden geladen…",
+                        ),
+                        _ => page
+                            .l
+                            .t("Проверяю Git…", "Checking Git…", "Git wird geprüft…"),
+                    }
+                }));
                 lab.set_justify(gtk4::Justification::Center);
                 lab.set_xalign(0.5);
                 loading.append(&lab);

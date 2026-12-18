@@ -53,11 +53,24 @@ fn photograph(w: &gtk4::Window, name: &str) {
 }
 
 type Requests = Arc<Mutex<Vec<(String, String, Value)>>>;
+const MIXED_PATH: &str = "notes/план & 100%25.md";
+fn diff_text(root: &impl IsA<gtk4::Widget>) -> Option<String> {
+    let v = descendants::<gtk4::TextView>(root)
+        .into_iter()
+        .find(|t| t.is_mapped())?;
+    assert!(!v.is_editable());
+    let b = v.buffer();
+    Some(b.text(&b.start_iter(), &b.end_iter(), false).to_string())
+}
+
 async fn mock(
     request: axum::extract::Request,
     requests: Requests,
     delayed_git: Arc<tokio::sync::Notify>,
-) -> axum::Json<Value> {
+    delayed_diff: Arc<tokio::sync::Notify>,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
     let url = request.uri().to_string();
     let method = request.method().to_string();
     assert_eq!(request.headers()["X-Hermes-Session-Token"], "fixture");
@@ -70,6 +83,58 @@ async fn mock(
         .unwrap()
         .push((method.clone(), url.clone(), v.clone()));
     let route = url.split('?').next().unwrap();
+    let query = url.split_once('?').map(|(_, q)| q).unwrap_or_default();
+    let uri = reqwest::Url::parse(&format!("http://fixture.invalid/?{query}")).unwrap();
+    let fields = uri
+        .query_pairs()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let path = fields.get("path").map(|v| v.as_ref()).unwrap_or_default();
+    let file = fields.get("file").map(|v| v.as_ref()).unwrap_or_default();
+    let staged = fields.get("staged").map(|v| v.as_ref());
+    if method == "GET" && route == "/api/git/review/list" {
+        match path {
+            "/home/agent/old-git" => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(json!({"detail":"Not Found"})),
+                )
+                    .into_response()
+            }
+            "/home/agent/forbidden-git" => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    axum::Json(json!({"detail":"Fixture access denied"})),
+                )
+                    .into_response()
+            }
+            "/home/agent/resource-missing-git" => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(json!({"detail":"Repository not found"})),
+                )
+                    .into_response()
+            }
+            "/home/agent/unavailable-git" => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    axum::Json(json!({"detail":"Fixture down"})),
+                )
+                    .into_response()
+            }
+            "/home/agent/malformed-git" => return (StatusCode::OK, "not json").into_response(),
+            "/home/agent/clean-git" => {
+                return axum::Json(json!({"files":[],"base":null})).into_response()
+            }
+            _ => {}
+        }
+    }
+    if method == "GET" && route == "/api/git/review/diff" && path == "/home/agent/no-diff" {
+        return (
+            StatusCode::NOT_FOUND,
+            axum::Json(json!({"detail":"Not Found"})),
+        )
+            .into_response();
+    }
     axum::Json(match (method.as_str(), route) {
         ("GET", path) if path.ends_with("/mutation-snapshot") => {
             let id = percent_encoding::percent_decode_str(path.split('/').nth(3).unwrap())
@@ -139,18 +204,40 @@ async fn mock(
         ("GET", "/api/fs/git-root") if url.contains("path=%2Fhome%2Fagent%2Fempty") => {
             json!({"root":null})
         }
-        ("GET", "/api/fs/git-root") => json!({"root":"/home/agent/project"}),
+        ("GET", "/api/fs/git-root") => json!({"root":path}),
         ("GET", "/api/git/status") if url.contains("path=%2Fhome%2Fagent%2Fslow") => {
             delayed_git.notified().await;
             json!({"branch":"outdated-fixture","changed":19,"files":[]})
         }
 
+        ("GET", "/api/git/status") if path=="/home/agent/clean-git" => json!({"branch":"clean","changed":0,"files":[]}),
         ("GET", "/api/git/status") => {
-            json!({"branch":"overhaul","ahead":1,"behind":0,"changed":1,"files":[
-                {"path":"README.md","staged":false,"unstaged":true}
+            json!({"branch":"overhaul","ahead":1,"behind":0,"changed":6,"files":[
+                {"path":MIXED_PATH,"staged":true,"unstaged":true,"untracked":false,"conflicted":false},
+                {"path":"новый.txt","staged":false,"unstaged":true,"untracked":true,"conflicted":false},
+                {"path":"renamed.txt","staged":true,"unstaged":false,"untracked":false,"conflicted":false},
+                {"path":"conflicted.txt","staged":false,"unstaged":false,"untracked":false,"conflicted":true},
+                {"path":"late.txt","staged":true,"unstaged":false,"untracked":false,"conflicted":false},
+                {"path":"all-add-stale.txt","staged":false,"unstaged":true,"untracked":false,"conflicted":false}
             ]})
         }
-        ("GET", "/api/git/file-diff") => json!({"diff":"+Fixture edit"}),
+        ("GET", "/api/git/review/list") => json!({"base":null,"files":[
+            {"path":MIXED_PATH,"status":"M","staged":true,"added":9,"removed":2},
+            {"path":"новый.txt","status":"?","staged":false,"added":1,"removed":0},
+            {"path":"renamed.txt","status":"R","staged":true,"added":0,"removed":0},
+            {"path":"conflicted.txt","status":"U","staged":false,"added":0,"removed":0},
+            {"path":"late.txt","status":"M","staged":true,"added":3,"removed":0},
+            {"path":"all-add-stale.txt","status":"M","staged":false,"added":1,"removed":0}
+        ]}),
+        ("GET", "/api/git/review/diff") if file=="late.txt" => {
+            delayed_diff.notified().await;
+            json!({"diff":"+old generation response"})
+        },
+        ("GET", "/api/git/review/diff") if file==MIXED_PATH && staged==Some("true") => json!({"diff":"+Index fixture"}),
+        ("GET", "/api/git/review/diff") if file==MIXED_PATH && staged==Some("false") => json!({"diff":"+Worktree fixture"}),
+        ("GET", "/api/git/review/diff") if matches!(file,"новый.txt"|"all-add-stale.txt"|"renamed.txt") =>
+            json!({"diff":"diff --git a/new b/new\nnew file mode 100644\n--- /dev/null\n+++ b/new\n+New fixture"}),
+        ("GET", "/api/git/file-diff") => json!({"diff":"+Combined fixture"}),
         ("POST", "/api/audio/transcribe") => json!({"ok":true,"transcript":"Диктовка из теста"}),
         ("GET", "/api/learning/graph") => json!({
             "nodes":[
@@ -179,7 +266,7 @@ async fn mock(
             json!({"blueprints":[{"key":"brief","title":"Weekly brief","description":"Calendar summary","fields":[{"name":"time","label":"Time","default":"09:00"}]}]})
         }
         _ => json!({"ok":true}),
-    })
+    }).into_response()
 }
 
 fn visible_label(root: &impl IsA<gtk4::Widget>, text: &str) -> bool {
@@ -202,6 +289,7 @@ async fn workspace_flows(
     mw: &MainWindow,
     requests: &Requests,
     delayed_git: &tokio::sync::Notify,
+    delayed_diff: &tokio::sync::Notify,
     rail: &gtk4::Widget,
     commands: &async_channel::Receiver<crate::state::UiCommand>,
 ) {
@@ -263,23 +351,118 @@ async fn workspace_flows(
     assert!(split.shows_sidebar());
 
     click(&strip, "Изменения Git");
-    wait_for(|| visible_label(rail, "README.md") && visible_label(&strip, "1")).await;
-    assert!(visible_label(&strip, "overhaul"));
+    wait_for(|| visible_label(rail, MIXED_PATH) && visible_label(&strip, "6")).await;
+    assert!(visible_label(&strip, "overhaul") && visible_label(rail, "Конфликты"));
+    assert!(
+        visible_label(rail, "Новые файлы")
+            && visible_label(rail, "В индексе")
+            && visible_label(rail, "Рабочее дерево")
+    );
+    assert!(visible_label(rail, "Переименование · новый путь"));
     assert_eq!(text(), "Черновик перед просмотром");
     assert!(win.visible_dialog().is_none());
     shot(mw, "review-wide");
-    click(rail, "Посмотреть diff");
+    let search = descendants::<gtk4::SearchEntry>(rail)
+        .into_iter()
+        .find(|e| e.is_mapped())
+        .unwrap();
+    search.set_text("план");
+    wait_for(|| !visible_label(rail, "renamed.txt") && visible_label(rail, MIXED_PATH)).await;
+    search.set_text("");
+    wait_for(|| visible_label(rail, "renamed.txt")).await;
+
+    let diff_ready = |expected: &str| {
+        win.visible_dialog()
+            .is_some_and(|d| diff_text(&d).is_some_and(|t| t.contains(expected)))
+    };
+    let send_counts = || {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, u, _)| u.starts_with("/api/git/review/diff"))
+            .count()
+    };
+    let before = send_counts();
+    for (group, file, expected) in [
+        ("В индексе", MIXED_PATH, "+Index fixture"),
+        ("Рабочее дерево", MIXED_PATH, "+Worktree fixture"),
+        ("Новые файлы", "новый.txt", "+New fixture"),
+        ("В индексе", "renamed.txt", "+New fixture"),
+    ] {
+        click(rail, &format!("{group} · {file}"));
+        wait_for(|| diff_ready(expected)).await;
+        win.visible_dialog().unwrap().close();
+        settle().await;
+    }
+    assert_eq!(send_counts() - before, 4);
+    click(rail, "Рабочее дерево · all-add-stale.txt");
+    let refused = win.visible_dialog().unwrap();
+    wait_for(|| visible_label(&refused, "Состояние Git изменилось. Обновите просмотр.")).await;
+    assert!(diff_text(&refused).is_none());
+    refused.close();
     settle().await;
-    let diff = win
-        .visible_dialog()
-        .expect("existing read-only diff preview");
-    let rows = descendants::<gtk4::TextView>(&diff);
-    assert!(rows[0].is_mapped() && rows[0].height() >= 180);
-    let b = rows[0].buffer();
-    assert_eq!(
-        b.text(&b.start_iter(), &b.end_iter(), false),
-        "+Fixture edit"
-    );
+
+    // Change the generation mid-flight, then ensure the old payload never
+    // replaces the selected view and no retry is sent.
+    click(rail, "В индексе · late.txt");
+    wait_for(|| {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, u, _)| u.starts_with("/api/git/review/diff") && u.contains("file=late%2Etxt"))
+    })
+    .await;
+    let old_preview = win.visible_dialog().unwrap();
+    // Exercise two explicitly selected rows without global input. The first
+    // request is already on the wire when the second preview is selected.
+    click(rail, &format!("Рабочее дерево · {MIXED_PATH}"));
+    wait_for(|| diff_ready("+Worktree fixture")).await;
+    delayed_diff.notify_one();
+    settle().await;
+    assert!(!old_preview.is_mapped() && diff_ready("+Worktree fixture"));
+    win.visible_dialog().unwrap().close();
+    settle().await;
+
+    let old_calls = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, u, _)| u.starts_with("/api/git/review/diff") && u.contains("file=late%2Etxt"))
+        .count();
+    click(rail, "В индексе · late.txt");
+    wait_for(|| {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, u, _)| {
+                u.starts_with("/api/git/review/diff") && u.contains("file=late%2Etxt")
+            })
+            .count()
+            == old_calls + 1
+    })
+    .await;
+    let active = mw.active_id().unwrap();
+    mw.state()
+        .borrow_mut()
+        .live_sessions
+        .get_mut(&active)
+        .unwrap()
+        .execution_generation += 1;
+    delayed_diff.notify_one();
+    let stale_view = win.visible_dialog().unwrap();
+    wait_for(|| visible_label(&stale_view, "Состояние Git изменилось. Обновите просмотр.")).await;
+    assert!(diff_text(&stale_view).is_none());
+    stale_view.close();
+    settle().await;
+    click(rail, "Обновить");
+    wait_for(|| visible_label(rail, MIXED_PATH)).await;
+    click(rail, &format!("В индексе · {MIXED_PATH}"));
+    wait_for(|| diff_ready("+Index fixture")).await;
+    settle().await;
+    shot(mw, "review-index-diff");
     let original = mw.active_id().unwrap();
     let st = mw.state();
     st.borrow_mut()
@@ -380,6 +563,61 @@ async fn workspace_flows(
     shot(mw, "workspace-error-410");
     click(rail, "Закрыть панель");
     settle().await;
+    for folder in [
+        "forbidden-git",
+        "resource-missing-git",
+        "unavailable-git",
+        "malformed-git",
+    ] {
+        select(folder, &format!("/home/agent/{folder}"));
+        click(&strip, "Изменения Git");
+        wait_for(|| visible_label(rail, "Не удалось загрузить")).await;
+        assert!(
+            !visible_label(rail, "Общий diff относительно HEAD")
+                && !visible_label(rail, "Нет незакоммиченных изменений")
+        );
+        click(rail, "Закрыть панель");
+        settle().await;
+    }
+    select("no-diff", "/home/agent/no-diff");
+    click(&strip, "Изменения Git");
+    wait_for(|| visible_label(rail, "В индексе")).await;
+    click(rail, &format!("В индексе · {MIXED_PATH}"));
+    let unavailable = win.visible_dialog().expect("individual exact diff error");
+    wait_for(|| {
+        visible_label(
+            &unavailable,
+            "Шлюз не поддерживает точный diff для этой области.",
+        )
+    })
+    .await;
+    assert!(diff_text(&unavailable).is_none());
+    unavailable.close();
+    settle().await;
+    click(rail, "Закрыть панель");
+    settle().await;
+
+    select("old-git", "/home/agent/old-git");
+    click(&strip, "Изменения Git");
+    wait_for(|| visible_label(rail, "Общий diff относительно HEAD")).await;
+    assert!(!visible_label(rail, "В индексе"));
+    click(
+        rail,
+        &format!("Общий diff относительно HEAD · {MIXED_PATH}"),
+    );
+    wait_for(|| diff_ready("+Combined fixture")).await;
+    win.visible_dialog().unwrap().close();
+    settle().await;
+    click(rail, "Закрыть панель");
+    settle().await;
+
+    select("clean-git", "/home/agent/clean-git");
+    click(&strip, "Изменения Git");
+    wait_for(|| visible_label(rail, "Нет незакоммиченных изменений")).await;
+    click(rail, "Закрыть панель");
+    settle().await;
+    select("denied-workspace", "/home/agent/denied");
+
     let original_api = mw.api().unwrap();
     st.borrow_mut().desktop_api = Some(original_api.for_profile("different"));
     mw.refresh_workspace();
@@ -443,16 +681,60 @@ async fn workspace_flows(
         "a different chat never inherits cached metadata"
     );
 
-    for (language, files) in [
-        ("en", "Workspace files"),
-        ("de", "Projektdateien"),
-        ("ru", "Файлы проекта"),
+    for (language, files, index, working, close) in [
+        (
+            "en",
+            "Workspace files",
+            "Index",
+            "Working tree",
+            "Close pane",
+        ),
+        (
+            "de",
+            "Projektdateien",
+            "Vorgemerkt",
+            "Arbeitsbaum",
+            "Bereich schließen",
+        ),
+        (
+            "ru",
+            "Файлы проекта",
+            "В индексе",
+            "Рабочее дерево",
+            "Закрыть панель",
+        ),
     ] {
         st.borrow_mut().config.language = language.into();
         mw.retranslate();
-        assert!(descendants::<gtk4::Button>(&strip)
-            .into_iter()
+        let buttons = descendants::<gtk4::Button>(&strip);
+        assert!(buttons
+            .iter()
             .any(|b| b.tooltip_text().is_some_and(|t| t.starts_with(files))));
+        buttons[1].emit_clicked();
+        wait_for(|| visible_label(rail, index) && visible_label(rail, working)).await;
+        settle().await;
+        let action = descendants::<gtk4::Button>(rail)
+            .into_iter()
+            .find(|b| {
+                b.is_mapped()
+                    && b.tooltip_text().as_deref() == Some(&format!("{index} · {MIXED_PATH}"))
+            })
+            .unwrap();
+        let bounds = action.compute_bounds(win).unwrap();
+        assert!(
+            action.is_focusable()
+                && bounds.x() >= 0.
+                && bounds.x() + bounds.width() <= win.width() as f32 + 1.
+        );
+        if language == "ru" {
+            shot(mw, "review-410");
+            action.emit_clicked();
+            wait_for(|| diff_ready("+Index fixture")).await;
+            win.visible_dialog().unwrap().close();
+            settle().await;
+        }
+        click(rail, close);
+        settle().await;
     }
 
     // Classic layout and its existing workspace dialog stay available.
@@ -480,6 +762,24 @@ async fn workspace_flows(
                 .starts_with("/api/git/status?path=%2Fhome%2Fagent%2Froot%2Dinflight")),
         "a root lookup finishing after the selection changed must not start another read"
     );
+    let calls = requests.lock().unwrap();
+    let exact_file = crate::desktop_api::enc(MIXED_PATH);
+    for staged in [true, false] {
+        assert!(calls.iter().any(|(m,url,_)|m=="GET"&&url==&format!("/api/git/review/diff?path=%2Fhome%2Fagent%2Fproject&file={exact_file}&scope=uncommitted&staged={staged}&profile=default")),
+           "one URI encoding with explicit side/profile");
+    }
+    let old = calls
+        .iter()
+        .filter(|(_, u, _)| u.starts_with("/api/git/file-diff"))
+        .collect::<Vec<_>>();
+    assert_eq!(old.len(), 1);
+    assert!(
+        old[0]
+            .1
+            .starts_with("/api/git/file-diff?path=%2Fhome%2Fagent%2Fold%2Dgit")
+            && !old[0].1.contains("staged=")
+    );
+    drop(calls);
     assert!(requests
         .lock()
         .unwrap()
@@ -504,13 +804,15 @@ fn desktop_workflows() {
         .unwrap();
     let requests: Requests = Default::default();
     let delayed_git = Arc::new(tokio::sync::Notify::new());
+    let delayed_diff = Arc::new(tokio::sync::Notify::new());
     let api=rt.block_on(async{
         let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr=listener.local_addr().unwrap();
         let requests=requests.clone();
         let rpc_calls=requests.clone();
         let delayed_git=delayed_git.clone();
-        let server=axum::Router::new().fallback(move |req|mock(req,requests.clone(),delayed_git.clone()));
+        let delayed_diff=delayed_diff.clone();
+        let server=axum::Router::new().fallback(move |req|mock(req,requests.clone(),delayed_git.clone(),delayed_diff.clone()));
         tokio::spawn(async move{axum::serve(listener,server).await.unwrap()});
         let (tx,mut rx)=tokio::sync::mpsc::channel::<crate::desktop_api::Rpc>(32);
         tokio::spawn(async move{while let Some(call)=rx.recv().await{
@@ -792,7 +1094,7 @@ fn desktop_workflows() {
         let rail = split.sidebar().unwrap();
         assert!(split.shows_sidebar() && rail.is_mapped() && rail.width() >= 180);
         shot(&mw, "inspector");
-        workspace_flows(&mw,&requests,&delayed_git,&rail,&commands).await;
+        workspace_flows(&mw,&requests,&delayed_git,&delayed_diff,&rail,&commands).await;
         click(mw.window(), "Инспектор");
         settle().await;
         click(mw.window(), Route::Voice.label(mw.lang()));
