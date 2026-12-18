@@ -156,6 +156,72 @@ fn restore_segment(
     1
 }
 
+/// Project a legacy flat assistant snapshot against its own committed turn,
+/// before merging or splitting it for display. Never expose a raw model-only
+/// prefix because a reconnect raced the durable display projection.
+fn visible_snapshot<'a>(
+    inflight: &'a Value,
+    durable_tail: &[Value],
+    corrections: &[&str],
+) -> std::borrow::Cow<'a, Value> {
+    use std::borrow::Cow;
+    let reply = inflight["assistant"].as_str().unwrap_or("");
+    if reply.is_empty() || durable_tail.is_empty() {
+        return Cow::Borrowed(inflight);
+    }
+    let parts = pieces(reply, corrections, &inflight["correction_offsets"]);
+    let mut visible: Vec<Cow<'_, str>> = parts.iter().map(|p| Cow::Borrowed(*p)).collect();
+    let mut phase = 0;
+    for row in durable_tail {
+        match row["role"].as_str() {
+            Some("user" | "human") => {
+                if !corrections
+                    .get(phase)
+                    .is_some_and(|c| equivalent(c, &crate::protocol::raw_content_text(row)))
+                {
+                    break;
+                }
+                phase += 1;
+            }
+            Some("assistant") if !parts[phase].is_empty() => {
+                let raw = crate::protocol::raw_content_text(row);
+                let current = parts[phase];
+                if raw.is_empty() || !(raw.starts_with(current) || current.starts_with(&raw)) {
+                    continue;
+                }
+                let display = crate::protocol::extract_content_text(row);
+                let projected = match project(row, "assistant", &display) {
+                    Projection::Hidden | Projection::Notice(..) => String::new(),
+                    Projection::Conversation if row.get("display_content").is_some() => display,
+                    _ => continue,
+                };
+                if projected != raw {
+                    visible[phase] = Cow::Owned(projected);
+                }
+            }
+            _ => {}
+        }
+    }
+    if visible.iter().all(|p| matches!(p, Cow::Borrowed(_))) {
+        return Cow::Borrowed(inflight);
+    }
+    // Raw offsets stop being valid after text was projected. Recompute the
+    // Unicode-scalar cuts only from the accepted, displayable phase strings.
+    let mut count = 0;
+    let offsets: Vec<_> = visible
+        .iter()
+        .take(corrections.len())
+        .map(|p| {
+            count += p.chars().count();
+            count
+        })
+        .collect();
+    let mut view = inflight.clone();
+    view["assistant"] = Value::String(visible.concat());
+    view["correction_offsets"] = serde_json::json!(offsets);
+    Cow::Owned(view)
+}
+
 pub(crate) fn apply(rows: &mut Vec<ChatMessage>, frame: &Value, running: bool) {
     let inflight = &frame["inflight"];
     let Some(text) = inflight["user"].as_str().filter(|s| !s.trim().is_empty()) else {
@@ -175,16 +241,21 @@ pub(crate) fn apply(rows: &mut Vec<ChatMessage>, frame: &Value, running: bool) {
     let mut projection = project(inflight, "user", &text);
     // Inspect only the active user run. A projected/hidden/explicitly human
     // stored row is stronger evidence than the same raw text in a legacy snapshot.
-    for row in frame["messages"]
+    let durable = frame["messages"]
         .as_array()
-        .into_iter()
-        .flatten()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let mut durable_tail = &[][..];
+    for (index, row) in durable
+        .iter()
+        .enumerate()
         .rev()
-        .filter(|r| matches!(r["role"].as_str(), Some("user" | "human")))
+        .filter(|(_, r)| matches!(r["role"].as_str(), Some("user" | "human")))
         .take(corrections.len() + 1)
     {
         let raw = crate::protocol::raw_content_text(row);
         if equivalent(&raw, &text) {
+            durable_tail = &durable[index + 1..];
             let visible = crate::protocol::extract_content_text(row);
             let durable = project(row, "user", &visible);
             if visible.is_empty() || matches!(durable, Projection::Hidden) {
@@ -204,6 +275,8 @@ pub(crate) fn apply(rows: &mut Vec<ChatMessage>, frame: &Value, running: bool) {
             break;
         }
     }
+    let snapshot = visible_snapshot(inflight, durable_tail, &corrections);
+    let inflight = snapshot.as_ref();
     match projection {
         Projection::Hidden => return,
         Projection::Notice(n, body) => {
@@ -327,6 +400,39 @@ mod tests {
         let rows = run(&f);
         assert_eq!(rows.len(), 2);
         assert!(!rows[1].is_streaming);
+    }
+    #[test]
+    fn assistant_model_only_copies_never_return_on_resume() {
+        let mut f = serde_json::json!({"running":true,"messages":[{"role":"user","text":"u"},{"row_id":2,"role":"assistant","content":[{"type":"text","text":"private header: raw answer"}],"display_content":"answer"}],"inflight":{"user":"u","assistant":"private header: raw answer"}});
+        for snapshot in [
+            "private header: raw answer",
+            "private header:",
+            "private header: raw answer (later)",
+        ] {
+            f["inflight"]["assistant"] = serde_json::json!(snapshot);
+            assert_eq!(
+                run(&f).iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+                ["u", "answer"]
+            );
+        }
+        f["messages"][1]["display_content"] = serde_json::json!("");
+        assert!(run(&f).iter().all(|m| m.text == "u" || m.text.is_empty()));
+        f["messages"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("display_content");
+        f["messages"][1]["display_kind"] = serde_json::json!("hidden");
+        assert!(run(&f).iter().all(|m| m.text == "u" || m.text.is_empty()));
+        f["inflight"]["assistant"] = serde_json::json!("different response");
+        assert_eq!(run(&f).last().unwrap().text, "different response");
+        f["inflight"] = serde_json::json!({"user":"u","corrections":["c"],"correction_offsets":[9],"assistant":"phase-oneprivate header: raw answer"});
+        f["messages"]
+            .as_array_mut()
+            .unwrap()
+            .insert(1, serde_json::json!({"role":"user","text":"c"}));
+        let rows = run(&f);
+        assert!(rows.iter().any(|m| m.text == "phase-one"));
+        assert!(!rows.iter().any(|m| m.text.contains("private")));
     }
     #[test]
     fn durable_author_and_projected_text_beat_inflight_model_copy() {
