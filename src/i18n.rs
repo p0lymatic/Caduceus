@@ -26,6 +26,16 @@ pub enum ResolvedLang {
     De,
 }
 
+impl ResolvedLang {
+    pub fn t<'a>(self, ru: &'a str, en: &'a str, de: &'a str) -> &'a str {
+        match self {
+            Self::Ru => ru,
+            Self::En => en,
+            Self::De => de,
+        }
+    }
+}
+
 pub fn detect_system_lang() -> ResolvedLang {
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(var) {

@@ -1,3 +1,4 @@
+mod desktop;
 pub mod icons;
 pub mod main_window;
 pub mod markdown;

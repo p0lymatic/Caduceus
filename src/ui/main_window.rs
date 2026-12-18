@@ -5,6 +5,7 @@ use crate::state::{
     UiCommand,
 };
 use crate::ui::icons::agent_icon;
+use super::desktop;
 use crate::ui::markdown::render_markdown_into;
 use crate::ui::preferences;
 use crate::ui::skills;
@@ -39,6 +40,7 @@ struct MainWindowInner {
     welcome_view: welcome::WelcomeView,
     sidebar_revealer: gtk4::Revealer,
     artifacts_btn: gtk4::Button,
+    status: desktop::StatusBar,
     desktop_nav: gtk4::Box,
     desktop_nav_labels: Vec<gtk4::Label>,
     session_list: gtk4::ListBox,
@@ -549,6 +551,11 @@ impl MainWindow {
         main_shell.append(&sidebar_revealer);
         main_shell.append(&content_toolbar);
 
+        let window_body = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        let status = desktop::StatusBar::new(lang);
+        window_body.append(&main_shell);
+        window_body.append(&status.root);
+
         let root_stack = gtk4::Stack::builder()
             .transition_type(gtk4::StackTransitionType::Crossfade)
             .transition_duration(260)
@@ -566,7 +573,7 @@ impl MainWindow {
         let _ = state_for_done;
 
         root_stack.add_named(&welcome_view.root, Some("welcome"));
-        root_stack.add_named(&main_shell, Some("main"));
+        root_stack.add_named(&window_body, Some("main"));
         if state.borrow().config.onboarding_completed {
             root_stack.set_visible_child_name("main");
         } else {
@@ -582,6 +589,7 @@ impl MainWindow {
             welcome_view,
             sidebar_revealer: sidebar_revealer.clone(),
             artifacts_btn,
+            status,
             desktop_nav,
             desktop_nav_labels,
             session_list,
@@ -659,6 +667,17 @@ impl MainWindow {
                 .map(|session| session.messages.as_slice()).unwrap_or_default();
             super::artifacts::show(&parent, resolve_lang(&st.config.language), messages);
         });
+        let bar = &mw.inner.status;
+        bar.bind(&mw);
+        bar.translate(lang);
+        let m = mw.clone();
+        bar.palette.connect_clicked(move |_| m.open_command_palette());
+        let m = mw.clone();
+        bar.host.connect_clicked(move |b| m.open_instance_popover(b));
+        let m = mw.clone();
+        bar.usage.connect_clicked(move |b| m.open_context_popover(b));
+        let m = mw.clone();
+        bar.model.connect_clicked(move |b| m.open_model_popover(b));
         let mw_stack = mw.clone();
         root_stack.connect_visible_child_name_notify(move |stk| {
             if stk.visible_child_name().as_deref() == Some("main") {
@@ -733,6 +752,7 @@ impl MainWindow {
     pub fn retranslate(&self) {
         self.refresh_appearance();
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        self.inner.status.translate(lang);
         self.inner.artifacts_btn.set_tooltip_text(Some(tr(lang, "artifacts")));
         for (label, key) in self.inner.desktop_nav_labels.iter().zip(["new_session", "skills", "tools"]) {
             label.set_label(tr(lang, key));
@@ -801,6 +821,22 @@ impl MainWindow {
             st.current_model.clone()
         };
         self.inner.model_lbl.set_label(&label);
+        self.inner.status.model_label.set_label(&label);
+        self.inner.status.model.set_tooltip_text(Some(&label));
+    }
+
+    pub(super) fn lang(&self) -> crate::i18n::ResolvedLang {
+        resolve_lang(&self.inner.state.borrow().config.language)
+    }
+
+    pub(super) fn api(&self) -> Option<crate::desktop_api::Api> {
+        let st = self.inner.state.borrow();
+        st.desktop_api.clone().filter(|api| api.is_active() && st.connection == ConnectionStatus::Connected)
+    }
+
+    pub(super) fn resume_from(&self, source: &crate::desktop_api::Api, id: &str) -> bool {
+        if id.is_empty() || !self.api().is_some_and(|api| api.same_connection(source)) { return false; }
+        self.inner.ui_tx.try_send(UiCommand::ResumeSession { stored_id: id.into(), for_spotlight: false }).is_ok()
     }
 
     pub fn present(&self) {
@@ -1468,6 +1504,8 @@ impl MainWindow {
             }
         };
 
+        self.inner.status.connection.set_label(&detail);
+        self.inner.status.host.set_tooltip_text(Some(&tooltip));
         self.inner.status_detail_lbl.set_label(&detail);
         self.inner.status_detail_lbl.set_tooltip_text(Some(&tooltip));
         self.inner.instance_btn.set_tooltip_text(Some(&tooltip));
@@ -1776,6 +1814,7 @@ impl MainWindow {
         } else {
             self.window.remove_css_class("hermes-desktop");
         }
+        self.inner.status.root.set_visible(desktop);
         self.inner.artifacts_btn.set_visible(desktop);
         self.inner.desktop_nav.set_visible(desktop);
         self.inner.new_session_btn.set_visible(!desktop);
@@ -1836,8 +1875,13 @@ impl MainWindow {
             ("sidebar", self.inner.toggle_sidebar_btn.clone()),
         ];
         let mut rows = Vec::new();
-        for (key, target) in actions {
-            let text = tr(lang, key);
+        let routes = desktop::ROUTES.iter().map(|&route| {
+            let target = gtk4::Button::new();
+            let mw = self.clone();
+            target.connect_clicked(move |_| route.open(&mw));
+            (route.label(lang), target)
+        });
+        for (text, target) in actions.into_iter().map(|(key, target)| (tr(lang, key),target)).chain(routes) {
             let button = gtk4::Button::builder().label(text).css_classes(["flat"]).build();
             let weak_dialog = dialog.downgrade();
             button.connect_clicked(move |_| {
@@ -1870,7 +1914,8 @@ impl MainWindow {
         });
         dialog.add_controller(escape);
         content.append(&search);
-        content.append(&list);
+        content.append(&gtk4::ScrolledWindow::builder().child(&list).vexpand(true)
+            .hscrollbar_policy(gtk4::PolicyType::Never).build());
         dialog.set_child(Some(&content));
         dialog.present();
         search.grab_focus();
@@ -1898,6 +1943,10 @@ impl MainWindow {
                 }
             })
             .unwrap_or_else(|| format!("{}: 0%", tr(lang, "context_label")));
+        let usage = st.main_session_id.as_ref().and_then(|id| st.live_sessions.get(id)).map(|s| s.context_usage.used_tokens).unwrap_or(0);
+        self.inner.status.usage.set_visible(usage > 0);
+        self.inner.status.usage.set_label(&format!("{:.1}k tok", usage as f64 / 1000.));
+        self.inner.status.usage.set_tooltip_text(Some(&tip));
         self.inner.context_ring.set_tooltip_text(Some(&tip));
         self.inner.context_btn.set_tooltip_text(Some(&tip));
         self.start_context_animation();

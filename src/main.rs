@@ -607,6 +607,14 @@ popover > contents {
     padding: 10px 14px;
 }
 
+.desktop-page-body { padding: 14px 24px 24px; }
+.desktop-item { padding: 10px 6px; border-bottom: 1px solid alpha(@window_fg_color, 0.075); }
+.desktop-editor { border: 1px solid @borders; border-radius: 9px; }
+.desktop-status { border-top: 1px solid alpha(@window_fg_color, 0.10); padding: 1px 9px; }
+.desktop-status button { min-height: 22px; min-width: 20px; padding: 1px 6px; font-size: 0.85em; font-weight: 400; color: alpha(@window_fg_color,0.72); }
+.desktop-status button:hover { color: @window_fg_color; }
+.desktop-status image { -gtk-icon-size: 14px; }
+
 /* Desktop shell styling is scoped: switching to classic restores its exact
    original rules, and the composer keeps its own layout in both modes. */
 .hermes-desktop .sidebar-shell {
