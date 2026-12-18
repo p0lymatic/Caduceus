@@ -1160,7 +1160,17 @@ impl SpotlightWindow {
                 .find(|m| m.role == MessageRole::Assistant),
         };
 
-        let visible = !sess.prompts.is_empty()
+        // A background wake is not a new Spotlight question. Show it as an
+        // inert notice beside the active exchange, never as the copyable answer.
+        let slice = &sess.messages[last_user_idx.map_or(0, |i| i + 1)..];
+        let mut has_notice = false;
+        for msg in slice {
+            if let MessageRole::Notice(n) = &msg.role {
+                box_ref.append(&super::widgets::notice_card(n, &msg.text, lang));
+                has_notice = true;
+            }
+        }
+        let visible = has_notice || !sess.prompts.is_empty()
             || (look.question != "hidden" && last_user_idx.is_some())
             || last_assistant.is_some_and(|m| {
                 !m.text.trim().is_empty()

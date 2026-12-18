@@ -151,7 +151,7 @@ pub async fn run_openclaw_backend(
                 match cmd_res {
                     Ok(UiCommand::Reconnect(cfg)) => return Some(cfg),
                     Ok(UiCommand::SubmitPrompt { text, .. }) => {
-                        let _ = ev_tx.send(BackendEvent::MessageStart { session_id: session_key.clone() }).await;
+                        let _ = ev_tx.send(BackendEvent::MessageStart { turn_id: None, notice: None, session_id: session_key.clone() }).await;
                         let req = json!({
                             "type": "req",
                             "id": next_oc_id(),

@@ -65,6 +65,8 @@ pub enum GatewayEvent {
     SessionUpdated { session_id: String, data: Value },
     MessageStart {
         session_id: String,
+        turn_id: Option<String>,
+        notice: Option<ChatMessage>,
     },
     MessageDelta {
         session_id: String,
@@ -243,7 +245,14 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
             request_id:payload["prompt_id"].as_str()?.to_owned(),
         }),
         "gateway.ready" => Some(GatewayEvent::GatewayReady),
-        "message.start" => Some(GatewayEvent::MessageStart { session_id: sid }),
+        "message.start" if !sid.is_empty() => {
+            let turn_id = params["admission_id"].as_str().filter(|s| !s.is_empty())
+                .map(|s| format!("admission:{s}"))
+                .or_else(||payload["turn_id"].as_str().filter(|s| !s.is_empty()).map(|s| format!("turn:{s}")));
+            let id = format!("notice-{}", turn_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()));
+            let notice = crate::transcript::notice_message(&payload, payload["text"].as_str().unwrap_or(""), id);
+            Some(GatewayEvent::MessageStart {session_id: sid, turn_id, notice})
+        }
         "message.delta" => {
             let text = payload
                 .get("text")
@@ -537,6 +546,9 @@ pub fn extract_content_text(row: &Value) -> String {
         }
     }
 
+    // A display projection (including an explicitly empty one) overrides
+    // model-facing text; falling back could expose hidden prompt context.
+    if let Some(v) = row.get("display_content") { return value_text(v); }
     for key in ["text", "content", "message"] {
         if let Some(v) = row.get(key) {
             let t = value_text(v);
@@ -554,10 +566,6 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
     };
     let mut out: Vec<ChatMessage> = Vec::new();
     for (idx, row) in arr.iter().enumerate() {
-        let display_kind = row.get("display_kind").and_then(|v| v.as_str());
-        if display_kind == Some("hidden") {
-            continue;
-        }
         let role_str = row
             .get("role")
             .and_then(|v| v.as_str())
@@ -573,6 +581,14 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
         // the authority's row_id (WS) or id (REST) can name a rewind cut.
         let message_key = row["row_id"].as_u64().or_else(||row["id"].as_u64())
             .filter(|n| *n>0).map(|id|format!("message-{id}")).unwrap_or_else(||format!("hist-{idx}"));
+        match crate::transcript::project(row, role_str, &text) {
+            crate::transcript::Projection::Hidden => continue,
+            crate::transcript::Projection::Notice(n, body) => {
+                out.push(ChatMessage::plain(message_key, MessageRole::Notice(n), body));
+                continue;
+            }
+            crate::transcript::Projection::Conversation => {}
+        }
         match role_str {
             "user" | "human" => {
                 if text.is_empty() {

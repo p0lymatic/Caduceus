@@ -1227,7 +1227,8 @@ async fn handle_incoming_frame(
                         .get("running")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
-                    let messages = parse_transcript_messages(&val);
+                    let mut messages = parse_transcript_messages(&val);
+                    crate::transcript::restore_notice(&mut messages, &val["inflight"], running);
                     let tools = parse_tools_map(val.get("info").and_then(|i| i.get("tools")));
                     if !tools.is_empty() {
                         let _ = ev_tx.send(BackendEvent::ToolsLoaded(tools)).await;
@@ -1490,8 +1491,8 @@ async fn handle_incoming_frame(
                 GatewayEvent::Subagent { session_id, kind, data } => {
                     Some(BackendEvent::Subagent { session_id, kind, data })
                 }
-                GatewayEvent::MessageStart { session_id } => {
-                    Some(BackendEvent::MessageStart { session_id })
+                GatewayEvent::MessageStart { session_id, turn_id, notice } => {
+                    Some(BackendEvent::MessageStart { session_id, turn_id, notice })
                 }
                 GatewayEvent::MessageDelta { session_id, text } => {
                     Some(BackendEvent::MessageDelta { session_id, text })

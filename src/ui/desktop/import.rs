@@ -189,7 +189,9 @@ async fn archive_id(api: &Api, key: &str, old: &str) -> Result<String> {
 fn preview(p: &Page, list: &Page, title: &str, key: Option<String>, v: &Value) {
     let l = p.l;
     let old = txt(v, "already_imported").to_owned();
-    let messages = rows(&v["messages"]);
+    // Preview the same projection that the copy actually sends; never promote
+    // a Hermes internal wake to a user prompt (or an executable snippet).
+    let messages = conversation_text(&v["messages"]);
     let truncated = flag(v, "truncated") || messages.len() > 40;
     p.append(&heading(&format!("{} · {}", title, v["total"])));
     p.append(&caption(l.t(
@@ -252,7 +254,7 @@ fn preview(p: &Page, list: &Page, title: &str, key: Option<String>, v: &Value) {
                         .api
                         .get(&format!("/api/sessions/{}/export", enc(&sid)))
                         .await?;
-                    Rc::new(data["messages"].take())
+                    Rc::new(Value::Array(crate::desktop_api::sessions::copy_text(&data["messages"].take(), true)))
                 }
             };
             p.api.import_transcript(&id, &title, &model, &text).await?;

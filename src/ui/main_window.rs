@@ -2324,7 +2324,7 @@ impl MainWindow {
         // (status/usage events also funnel through refresh_chat).
         let sig = {
             let mut h = format!(
-                "{sid}|{:?}|{}|{}|{}",
+                "{sid}|{desktop}|{:?}|{}|{}|{}",
                 lang,
                 sess.messages.len(),
                 sess.is_generating,
@@ -2416,7 +2416,11 @@ impl MainWindow {
             if animate {
                 bubble_classes.push("msg-enter");
             }
-            match msg.role {
+            match &msg.role {
+                MessageRole::Notice(n) => {
+                    let card = super::widgets::notice_card(n, &msg.text, lang);
+                    container.append(&card);
+                }
                 MessageRole::User => {
                     let row = gtk4::Box::builder()
                         .orientation(gtk4::Orientation::Vertical)

@@ -302,12 +302,13 @@ pub fn handle_backend_event(
             main_win.clear_deleted_draft(&stored_id);
             spotlight.refresh_response();
         }
-        BackendEvent::MessageStart { session_id } => {
+        BackendEvent::MessageStart { session_id, turn_id, notice } => {
             let (is_main, is_spot) = {
                 let mut st = state.borrow_mut();
                 let is_main = st.main_session_id.as_deref() == Some(&session_id);
                 let is_spot = st.spotlight_session_id.as_deref() == Some(&session_id);
                 if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    if !crate::transcript::start(sess, turn_id, notice) { return; }
                     sess.is_generating = true;
                     sess.agent_status = AgentStatus::Thinking;
                     if sess.turn_started_at.is_none() {

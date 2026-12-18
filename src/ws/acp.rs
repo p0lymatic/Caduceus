@@ -200,7 +200,7 @@ pub async fn run_acp_backend(
                     Ok(UiCommand::SubmitPrompt { text, .. }) => {
                         let id = next_acp_id();
                         prompt_rpc_id = Some(id);
-                        let _ = ev_tx.send(BackendEvent::MessageStart { session_id: active_session_id.clone() }).await;
+                        let _ = ev_tx.send(BackendEvent::MessageStart { turn_id: None, notice: None, session_id: active_session_id.clone() }).await;
                         let req = json!({
                             "jsonrpc": "2.0",
                             "id": id,

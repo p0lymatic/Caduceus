@@ -75,6 +75,7 @@ pub struct SessionSummary {
 pub enum MessageRole {
     User,
     Assistant,
+    Notice(crate::transcript::Notice),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,6 +262,8 @@ pub enum BackendEvent {
     },
     MessageStart {
         session_id: String,
+        turn_id: Option<String>,
+        notice: Option<ChatMessage>,
     },
     MessageDelta {
         session_id: String,
@@ -382,6 +385,7 @@ pub struct SessionState {
     pub title: String,
     pub execution_generation: u64,
     pub messages: Vec<ChatMessage>,
+    pub start_ids: std::collections::VecDeque<String>,
     pub agent_status: AgentStatus,
     pub is_generating: bool,
     pub context_usage: ContextUsage,
@@ -448,6 +452,9 @@ impl AppState {
 }
 
 impl ChatMessage {
+    pub fn plain(id: String, role: MessageRole, text: String) -> Self {
+        Self { id, role, text, thinking: String::new(), thinking_duration_s: None, tools: Vec::new(), attachments: Vec::new(), is_streaming: false }
+    }
     pub fn saved_row(&self) -> Option<u64> {
         self.id.strip_prefix("message-")?.parse().ok().filter(|n| *n > 0)
     }

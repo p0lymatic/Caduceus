@@ -7,6 +7,7 @@ pub mod prompts;
 pub mod protocol;
 pub mod screenshot;
 pub mod state;
+mod transcript;
 pub mod ui;
 pub mod ws;
 

@@ -161,7 +161,8 @@ fn validate_mutation_identity_before_any_write() {
 
 /// Import text into a new local conversation. Never adopt an untrusted
 /// workspace, system prompt, command history or model from an external file.
-pub fn conversation_text(messages: &Value) -> Vec<Value> {
+pub fn conversation_text(messages: &Value) -> Vec<Value> { copy_text(messages, false) }
+pub fn copy_text(messages: &Value, from_hermes: bool) -> Vec<Value> {
     messages
         .as_array()
         .into_iter()
@@ -172,12 +173,17 @@ pub fn conversation_text(messages: &Value) -> Vec<Value> {
                 "assistant" => "assistant",
                 _ => return None,
             };
-            let text = m["content"].as_str().or_else(|| m["text"].as_str())?;
-            if text.trim().is_empty()
-                || m["display_kind"] == "hidden"
-                || m["active"] == 0
-                || m["active"] == false
-            {
+            // Only visible text is seedable. Do not copy nested tool payloads,
+            // reasoning, or attachment references out of a foreign content part.
+            let field = m.get("display_content").or_else(|| m.get("content")).or_else(|| m.get("text"))?;
+            let text: String = match field {
+                Value::String(s) => s.clone(),
+                Value::Array(parts) => parts.iter().filter(|part| matches!(
+                    part["type"].as_str(), Some("text" | "input_text" | "output_text")
+                )).filter_map(|part| part["text"].as_str()).collect(),
+                _ => return None,
+            };
+            if text.trim().is_empty() || !matches!(crate::transcript::project_with_source(m, role, &text, from_hermes), crate::transcript::Projection::Conversation) {
                 return None;
             }
             Some(json!({"role":role,"content":text}))

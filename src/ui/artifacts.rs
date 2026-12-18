@@ -10,6 +10,27 @@ fn files(messages: &[ChatMessage]) -> Vec<(String, String)> {
     let mut transcript = String::new();
     let mut result = Vec::new();
     for message in messages {
+        if let MessageRole::Notice(notice) = &message.role {
+            transcript.push_str("## Hermes · ");
+            transcript.push_str(notice.kind.label(ResolvedLang::En));
+            transcript.push_str("\n\n");
+            if !notice.title.is_empty() {
+                for line in notice.title.lines() {
+                    transcript.push_str("    ");
+                    transcript.push_str(line);
+                    transcript.push('\n');
+                }
+                transcript.push_str("\n\n");
+            }
+            // Indent each line literally. A command in process output is not an artifact.
+            for line in message.text.lines() {
+                transcript.push_str("    ");
+                transcript.push_str(line);
+                transcript.push('\n');
+            }
+            transcript.push('\n');
+            continue;
+        }
         if message.text.is_empty() {
             continue;
         }
@@ -158,7 +179,10 @@ mod tests {
             attachments: vec![],
             is_streaming: false,
         };
-        let result = files(&[message(MessageRole::User), message(MessageRole::Assistant)]);
+        let machine = message(MessageRole::Notice(crate::transcript::Notice {kind: crate::transcript::Kind::Process, title:"Fixture status".into(),process_id:None}));
+        let result = files(&[message(MessageRole::User), message(MessageRole::Assistant), machine]);
+        assert_eq!(result[0].1.matches("## User").count(), 1);
+        assert!(result[0].1.contains("## Hermes · Background process"));
         assert_eq!(result.len(), 2);
         assert!(!result[0].1.contains("private"));
         assert_eq!(result[1].0, "snippet-1.rs");

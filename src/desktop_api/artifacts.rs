@@ -504,11 +504,13 @@ impl<'a> Collector<'a> {
         } else {
             timestamp
         };
-        let text = ["content", "text", "context"]
-            .iter()
-            .filter_map(|k| message[k].as_str())
-            .find(|v| !v.trim().is_empty())
-            .unwrap_or_default();
+        let display = message.get("display_content").map(|_| crate::protocol::extract_content_text(message));
+        let text = display.as_deref().unwrap_or_else(|| ["content", "text", "context"]
+            .iter().filter_map(|k| message[k].as_str()).find(|v| !v.trim().is_empty()).unwrap_or_default());
+        if !matches!(
+            crate::transcript::project(message, message["role"].as_str().unwrap_or(""), text),
+            crate::transcript::Projection::Conversation
+        ) { return; }
         match message["role"].as_str() {
             Some("assistant") => self.markdown(text),
             Some("tool") => {

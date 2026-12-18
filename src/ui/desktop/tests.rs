@@ -248,6 +248,37 @@ fn desktop_workflows() {
             let sp=crate::ui::spotlight::SpotlightWindow::new(&app,st.clone(),tx.clone());
             let overlay=crate::ui::overlay::PointerOverlay::new(&app,st.clone());
             let event=|ev| crate::ui::handle_backend_event(ev,&st,&mw,&sp,&overlay,&tx);
+            // Real gateway events, both shell styles, no keyboard or pointer injection.
+            let payload = json!({"display_kind":"process_complete","display_text":"Fixture process exited","turn_id":"test-turn",
+                "text":format!("[IMPORTANT: Background process proc_001122334455 completed normally (exit code 0).\nCommand: fixture\nOutput:\n<a href='invalid'>literal</a>]\n\n{}",crate::transcript::FOOTER)});
+            let deliver = |id: &str| {
+                let frame = crate::protocol::parse_frame_value(json!({"method":"event","params":{"session_id":id,"type":"message.start","payload":payload}}));
+                let crate::protocol::IncomingFrame::Event(crate::protocol::GatewayEvent::MessageStart{session_id,turn_id,notice})=frame else{panic!("missing start")};
+                event(BackendEvent::MessageStart{session_id,turn_id,notice});
+            };
+            while commands.try_recv().is_ok() {}
+            deliver("unrelated");
+            assert!(st.borrow().live_sessions["draft"].messages.is_empty());
+            deliver("draft"); deliver("draft");
+            for style in ["classic","desktop"] {
+                st.borrow_mut().config.appearance.ui_style=style.to_owned();
+                mw.refresh_chat();
+                let cards:Vec<gtk4::Box>=descendants(mw.window()).into_iter().filter(|w:&gtk4::Box|w.has_css_class("gateway-notice")).collect();
+                assert_eq!(cards.len(),1);
+                assert!(!cards[0].has_css_class("user-bubble"));
+                let details=descendants::<gtk4::Expander>(&cards[0]).pop().unwrap();
+                assert!(!details.is_expanded()); details.set_expanded(true);
+                let body=details.child().unwrap().downcast::<gtk4::Label>().unwrap();
+                assert!(!body.uses_markup());
+                assert!(body.text().contains("<a href=")); assert!(!body.text().contains(crate::transcript::FOOTER));
+            }
+            assert!(commands.try_recv().is_err());
+            {
+                let mut s=st.borrow_mut(); let sess=s.live_sessions.get_mut("draft").unwrap();
+                sess.messages.clear(); sess.is_generating=false; sess.agent_status=Default::default();
+                sess.turn_started_at=None;
+            }
+            mw.refresh_chat();
             let restored=json!({"execution_generation":9,"prompts":[
                 {"kind":"approval","prompt_id":"a","command":"cargo test --offline","description":"Проверить изменения","choices":["once","deny","session"]},
                 {"kind":"clarify","prompt_id":"b","question":"Какие темы проверить?","choices":["Светлая","Тёмная"],"multi_select":true}
