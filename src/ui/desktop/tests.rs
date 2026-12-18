@@ -261,6 +261,7 @@ fn desktop_workflows() {
         theme.set_color_scheme(adw::ColorScheme::ForceLight);
         settle().await;
         mw.exercise_composer(&commands, |name|shot(&mw,name)).await;
+        mw.exercise_sidebar_filter().await;
         {
             use crate::state::{UiCommand, BackendEvent};
             let sp=crate::ui::spotlight::SpotlightWindow::new(&app,st.clone(),tx.clone());
@@ -366,6 +367,7 @@ fn desktop_workflows() {
         click(mw.window(), Route::Artifacts.label(mw.lang()));
         settle().await;
         assert!(mw.window().visible_dialog().is_none(), "Desktop route replaces the chat area");
+        assert!(descendants::<gtk4::Button>(mw.window()).iter().any(|b| b.tooltip_text().as_deref()==Some(Route::Artifacts.label(mw.lang())) && b.has_css_class("current-destination")));
         shot(&mw, "artifacts");
         click(mw.window(), "Предпросмотр");
         settle().await;

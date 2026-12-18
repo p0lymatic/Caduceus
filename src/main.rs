@@ -620,6 +620,8 @@ popover > contents {
 .rail-action:disabled { opacity: 0.62; }
 .composer-note { color: @window_fg_color; margin: 3px 8px; }
 .gateway-notice { padding: 8px 12px; border-left: 2px solid alpha(@accent_color, 0.55); background: alpha(@window_fg_color, 0.035); }
+.desktop-navigation button.current-destination { background-color: alpha(@accent_color, 0.14); color: @accent_color; }
+.session-row button.row-actions { padding: 0; min-width: 24px; min-height: 24px; color: alpha(currentColor, 0.7); }
 .hermes-wordmark { color: #154ee7; }
 .dark-shell .hermes-wordmark { color: #80a9ff; }
 .hermes-intro { color: alpha(@window_fg_color, 0.79); font-size: 1.06em; }

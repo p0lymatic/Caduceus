@@ -121,7 +121,11 @@ impl Route {
             return;
         };
         let page = if matches!(self, Self::Artifacts | Self::Capabilities | Self::Starmap) {
-            Page::destination(mw, api, self.label(l))
+            let page = Page::destination(mw, api, self.label(l));
+            if mw.uses_desktop_shell() {
+                mw.set_destination_route(Some(self));
+            }
+            page
         } else {
             Page::new(mw, api, self.label(l))
         };

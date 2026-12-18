@@ -79,7 +79,48 @@ impl MainWindow {
             };
             groups.entry((idx, group.into())).or_default().push(sess);
         }
-        if desktop {
+        if !query.is_empty() {
+            groups.retain(|_, rows| !rows.is_empty());
+            if groups.is_empty() {
+                let panel = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Vertical)
+                    .spacing(6)
+                    .margin_start(10)
+                    .margin_end(10)
+                    .margin_top(12)
+                    .margin_bottom(12)
+                    .build();
+                let lab = gtk4::Label::builder()
+                    .label(l.t(
+                        "Ничего не найдено",
+                        "No matching chats",
+                        "Keine passenden Chats",
+                    ))
+                    .wrap(true)
+                    .build();
+                panel.append(&lab);
+                let clear = gtk4::Button::builder()
+                    .label(l.t("Очистить поиск", "Clear search", "Suche leeren"))
+                    .css_classes(["flat"])
+                    .build();
+                let entry = self.inner.search_entry.downgrade();
+                clear.connect_clicked(move |_| {
+                    if let Some(e) = entry.upgrade() {
+                        e.set_text("");
+                        e.grab_focus();
+                    }
+                });
+                panel.append(&clear);
+                list.append(
+                    &gtk4::ListBoxRow::builder()
+                        .child(&panel)
+                        .activatable(false)
+                        .selectable(false)
+                        .build(),
+                );
+                return;
+            }
+        } else if desktop {
             groups.entry((4, String::new())).or_default();
         }
         for ((idx, path), sessions) in groups {
@@ -301,6 +342,59 @@ impl MainWindow {
             }
             row.set_child(Some(&col))
         }
+        let menu_name = format!(
+            "{}: {title}",
+            l.t("Действия с чатом", "Chat actions", "Chat-Aktionen")
+        );
+        let mut description = vec![];
+        if pinned {
+            description.push(l.t("Закреплён", "Pinned", "Angeheftet"));
+        }
+        if s.running {
+            description.push(l.t("Идёт ответ", "Running", "Läuft"));
+        }
+        if s.unread {
+            description.push(l.t("Не прочитан", "Unread", "Ungelesen"));
+        }
+        row.update_property(&[
+            gtk4::accessible::Property::Label(title),
+            gtk4::accessible::Property::Description(&description.join(", ")),
+            gtk4::accessible::Property::KeyShortcuts("Shift+F10"),
+        ]);
+        let group = gio::SimpleActionGroup::new();
+        let options = gio::SimpleAction::new("options", None);
+        let mw = self.clone();
+        let target = s.clone();
+        let weak = row.downgrade();
+        options.connect_activate(move |_, _| {
+            if let Some(row) = weak.upgrade() {
+                mw.session_menu(&row, Some((8., row.height() as f64)), Some(target.clone()));
+            }
+        });
+        group.add_action(&options);
+        row.insert_action_group("chat", Some(&group));
+        let menu_keys = gtk4::ShortcutController::new();
+        menu_keys.set_scope(gtk4::ShortcutScope::Local);
+        for key in ["Menu", "<Shift>F10"] {
+            menu_keys.add_shortcut(gtk4::Shortcut::new(
+                gtk4::ShortcutTrigger::parse_string(key),
+                Some(gtk4::NamedAction::new("chat.options")),
+            ));
+        }
+        row.add_controller(menu_keys);
+        if desktop {
+            let options = gtk4::Button::builder()
+                .icon_name("view-more-symbolic")
+                .tooltip_text(&menu_name)
+                .action_name("chat.options")
+                .css_classes(["flat", "row-actions"])
+                .build();
+            options.update_property(&[
+                gtk4::accessible::Property::Label(&menu_name),
+                gtk4::accessible::Property::HasPopup(true),
+            ]);
+            top.append(&options);
+        }
         let click = gtk4::GestureClick::builder()
             .button(0)
             .propagation_phase(gtk4::PropagationPhase::Capture)
@@ -327,6 +421,65 @@ impl MainWindow {
     }
 }
 
+#[cfg(test)]
+impl MainWindow {
+    pub(in crate::ui) async fn exercise_sidebar_filter(&self) {
+        use std::time::Duration;
+        let settle = || gtk4::glib::timeout_future(Duration::from_millis(330));
+        self.inner.shell.set_show_sidebar(true);
+        self.inner.desktop_search.emit_clicked();
+        settle().await;
+        assert!(self.inner.search_toggle_btn.is_active());
+        assert!(self.inner.search_entry.is_mapped());
+        assert!(self.window.visible_dialog().is_none());
+        let target = self
+            .state()
+            .borrow()
+            .sessions
+            .iter()
+            .find(|r| r.title == "Ревью изменений")
+            .unwrap()
+            .clone();
+        self.inner.search_entry.set_text("РЕВЬЮ");
+        settle().await;
+        let mut visible = vec![];
+        let mut row = self.inner.session_list.first_child();
+        while let Some(w) = row {
+            row = w.next_sibling();
+            if w.has_css_class("session-row") {
+                visible.push(w);
+            }
+        }
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].widget_name(), target.stored_id);
+        visible[0].activate_action("chat.options", None).unwrap();
+        settle().await;
+        let pop = visible[0]
+            .last_child()
+            .and_downcast::<gtk4::Popover>()
+            .expect("row's keyboard actions");
+        assert!(pop.is_mapped());
+        pop.popdown();
+        self.inner.search_entry.set_text("фраза которой здесь нет");
+        settle().await;
+        let row = self.inner.session_list.first_child().unwrap();
+        assert!(row.next_sibling().is_none());
+        let row = row.downcast::<gtk4::ListBoxRow>().unwrap();
+        let panel = row.child().unwrap().downcast::<gtk4::Box>().unwrap();
+        let clear = panel.last_child().and_downcast::<gtk4::Button>().unwrap();
+        clear.emit_clicked();
+        settle().await;
+        assert!(self.inner.search_entry.text().is_empty());
+        self.inner.search_entry.set_text("РЕВЬЮ");
+        self.inner.desktop_search.emit_clicked();
+        settle().await;
+        assert!(!self.inner.search_toggle_btn.is_active());
+        assert!(
+            self.inner.search_entry.text().is_empty(),
+            "a hidden filter must not silently remove chats"
+        );
+    }
+}
 /// Fit the display lettering to the chat column without giving a narrow window
 /// a minimum width equal to the heading's unscaled text.
 pub(super) fn welcome(l: Lang) -> adw::Clamp {

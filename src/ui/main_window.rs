@@ -74,6 +74,8 @@ struct MainWindowInner {
     artifacts_btn: gtk4::Button,
     status: desktop::StatusBar,
     desktop_nav: gtk4::Box,
+    destination_route: std::cell::Cell<Option<desktop::Route>>,
+    nav_entries: RefCell<Vec<(desktop::Route, gtk4::Button)>>,
     session_list: gtk4::ListBox,
     search_entry: gtk4::SearchEntry,
     status_dot: gtk4::Box,
@@ -743,6 +745,8 @@ impl MainWindow {
             artifacts_btn,
             status,
             desktop_nav,
+            destination_route: Default::default(),
+            nav_entries: Default::default(),
             session_list,
             search_entry,
             status_dot,
@@ -839,9 +843,23 @@ impl MainWindow {
             .desktop_title
             .connect_clicked(move |b| m.active_menu(b));
         let m = mw.clone();
-        mw.inner
-            .desktop_search
-            .connect_clicked(move |_| desktop::Route::History.open(&m));
+        mw.inner.desktop_search.connect_clicked(move |_| {
+            let toggle = &m.inner.search_toggle_btn;
+            toggle.set_active(!toggle.is_active());
+            if toggle.is_active() {
+                m.inner.search_entry.grab_focus();
+            } else {
+                m.inner.desktop_search.grab_focus();
+            }
+        });
+        let selector = mw.inner.search_entry.downgrade();
+        mw.inner.search_toggle_btn.connect_toggled(move |b| {
+            if !b.is_active() {
+                if let Some(entry) = selector.upgrade() {
+                    entry.set_text("");
+                }
+            }
+        });
         let weak = Rc::downgrade(&inner);
         inner.shell.connect_show_sidebar_notify(move |s| {
             if let Some(inner) = weak.upgrade() {
@@ -892,6 +910,21 @@ impl MainWindow {
         esc.connect_key_pressed(move |_, key, _, _| {
             if key != gdk::Key::Escape || m.window.visible_dialog().is_some() {
                 return glib::Propagation::Proceed;
+            }
+            if m.inner.search_toggle_btn.is_active()
+                && m.inner.shell.shows_sidebar()
+                && gtk4::prelude::GtkWindowExt::focus(&m.window).is_some_and(|w| {
+                    w == *m.inner.search_entry.upcast_ref::<gtk4::Widget>()
+                        || w.is_ancestor(&m.inner.search_entry)
+                })
+            {
+                m.inner.search_toggle_btn.set_active(false);
+                if m.inner.desktop_search.is_visible() {
+                    m.inner.desktop_search.grab_focus();
+                } else {
+                    m.inner.search_toggle_btn.grab_focus();
+                }
+                return glib::Propagation::Stop;
             }
             if m.inner.chat_split.is_collapsed() && m.inner.chat_split.shows_sidebar() {
                 m.inner.chat_split.set_show_sidebar(false);
@@ -1202,7 +1235,20 @@ impl MainWindow {
         }
     }
 
+    pub(super) fn set_destination_route(&self, route: Option<desktop::Route>) {
+        self.inner.destination_route.set(route);
+        for (r, b) in self.inner.nav_entries.borrow().iter() {
+            if Some(*r) == route {
+                b.add_css_class("current-destination");
+            } else {
+                b.remove_css_class("current-destination");
+            }
+            b.update_state(&[gtk4::accessible::State::Selected(Some(Some(*r) == route))]);
+        }
+    }
+
     fn return_to_chat(&self) {
+        self.set_destination_route(None);
         if let Some(old) = self.inner.page_stack.child_by_name("destination") {
             self.inner.page_stack.set_visible_child_name("chat");
             self.inner.page_stack.remove(&old);
@@ -2083,6 +2129,7 @@ impl MainWindow {
 
     fn desktop_navigation(&self, lang: crate::i18n::ResolvedLang) {
         let nav = &self.inner.desktop_nav;
+        self.inner.nav_entries.borrow_mut().clear();
         while let Some(c) = nav.first_child() {
             nav.remove(&c);
         }
@@ -2110,7 +2157,9 @@ impl MainWindow {
             let btn = add_nav(route.icon(), route.label(lang));
             let mw = self.clone();
             btn.connect_clicked(move |_| route.open(&mw));
+            self.inner.nav_entries.borrow_mut().push((route, btn));
         }
+        self.set_destination_route(self.inner.destination_route.get());
     }
 
     pub fn refresh_appearance(&self) {
@@ -2137,7 +2186,11 @@ impl MainWindow {
             .set_tooltip_text(Some(&format!("{}  F9", tr(self.lang(), "sidebar"))));
         self.inner
             .desktop_search
-            .set_tooltip_text(Some(desktop::Route::History.label(self.lang())));
+            .set_tooltip_text(Some(self.lang().t(
+                "Поиск по списку чатов",
+                "Filter chats",
+                "Chats filtern",
+            )));
         self.inner
             .desktop_prefs
             .set_tooltip_text(Some(tr(self.lang(), "settings")));
