@@ -1,6 +1,6 @@
 pub mod agents;
-pub mod desktop_api;
 pub mod config;
+pub mod desktop_api;
 pub mod i18n;
 pub mod mcp_overlay;
 pub mod prompts;
@@ -699,10 +699,14 @@ fn main() -> gtk4::glib::ExitCode {
         .with_writer(std::io::stderr)
         .init();
 
-    let peer = initial_cli.new_window || initial_cli.profile.is_some()
-        || initial_cli.instance.is_some() || initial_cli.session.is_some();
+    let peer = initial_cli.new_window
+        || initial_cli.profile.is_some()
+        || initial_cli.instance.is_some()
+        || initial_cli.session.is_some();
     let mut flags = gio::ApplicationFlags::HANDLES_COMMAND_LINE;
-    if peer { flags |= gio::ApplicationFlags::NON_UNIQUE; }
+    if peer {
+        flags |= gio::ApplicationFlags::NON_UNIQUE;
+    }
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(flags)
@@ -732,15 +736,25 @@ fn main() -> gtk4::glib::ExitCode {
         let target = if let Some(name) = &initial_cli.profile {
             match config.register_profile(name) {
                 Ok(id) => Some(id),
-                Err(err) => { tracing::error!("{err}"); app.quit(); return; }
+                Err(err) => {
+                    tracing::error!("{err}");
+                    app.quit();
+                    return;
+                }
             }
         } else {
-            initial_cli.instance.clone().or_else(|| config.hermes.startup_instance_id.clone())
+            initial_cli
+                .instance
+                .clone()
+                .or_else(|| config.hermes.startup_instance_id.clone())
         };
         if let Some(id) = target {
             if let Err(err) = config.select_instance(&id) {
                 tracing::warn!("{err}");
-                if peer { app.quit(); return; }
+                if peer {
+                    app.quit();
+                    return;
+                }
             }
         }
         load_css(&config.appearance);

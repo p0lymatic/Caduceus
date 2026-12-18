@@ -1,8 +1,8 @@
 use super::markdown::{parse_markdown_blocks, MdBlock};
 mod generated;
-pub(super) use generated::show_generated;
 use crate::i18n::{tr, ResolvedLang};
 use crate::state::{ChatMessage, MessageRole};
+pub(super) use generated::show_generated;
 use gtk4::{gio, glib, prelude::*};
 use std::rc::Rc;
 
@@ -179,8 +179,16 @@ mod tests {
             attachments: vec![],
             is_streaming: false,
         };
-        let machine = message(MessageRole::Notice(crate::transcript::Notice {kind: crate::transcript::Kind::Process, title:"Fixture status".into(),process_id:None}));
-        let result = files(&[message(MessageRole::User), message(MessageRole::Assistant), machine]);
+        let machine = message(MessageRole::Notice(crate::transcript::Notice {
+            kind: crate::transcript::Kind::Process,
+            title: "Fixture status".into(),
+            process_id: None,
+        }));
+        let result = files(&[
+            message(MessageRole::User),
+            message(MessageRole::Assistant),
+            machine,
+        ]);
         assert_eq!(result[0].1.matches("## User").count(), 1);
         assert!(result[0].1.contains("## Hermes · Background process"));
         assert_eq!(result.len(), 2);

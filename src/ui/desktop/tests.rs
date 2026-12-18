@@ -70,8 +70,11 @@ async fn mock(request: axum::extract::Request, requests: Requests) -> axum::Json
         ("GET", path) if path.ends_with("/mutation-snapshot") => {
             let id = percent_encoding::percent_decode_str(path.split('/').nth(3).unwrap())
                 .decode_utf8_lossy();
-            if id == "draft" { json!({"session_id":id,"exists":true,"runtime_revision":4,"runtime_generation":2}) }
-            else { json!({"session_id":id,"exists":false,"runtime_revision":0}) }
+            if id == "draft" {
+                json!({"session_id":id,"exists":true,"runtime_revision":4,"runtime_generation":2})
+            } else {
+                json!({"session_id":id,"exists":false,"runtime_revision":0})
+            }
         }
         ("POST", "/api/sessions/import") => {
             json!({"ok":true,"imported":1,"imported_ids":[v["sessions"][0]["id"]]})
@@ -86,11 +89,15 @@ async fn mock(request: axum::extract::Request, requests: Requests) -> axum::Json
                 {"role":"assistant","content":"Готов [отчёт](#media:%2Fworkspace%2FQ1%20report.csv)."}
             ], "pagination":{"limit":64,"offset":0}
         }),
-        ("GET", "/api/fs/read-text") => json!({"binary":false,"truncated":false,"text":"fixture,42\n","byteSize":11}),
+        ("GET", "/api/fs/read-text") => {
+            json!({"binary":false,"truncated":false,"text":"fixture,42\n","byteSize":11})
+        }
         ("GET", "/api/skills") => json!([
             {"name":"release-note","description":"Draft release notes","enabled":true,"locked":false,"category":"writing"}
         ]),
-        ("GET", "/api/skills/content") => json!({"name":"release-note","content":"# Fixture skill\n"}),
+        ("GET", "/api/skills/content") => {
+            json!({"name":"release-note","content":"# Fixture skill\n"})
+        }
         ("PUT", "/api/skills/content") => json!({"success":true}),
         ("PUT", "/api/skills/lock") => json!({"ok":true,"locked":true}),
         ("GET", "/api/tools/toolsets") => json!([
@@ -100,18 +107,24 @@ async fn mock(request: axum::extract::Request, requests: Requests) -> axum::Json
         ("GET", "/api/mcp/servers") => json!({"servers":[
             {"name":"fixture-server","transport":"http","enabled":true,"source":"config"}
         ]}),
-        ("POST", "/api/mcp/servers/fixture%2Dserver/test") => json!({"ok":true,"tools":[{"name":"list_reports","description":"Lists reports"}]}),
-        ("GET", "/api/fs/list") if url.contains("path=%2Fhome%2Fagent%2Fproject%2Fnotes") => json!({"entries":[
-            {"name":"summary.txt","path":"/home/agent/project/notes/summary.txt","isDirectory":false}
-        ]}),
+        ("POST", "/api/mcp/servers/fixture%2Dserver/test") => {
+            json!({"ok":true,"tools":[{"name":"list_reports","description":"Lists reports"}]})
+        }
+        ("GET", "/api/fs/list") if url.contains("path=%2Fhome%2Fagent%2Fproject%2Fnotes") => {
+            json!({"entries":[
+                {"name":"summary.txt","path":"/home/agent/project/notes/summary.txt","isDirectory":false}
+            ]})
+        }
         ("GET", "/api/fs/list") => json!({"entries":[
             {"name":"notes","path":"/home/agent/project/notes","isDirectory":true}
         ]}),
         ("GET", "/api/tools/terminal/backends") => json!({"active":"local","backends":[]}),
         ("GET", "/api/fs/git-root") => json!({"root":"/home/agent/project"}),
-        ("GET", "/api/git/status") => json!({"branch":"overhaul","ahead":1,"behind":0,"changed":1,"files":[
-            {"path":"README.md","staged":false,"unstaged":true}
-        ]}),
+        ("GET", "/api/git/status") => {
+            json!({"branch":"overhaul","ahead":1,"behind":0,"changed":1,"files":[
+                {"path":"README.md","staged":false,"unstaged":true}
+            ]})
+        }
         ("GET", "/api/git/file-diff") => json!({"diff":"+Fixture edit"}),
         ("POST", "/api/audio/transcribe") => json!({"ok":true,"transcript":"Диктовка из теста"}),
         ("GET", "/api/learning/graph") => json!({
@@ -121,7 +134,9 @@ async fn mock(request: axum::extract::Request, requests: Requests) -> axum::Json
             ],
             "edges":[{"source":"fixture-skill","target":"fixture-memory"}]
         }),
-        ("GET", "/api/learning/node") => json!({"ok":true,"kind":"memory","content":"Тестовая запись"}),
+        ("GET", "/api/learning/node") => {
+            json!({"ok":true,"kind":"memory","content":"Тестовая запись"})
+        }
         ("GET", "/api/messaging/platforms") => json!({"platforms":[
             {"id":"telegram","name":"Telegram","enabled":true,"configured":true,"state":"connected","env_vars":[
                 {"key":"TOKEN","is_password":true,"is_set":true,"prompt":"Bot token"},

@@ -93,7 +93,7 @@ impl Drop for EnableOnDrop {
 }
 
 fn wav(pcm: &[u8]) -> Result<Vec<u8>> {
-    if pcm.is_empty() || pcm.len() % 2 != 0 || pcm.len() > PCM_LIMIT {
+    if pcm.is_empty() || !pcm.len().is_multiple_of(2) || pcm.len() > PCM_LIMIT {
         return Err("Invalid recording size".into());
     }
     let size = pcm.len() as u32;

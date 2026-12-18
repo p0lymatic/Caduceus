@@ -351,7 +351,7 @@ impl SpotlightWindow {
             .unwrap()
             .messages[1]
             .text
-            .push_str("…");
+            .push('…');
         sp.queue_stream_update();
         settle().await;
         assert!(adjustment.value() < 2.);

@@ -1,4 +1,4 @@
-use crate::i18n::{ResolvedLang, tr};
+use crate::i18n::{tr, ResolvedLang};
 use gtk4::prelude::*;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 

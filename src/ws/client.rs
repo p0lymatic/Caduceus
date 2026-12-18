@@ -1,19 +1,18 @@
 use crate::config::{normalize_ws_url, redact_url, AgentKind, Config, HermesInstance};
 use crate::protocol::{
-    apply_mcp_servers_status, build_client_capabilities,
-    build_commands_catalog, build_config_get, build_config_set, build_file_attach,
-    build_image_attach_bytes, build_mcp_servers_add, build_mcp_servers_list,
-    build_mcp_servers_remove, build_mcp_servers_status, build_mcp_servers_test,
-    build_model_options, build_ping, build_plugins_list, build_plugins_manage_toggle,
-    build_prompt_submit, build_prompt_submit_with_attachments, build_reload_mcp,
-    build_session_active_list,
-    build_session_close, build_session_compress, build_session_create, build_session_delete,
-    build_session_interrupt, build_session_list, build_session_resume, build_session_steer,
-    build_session_title, build_skills_manage, build_skills_reload, build_slash_exec,
-    parse_connection_frames, parse_commands_catalog, parse_context_usage, parse_mcp_servers_list,
-    parse_model_options, parse_model_options_full, parse_plugins_list, parse_session_list,
-    parse_skills_list, parse_skills_search, parse_tools_map, parse_transcript_messages,
-    GatewayEvent, IncomingFrame, JsonRpcRequest, ServerRequest,
+    apply_mcp_servers_status, build_client_capabilities, build_commands_catalog, build_config_get,
+    build_config_set, build_file_attach, build_image_attach_bytes, build_mcp_servers_add,
+    build_mcp_servers_list, build_mcp_servers_remove, build_mcp_servers_status,
+    build_mcp_servers_test, build_model_options, build_ping, build_plugins_list,
+    build_plugins_manage_toggle, build_prompt_submit, build_prompt_submit_with_attachments,
+    build_reload_mcp, build_session_active_list, build_session_close, build_session_compress,
+    build_session_create, build_session_delete, build_session_interrupt, build_session_list,
+    build_session_resume, build_session_steer, build_session_title, build_skills_manage,
+    build_skills_reload, build_slash_exec, parse_commands_catalog, parse_connection_frames,
+    parse_context_usage, parse_mcp_servers_list, parse_model_options, parse_model_options_full,
+    parse_plugins_list, parse_session_list, parse_skills_list, parse_skills_search,
+    parse_tools_map, parse_transcript_messages, GatewayEvent, IncomingFrame, JsonRpcRequest,
+    ServerRequest,
 };
 use crate::screenshot;
 use crate::state::{Attachment, BackendEvent, ConnectionStatus, UiCommand};
@@ -191,7 +190,9 @@ async fn probe_hermes_gateway_attach(profile: &str) -> Option<(String, String)> 
     }
     let out = tokio::time::timeout(
         Duration::from_secs(4),
-        command.kill_on_drop(true).args(["gateway", "attach", "--json"])
+        command
+            .kill_on_drop(true)
+            .args(["gateway", "attach", "--json"])
             .output(),
     )
     .await
@@ -328,9 +329,11 @@ pub async fn run_backend(
         let target = if active.is_local && !active.profile.is_empty() {
             // An explicit profile must never fall back to the default home.
             let Some((url, protocols)) = probe_hermes_gateway_attach(&active.profile).await else {
-                let _ = ev_tx.send(BackendEvent::ConnectionChanged(ConnectionStatus::Error(
-                    format!("Hermes · {} · gateway unavailable", active.profile),
-                ))).await;
+                let _ = ev_tx
+                    .send(BackendEvent::ConnectionChanged(ConnectionStatus::Error(
+                        format!("Hermes · {} · gateway unavailable", active.profile),
+                    )))
+                    .await;
                 if !wait_reconnect_or_command(&ui_rx, &ev_tx, &mut config, backoff_secs).await {
                     break;
                 }
@@ -347,9 +350,7 @@ pub async fn run_backend(
             resolve_connection_target(&active).await
         };
         if let Some(note) = &target.note {
-            let _ = ev_tx
-                .send(BackendEvent::ConnectionNote(note.clone()))
-                .await;
+            let _ = ev_tx.send(BackendEvent::ConnectionNote(note.clone())).await;
         }
 
         if debug_ws {
@@ -396,8 +397,11 @@ pub async fn run_backend(
 
                 let (rpc_tx, rpc_rx) = mpsc::channel(64);
                 let desktop = match crate::desktop_api::Api::new(
-                    &target.url, target.subprotocols.is_some(), target.bearer_token,
-                    &active.profile, rpc_tx,
+                    &target.url,
+                    target.subprotocols.is_some(),
+                    target.bearer_token,
+                    &active.profile,
+                    rpc_tx,
                 ) {
                     Ok(api) => {
                         let _ = ev_tx.send(BackendEvent::DesktopApi(api.clone())).await;
@@ -408,8 +412,16 @@ pub async fn run_backend(
                         None
                     }
                 };
-                let reconnect_now =
-                    handle_connection(ws_stream, &mut config, debug_ws, &ui_rx, &ev_tx, rpc_rx, desktop).await;
+                let reconnect_now = handle_connection(
+                    ws_stream,
+                    &mut config,
+                    debug_ws,
+                    &ui_rx,
+                    &ev_tx,
+                    rpc_rx,
+                    desktop,
+                )
+                .await;
 
                 let _ = ev_tx
                     .send(BackendEvent::ConnectionChanged(
@@ -1062,8 +1074,13 @@ async fn handle_incoming_frame(
                 }
                 match rpc {
                     PendingRpc::Ping | PendingRpc::Capabilities => {}
-                    PendingRpc::SessionCreate {for_spotlight:true,..} => {
-                        let _ = ev_tx.send(BackendEvent::SpotlightStartFailed(err.message)).await;
+                    PendingRpc::SessionCreate {
+                        for_spotlight: true,
+                        ..
+                    } => {
+                        let _ = ev_tx
+                            .send(BackendEvent::SpotlightStartFailed(err.message))
+                            .await;
                     }
                     PendingRpc::SessionCloseBeforeDelete {
                         stored_id,
@@ -1481,19 +1498,36 @@ async fn handle_incoming_frame(
         IncomingFrame::Event(ev) => {
             let mapped = match ev {
                 GatewayEvent::GatewayReady => None,
-                GatewayEvent::Generation {session_id,generation} =>
-                    Some(BackendEvent::ExecutionGeneration {session_id,generation}),
+                GatewayEvent::Generation {
+                    session_id,
+                    generation,
+                } => Some(BackendEvent::ExecutionGeneration {
+                    session_id,
+                    generation,
+                }),
                 GatewayEvent::Prompt(p) => Some(BackendEvent::Request(p)),
                 GatewayEvent::SessionsChanged => Some(BackendEvent::SessionsChanged),
                 GatewayEvent::SessionUpdated { session_id, data } => {
                     Some(BackendEvent::SessionInfo { session_id, data })
                 }
-                GatewayEvent::Subagent { session_id, kind, data } => {
-                    Some(BackendEvent::Subagent { session_id, kind, data })
-                }
-                GatewayEvent::MessageStart { session_id, turn_id, notice } => {
-                    Some(BackendEvent::MessageStart { session_id, turn_id, notice })
-                }
+                GatewayEvent::Subagent {
+                    session_id,
+                    kind,
+                    data,
+                } => Some(BackendEvent::Subagent {
+                    session_id,
+                    kind,
+                    data,
+                }),
+                GatewayEvent::MessageStart {
+                    session_id,
+                    turn_id,
+                    notice,
+                } => Some(BackendEvent::MessageStart {
+                    session_id,
+                    turn_id,
+                    notice,
+                }),
                 GatewayEvent::MessageDelta { session_id, text } => {
                     Some(BackendEvent::MessageDelta { session_id, text })
                 }

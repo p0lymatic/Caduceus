@@ -65,11 +65,31 @@ pub fn resolve_lang(setting: &str) -> ResolvedLang {
 
 pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
     match key {
-        "pin_chat" => match lang { ResolvedLang::Ru => "Закрепить", ResolvedLang::En => "Pin chat", ResolvedLang::De => "Chat anheften" },
-        "unpin_chat" => match lang { ResolvedLang::Ru => "Открепить", ResolvedLang::En => "Unpin chat", ResolvedLang::De => "Chat lösen" },
-        "artifacts" => match lang { ResolvedLang::Ru => "Артефакты", ResolvedLang::En => "Artifacts", ResolvedLang::De => "Artefakte" },
-        "export_chat" => match lang { ResolvedLang::Ru => "Экспорт чата", ResolvedLang::En => "Export chat", ResolvedLang::De => "Chat exportieren" },
-        "no_code" => match lang { ResolvedLang::Ru => "В ответах пока нет блоков кода", ResolvedLang::En => "No code blocks in replies yet", ResolvedLang::De => "Noch keine Codeblöcke in Antworten" },
+        "pin_chat" => match lang {
+            ResolvedLang::Ru => "Закрепить",
+            ResolvedLang::En => "Pin chat",
+            ResolvedLang::De => "Chat anheften",
+        },
+        "unpin_chat" => match lang {
+            ResolvedLang::Ru => "Открепить",
+            ResolvedLang::En => "Unpin chat",
+            ResolvedLang::De => "Chat lösen",
+        },
+        "artifacts" => match lang {
+            ResolvedLang::Ru => "Артефакты",
+            ResolvedLang::En => "Artifacts",
+            ResolvedLang::De => "Artefakte",
+        },
+        "export_chat" => match lang {
+            ResolvedLang::Ru => "Экспорт чата",
+            ResolvedLang::En => "Export chat",
+            ResolvedLang::De => "Chat exportieren",
+        },
+        "no_code" => match lang {
+            ResolvedLang::Ru => "В ответах пока нет блоков кода",
+            ResolvedLang::En => "No code blocks in replies yet",
+            ResolvedLang::De => "Noch keine Codeblöcke in Antworten",
+        },
         "command_palette" => match lang {
             ResolvedLang::Ru => "Палитра команд",
             ResolvedLang::En => "Command palette",
@@ -899,51 +919,406 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
     }
 }
 
-
 /// Localized title and description for a curated Hermes config key.
 pub fn hermes_setting(lang: ResolvedLang, key: &str) -> Option<(&'static str, &'static str)> {
     let (ru, en, de) = match key {
-        "agent.max_turns" => (("Лимит ходов агента", "Пусто или 0 — без ограничения"), ("Agent turn limit", "Empty or 0 — unlimited"), ("Max. Agentenschritte", "Leer oder 0 — unbegrenzt")),
-        "agent.run_budget_seconds" => (("Бюджет времени на ход, с", "Максимальная длительность ответа"), ("Turn time budget, s", "Max duration of a turn"), ("Zeitbudget pro Zug, s", "Maximale Dauer eines Zuges")),
-        "agent.gateway_timeout" => (("Таймаут простоя шлюза, с", "Сбрасывает только полностью простаивающий ход"), ("Gateway idle timeout, s", "Only aborts a fully idle turn"), ("Gateway-Leerlauf-Timeout, s", "Bricht nur völlig inaktive Züge ab")),
-        "agent.reasoning_echo" => (("Возвращать рассуждения модели", "Эхо reasoning в ответе API"), ("Echo model reasoning", "Return reasoning in the API response"), ("Modell-Denkweise zurückspiegeln", "Reasoning in der API-Antwort ausgeben")),
-        "agent.verify_on_stop" => (("Проверка перед завершением", "Агент проверяет результат перед остановкой"), ("Verify before stopping", "Agent verifies its result before finishing"), ("Prüfen vor dem Beenden", "Agent prüft das Ergebnis vor Abschluss")),
-        "approvals.destructive_slash_confirm" => (("Подтверждать опасные команды", "Спрашивать перед /clear, /new и /undo"), ("Confirm destructive commands", "Ask before /clear, /new and /undo"), ("Destruktive Befehle bestätigen", "Vor /clear, /new und /undo fragen")),
-        "approvals.mcp_reload_confirm" => (("Подтверждать перезагрузку MCP", "Спрашивать перед пересборкой MCP-инструментов"), ("Confirm MCP reload", "Ask before rebuilding MCP tools"), ("MCP-Neuladen bestätigen", "Vor dem Neuaufbau der MCP-Werkzeuge fragen")),
-        "approvals.approvers_only" => (("Только назначенные подтверждающие", "Подтверждать могут только approvers и админы"), ("Approvers only", "Only listed approvers/admins can approve"), ("Nur Genehmiger", "Nur gelistete Genehmiger/Admins dürfen bestätigen")),
-        "approvals.timeout" => (("Таймаут подтверждения, с", "Сколько ждать ответа на запрос"), ("Approval timeout, s", "How long to wait for an answer"), ("Genehmigungs-Timeout, s", "Wartezeit auf eine Antwort")),
-        "approvals.denial_breaker_threshold" => (("Порог последовательных отказов", "0 — отключено"), ("Consecutive denials threshold", "0 — disabled"), ("Schwelle aufeinanderfolgender Ablehnungen", "0 — deaktiviert")),
-        "approvals.cron_mode" => (("Опасные команды в cron", "deny — запрещать, approve — разрешать"), ("Dangerous commands in cron", "deny — block, approve — allow"), ("Gefährliche Befehle in Cron", "deny — blockieren, approve — erlauben")),
-        "approvals.unattended_mode" => (("Опасные команды без оператора", "deny — запрещать, approve — разрешать"), ("Dangerous commands unattended", "deny — block, approve — allow"), ("Gefährliche Befehle unbeaufsichtigt", "deny — blockieren, approve — erlauben")),
-        "display.show_reasoning" => (("Показывать рассуждения", "Потоковый вывод размышлений модели"), ("Show reasoning", "Stream the model's reasoning"), ("Reasoning anzeigen", "Denkprozess des Modells streamen")),
-        "display.reasoning_full" => (("Полные рассуждения", "Не сворачивать итоговый блок рассуждений"), ("Full reasoning", "Do not collapse the final reasoning block"), ("Vollständiges Reasoning", "Abschließenden Reasoning-Block nicht einklappen")),
-        "display.bell_on_complete" => (("Звуковой сигнал по завершении", "Терминальный bell после ответа"), ("Bell on completion", "Terminal bell after a reply"), ("Signalton bei Abschluss", "Terminal-Signalton nach der Antwort")),
-        "display.bell_on_prompt" => (("Звуковой сигнал при запросе", "Bell при открытии подтверждения или вопроса"), ("Bell on prompt", "Bell when an approval or question opens"), ("Signalton bei Nachfrage", "Signalton bei Bestätigung oder Frage")),
-        "display.timestamps" => (("Время сообщений", "Показывать метки времени"), ("Message timestamps", "Show timestamps"), ("Nachrichten-Zeitstempel", "Zeitstempel anzeigen")),
-        "display.busy_input_mode" => (("Ввод во время ответа", "interrupt — прервать, queue — в очередь, steer — подсказать"), ("Input while busy", "interrupt, queue or steer"), ("Eingabe während Antwort", "interrupt, queue oder steer")),
-        "display.interim_assistant_messages" => (("Промежуточные сообщения", "Показывать реплики между вызовами инструментов"), ("Interim assistant messages", "Show messages between tool calls"), ("Zwischennachrichten", "Nachrichten zwischen Werkzeugaufrufen anzeigen")),
-        "display.compact" => (("Компактный режим", "Меньше отступов в интерфейсе Hermes"), ("Compact mode", "Tighter spacing in the Hermes UI"), ("Kompaktmodus", "Engere Abstände in der Hermes-Oberfläche")),
-        "compression.enabled" => (("Автосжатие контекста", "Сжимать историю при приближении к лимиту"), ("Auto context compression", "Compress history near the context limit"), ("Automatische Kontextkomprimierung", "Verlauf nahe am Limit komprimieren")),
-        "compression.threshold" => (("Порог сжатия", "Доля заполнения контекста (0–1)"), ("Compression threshold", "Context fill ratio (0–1)"), ("Komprimierungsschwelle", "Kontextfüllgrad (0–1)")),
-        "compression.target_ratio" => (("Целевая доля после сжатия", "Доля контекста, остающаяся после сжатия"), ("Target ratio after compression", "Context share left after compression"), ("Zielanteil nach Komprimierung", "Verbleibender Kontextanteil")),
-        "compression.protect_last_n" => (("Защищать последние сообщений", "Сколько последних сообщений не сжимать"), ("Protect last messages", "Number of recent messages to keep"), ("Letzte Nachrichten schützen", "Anzahl der zuletzt zu behaltenden Nachrichten")),
-        "compression.max_attempts" => (("Макс. попыток сжатия", "Число повторов при неудаче"), ("Max compression attempts", "Retries on failure"), ("Max. Komprimierungsversuche", "Wiederholungen bei Fehlern")),
-        "compression.progress_notices" => (("Уведомления о сжатии", "Показывать прогресс сжатия"), ("Compression progress notices", "Show compression progress"), ("Hinweise zur Komprimierung", "Fortschritt der Komprimierung anzeigen")),
-        "terminal.timeout" => (("Таймаут команд, с", "Максимальное время выполнения команды"), ("Command timeout, s", "Max command run time"), ("Befehls-Timeout, s", "Maximale Ausführungszeit")),
-        "terminal.persistent_shell" => (("Постоянная оболочка", "Сохранять состояние shell между командами"), ("Persistent shell", "Keep shell state between commands"), ("Dauerhafte Shell", "Shell-Zustand zwischen Befehlen behalten")),
-        "terminal.process_wait_auto_notify" => (("Уведомлять о фоновых процессах", "Сообщать о завершении фоновых команд"), ("Notify about background processes", "Report when background commands finish"), ("Über Hintergrundprozesse informieren", "Abschluss von Hintergrundbefehlen melden")),
-        "web.cache_enabled" => (("Кэшировать веб-результаты", "Повторно использовать загрузки и поиск"), ("Cache web results", "Reuse fetches and searches"), ("Web-Ergebnisse cachen", "Abrufe und Suchen wiederverwenden")),
-        "web.cache_ttl_minutes" => (("Время жизни кэша, мин", "Сколько хранить результаты"), ("Cache TTL, min", "How long to keep results"), ("Cache-Dauer, min", "Wie lange Ergebnisse aufbewahrt werden")),
-        "web.extract_char_limit" => (("Лимит символов страницы", "Максимум текста из одной страницы"), ("Page text limit", "Max characters extracted per page"), ("Textlimit pro Seite", "Maximale Zeichen pro Seite")),
-        "web.keyless_fallback" => (("Поиск без ключа API", "Использовать резервный поиск"), ("Keyless fallback", "Use fallback search without a key"), ("Schlüsselloser Fallback", "Alternativsuche ohne API-Schlüssel")),
-        "browser.headed" => (("Показывать окно браузера", "Открывать видимое окно вместо headless"), ("Show browser window", "Open a visible window instead of headless"), ("Browserfenster anzeigen", "Sichtbares Fenster statt Headless")),
-        "browser.inactivity_timeout" => (("Таймаут неактивности, с", "Закрывать браузер после простоя"), ("Inactivity timeout, s", "Close the browser after idle time"), ("Inaktivitäts-Timeout, s", "Browser nach Leerlauf schließen")),
-        "browser.command_timeout" => (("Таймаут команд браузера, с", "Максимальное время одного действия"), ("Browser command timeout, s", "Max time for one action"), ("Browser-Befehls-Timeout, s", "Maximale Zeit pro Aktion")),
-        "browser.allow_private_urls" => (("Разрешить локальные адреса", "Доступ к localhost и частным сетям"), ("Allow private URLs", "Access localhost and private networks"), ("Private URLs erlauben", "Zugriff auf localhost und private Netze")),
-        "tool_output.max_bytes" => (("Макс. размер вывода, байт", "Обрезка результата инструмента"), ("Max output size, bytes", "Truncate tool results"), ("Max. Ausgabegröße, Bytes", "Werkzeugergebnisse kürzen")),
-        "tool_output.max_lines" => (("Макс. строк вывода", "Обрезка результата по строкам"), ("Max output lines", "Truncate tool results by line"), ("Max. Ausgabezeilen", "Werkzeugergebnisse nach Zeilen kürzen")),
-        "file_read_max_chars" => (("Макс. символов при чтении файла", "Лимит на один вызов чтения"), ("Max chars per file read", "Limit for one read call"), ("Max. Zeichen beim Lesen", "Limit pro Leseaufruf")),
-        "mcp_discovery_timeout" => (("Таймаут обнаружения MCP, с", "Сколько ждать ответа MCP-серверов"), ("MCP discovery timeout, s", "How long to wait for MCP servers"), ("MCP-Erkennungs-Timeout, s", "Wartezeit auf MCP-Server")),
+        "agent.max_turns" => (
+            ("Лимит ходов агента", "Пусто или 0 — без ограничения"),
+            ("Agent turn limit", "Empty or 0 — unlimited"),
+            ("Max. Agentenschritte", "Leer oder 0 — unbegrenzt"),
+        ),
+        "agent.run_budget_seconds" => (
+            (
+                "Бюджет времени на ход, с",
+                "Максимальная длительность ответа",
+            ),
+            ("Turn time budget, s", "Max duration of a turn"),
+            ("Zeitbudget pro Zug, s", "Maximale Dauer eines Zuges"),
+        ),
+        "agent.gateway_timeout" => (
+            (
+                "Таймаут простоя шлюза, с",
+                "Сбрасывает только полностью простаивающий ход",
+            ),
+            ("Gateway idle timeout, s", "Only aborts a fully idle turn"),
+            (
+                "Gateway-Leerlauf-Timeout, s",
+                "Bricht nur völlig inaktive Züge ab",
+            ),
+        ),
+        "agent.reasoning_echo" => (
+            (
+                "Возвращать рассуждения модели",
+                "Эхо reasoning в ответе API",
+            ),
+            (
+                "Echo model reasoning",
+                "Return reasoning in the API response",
+            ),
+            (
+                "Modell-Denkweise zurückspiegeln",
+                "Reasoning in der API-Antwort ausgeben",
+            ),
+        ),
+        "agent.verify_on_stop" => (
+            (
+                "Проверка перед завершением",
+                "Агент проверяет результат перед остановкой",
+            ),
+            (
+                "Verify before stopping",
+                "Agent verifies its result before finishing",
+            ),
+            (
+                "Prüfen vor dem Beenden",
+                "Agent prüft das Ergebnis vor Abschluss",
+            ),
+        ),
+        "approvals.destructive_slash_confirm" => (
+            (
+                "Подтверждать опасные команды",
+                "Спрашивать перед /clear, /new и /undo",
+            ),
+            (
+                "Confirm destructive commands",
+                "Ask before /clear, /new and /undo",
+            ),
+            (
+                "Destruktive Befehle bestätigen",
+                "Vor /clear, /new und /undo fragen",
+            ),
+        ),
+        "approvals.mcp_reload_confirm" => (
+            (
+                "Подтверждать перезагрузку MCP",
+                "Спрашивать перед пересборкой MCP-инструментов",
+            ),
+            ("Confirm MCP reload", "Ask before rebuilding MCP tools"),
+            (
+                "MCP-Neuladen bestätigen",
+                "Vor dem Neuaufbau der MCP-Werkzeuge fragen",
+            ),
+        ),
+        "approvals.approvers_only" => (
+            (
+                "Только назначенные подтверждающие",
+                "Подтверждать могут только approvers и админы",
+            ),
+            ("Approvers only", "Only listed approvers/admins can approve"),
+            (
+                "Nur Genehmiger",
+                "Nur gelistete Genehmiger/Admins dürfen bestätigen",
+            ),
+        ),
+        "approvals.timeout" => (
+            ("Таймаут подтверждения, с", "Сколько ждать ответа на запрос"),
+            ("Approval timeout, s", "How long to wait for an answer"),
+            ("Genehmigungs-Timeout, s", "Wartezeit auf eine Antwort"),
+        ),
+        "approvals.denial_breaker_threshold" => (
+            ("Порог последовательных отказов", "0 — отключено"),
+            ("Consecutive denials threshold", "0 — disabled"),
+            (
+                "Schwelle aufeinanderfolgender Ablehnungen",
+                "0 — deaktiviert",
+            ),
+        ),
+        "approvals.cron_mode" => (
+            (
+                "Опасные команды в cron",
+                "deny — запрещать, approve — разрешать",
+            ),
+            (
+                "Dangerous commands in cron",
+                "deny — block, approve — allow",
+            ),
+            (
+                "Gefährliche Befehle in Cron",
+                "deny — blockieren, approve — erlauben",
+            ),
+        ),
+        "approvals.unattended_mode" => (
+            (
+                "Опасные команды без оператора",
+                "deny — запрещать, approve — разрешать",
+            ),
+            (
+                "Dangerous commands unattended",
+                "deny — block, approve — allow",
+            ),
+            (
+                "Gefährliche Befehle unbeaufsichtigt",
+                "deny — blockieren, approve — erlauben",
+            ),
+        ),
+        "display.show_reasoning" => (
+            (
+                "Показывать рассуждения",
+                "Потоковый вывод размышлений модели",
+            ),
+            ("Show reasoning", "Stream the model's reasoning"),
+            ("Reasoning anzeigen", "Denkprozess des Modells streamen"),
+        ),
+        "display.reasoning_full" => (
+            (
+                "Полные рассуждения",
+                "Не сворачивать итоговый блок рассуждений",
+            ),
+            (
+                "Full reasoning",
+                "Do not collapse the final reasoning block",
+            ),
+            (
+                "Vollständiges Reasoning",
+                "Abschließenden Reasoning-Block nicht einklappen",
+            ),
+        ),
+        "display.bell_on_complete" => (
+            (
+                "Звуковой сигнал по завершении",
+                "Терминальный bell после ответа",
+            ),
+            ("Bell on completion", "Terminal bell after a reply"),
+            (
+                "Signalton bei Abschluss",
+                "Terminal-Signalton nach der Antwort",
+            ),
+        ),
+        "display.bell_on_prompt" => (
+            (
+                "Звуковой сигнал при запросе",
+                "Bell при открытии подтверждения или вопроса",
+            ),
+            ("Bell on prompt", "Bell when an approval or question opens"),
+            (
+                "Signalton bei Nachfrage",
+                "Signalton bei Bestätigung oder Frage",
+            ),
+        ),
+        "display.timestamps" => (
+            ("Время сообщений", "Показывать метки времени"),
+            ("Message timestamps", "Show timestamps"),
+            ("Nachrichten-Zeitstempel", "Zeitstempel anzeigen"),
+        ),
+        "display.busy_input_mode" => (
+            (
+                "Ввод во время ответа",
+                "interrupt — прервать, queue — в очередь, steer — подсказать",
+            ),
+            ("Input while busy", "interrupt, queue or steer"),
+            ("Eingabe während Antwort", "interrupt, queue oder steer"),
+        ),
+        "display.interim_assistant_messages" => (
+            (
+                "Промежуточные сообщения",
+                "Показывать реплики между вызовами инструментов",
+            ),
+            (
+                "Interim assistant messages",
+                "Show messages between tool calls",
+            ),
+            (
+                "Zwischennachrichten",
+                "Nachrichten zwischen Werkzeugaufrufen anzeigen",
+            ),
+        ),
+        "display.compact" => (
+            ("Компактный режим", "Меньше отступов в интерфейсе Hermes"),
+            ("Compact mode", "Tighter spacing in the Hermes UI"),
+            ("Kompaktmodus", "Engere Abstände in der Hermes-Oberfläche"),
+        ),
+        "compression.enabled" => (
+            (
+                "Автосжатие контекста",
+                "Сжимать историю при приближении к лимиту",
+            ),
+            (
+                "Auto context compression",
+                "Compress history near the context limit",
+            ),
+            (
+                "Automatische Kontextkomprimierung",
+                "Verlauf nahe am Limit komprimieren",
+            ),
+        ),
+        "compression.threshold" => (
+            ("Порог сжатия", "Доля заполнения контекста (0–1)"),
+            ("Compression threshold", "Context fill ratio (0–1)"),
+            ("Komprimierungsschwelle", "Kontextfüllgrad (0–1)"),
+        ),
+        "compression.target_ratio" => (
+            (
+                "Целевая доля после сжатия",
+                "Доля контекста, остающаяся после сжатия",
+            ),
+            (
+                "Target ratio after compression",
+                "Context share left after compression",
+            ),
+            (
+                "Zielanteil nach Komprimierung",
+                "Verbleibender Kontextanteil",
+            ),
+        ),
+        "compression.protect_last_n" => (
+            (
+                "Защищать последние сообщений",
+                "Сколько последних сообщений не сжимать",
+            ),
+            ("Protect last messages", "Number of recent messages to keep"),
+            (
+                "Letzte Nachrichten schützen",
+                "Anzahl der zuletzt zu behaltenden Nachrichten",
+            ),
+        ),
+        "compression.max_attempts" => (
+            ("Макс. попыток сжатия", "Число повторов при неудаче"),
+            ("Max compression attempts", "Retries on failure"),
+            ("Max. Komprimierungsversuche", "Wiederholungen bei Fehlern"),
+        ),
+        "compression.progress_notices" => (
+            ("Уведомления о сжатии", "Показывать прогресс сжатия"),
+            ("Compression progress notices", "Show compression progress"),
+            (
+                "Hinweise zur Komprimierung",
+                "Fortschritt der Komprimierung anzeigen",
+            ),
+        ),
+        "terminal.timeout" => (
+            ("Таймаут команд, с", "Максимальное время выполнения команды"),
+            ("Command timeout, s", "Max command run time"),
+            ("Befehls-Timeout, s", "Maximale Ausführungszeit"),
+        ),
+        "terminal.persistent_shell" => (
+            (
+                "Постоянная оболочка",
+                "Сохранять состояние shell между командами",
+            ),
+            ("Persistent shell", "Keep shell state between commands"),
+            (
+                "Dauerhafte Shell",
+                "Shell-Zustand zwischen Befehlen behalten",
+            ),
+        ),
+        "terminal.process_wait_auto_notify" => (
+            (
+                "Уведомлять о фоновых процессах",
+                "Сообщать о завершении фоновых команд",
+            ),
+            (
+                "Notify about background processes",
+                "Report when background commands finish",
+            ),
+            (
+                "Über Hintergrundprozesse informieren",
+                "Abschluss von Hintergrundbefehlen melden",
+            ),
+        ),
+        "web.cache_enabled" => (
+            (
+                "Кэшировать веб-результаты",
+                "Повторно использовать загрузки и поиск",
+            ),
+            ("Cache web results", "Reuse fetches and searches"),
+            ("Web-Ergebnisse cachen", "Abrufe und Suchen wiederverwenden"),
+        ),
+        "web.cache_ttl_minutes" => (
+            ("Время жизни кэша, мин", "Сколько хранить результаты"),
+            ("Cache TTL, min", "How long to keep results"),
+            ("Cache-Dauer, min", "Wie lange Ergebnisse aufbewahrt werden"),
+        ),
+        "web.extract_char_limit" => (
+            (
+                "Лимит символов страницы",
+                "Максимум текста из одной страницы",
+            ),
+            ("Page text limit", "Max characters extracted per page"),
+            ("Textlimit pro Seite", "Maximale Zeichen pro Seite"),
+        ),
+        "web.keyless_fallback" => (
+            ("Поиск без ключа API", "Использовать резервный поиск"),
+            ("Keyless fallback", "Use fallback search without a key"),
+            (
+                "Schlüsselloser Fallback",
+                "Alternativsuche ohne API-Schlüssel",
+            ),
+        ),
+        "browser.headed" => (
+            (
+                "Показывать окно браузера",
+                "Открывать видимое окно вместо headless",
+            ),
+            (
+                "Show browser window",
+                "Open a visible window instead of headless",
+            ),
+            (
+                "Browserfenster anzeigen",
+                "Sichtbares Fenster statt Headless",
+            ),
+        ),
+        "browser.inactivity_timeout" => (
+            ("Таймаут неактивности, с", "Закрывать браузер после простоя"),
+            ("Inactivity timeout, s", "Close the browser after idle time"),
+            ("Inaktivitäts-Timeout, s", "Browser nach Leerlauf schließen"),
+        ),
+        "browser.command_timeout" => (
+            (
+                "Таймаут команд браузера, с",
+                "Максимальное время одного действия",
+            ),
+            ("Browser command timeout, s", "Max time for one action"),
+            ("Browser-Befehls-Timeout, s", "Maximale Zeit pro Aktion"),
+        ),
+        "browser.allow_private_urls" => (
+            (
+                "Разрешить локальные адреса",
+                "Доступ к localhost и частным сетям",
+            ),
+            (
+                "Allow private URLs",
+                "Access localhost and private networks",
+            ),
+            (
+                "Private URLs erlauben",
+                "Zugriff auf localhost und private Netze",
+            ),
+        ),
+        "tool_output.max_bytes" => (
+            (
+                "Макс. размер вывода, байт",
+                "Обрезка результата инструмента",
+            ),
+            ("Max output size, bytes", "Truncate tool results"),
+            ("Max. Ausgabegröße, Bytes", "Werkzeugergebnisse kürzen"),
+        ),
+        "tool_output.max_lines" => (
+            ("Макс. строк вывода", "Обрезка результата по строкам"),
+            ("Max output lines", "Truncate tool results by line"),
+            (
+                "Max. Ausgabezeilen",
+                "Werkzeugergebnisse nach Zeilen kürzen",
+            ),
+        ),
+        "file_read_max_chars" => (
+            (
+                "Макс. символов при чтении файла",
+                "Лимит на один вызов чтения",
+            ),
+            ("Max chars per file read", "Limit for one read call"),
+            ("Max. Zeichen beim Lesen", "Limit pro Leseaufruf"),
+        ),
+        "mcp_discovery_timeout" => (
+            (
+                "Таймаут обнаружения MCP, с",
+                "Сколько ждать ответа MCP-серверов",
+            ),
+            (
+                "MCP discovery timeout, s",
+                "How long to wait for MCP servers",
+            ),
+            ("MCP-Erkennungs-Timeout, s", "Wartezeit auf MCP-Server"),
+        ),
         _ => return None,
     };
     Some(match lang {

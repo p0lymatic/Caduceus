@@ -39,7 +39,7 @@ struct Connection {
 }
 
 enum Auth {
-    Native(Mutex<Option<Tickets>>),
+    Native(Box<Mutex<Option<Tickets>>>),
     Session(Option<String>),
 }
 
@@ -206,7 +206,7 @@ impl Api {
             builder = builder.no_proxy();
         }
         let auth = if native {
-            Auth::Native(Mutex::new(None))
+            Auth::Native(Box::default())
         } else {
             let session = token.or_else(|| {
                 Url::parse(ws)

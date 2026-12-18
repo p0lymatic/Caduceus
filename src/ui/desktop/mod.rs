@@ -317,7 +317,10 @@ impl Page {
         let overlay = adw::ToastOverlay::new();
         overlay.set_child(Some(&toolbar));
         let dialog = if embedded {
-            let back = icon("go-previous-symbolic", l.t("Назад в чат", "Back to chat", "Zurück zum Chat"));
+            let back = icon(
+                "go-previous-symbolic",
+                l.t("Назад в чат", "Back to chat", "Zurück zum Chat"),
+            );
             header.pack_start(&back);
             let host = mw.clone();
             let surface = overlay.downgrade();
@@ -343,7 +346,10 @@ impl Page {
             mw: mw.clone(),
             api,
             l,
-            dialog: dialog.as_ref().map(ObjectExt::downgrade).unwrap_or_default(),
+            dialog: dialog
+                .as_ref()
+                .map(ObjectExt::downgrade)
+                .unwrap_or_default(),
             header: header.downgrade(),
             body: body.downgrade(),
             reload: reload.downgrade(),

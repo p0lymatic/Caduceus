@@ -192,7 +192,7 @@ pub(super) fn watch(parent: &Page, title: &str, start: &Value) {
     let archive = txt(start, "archive").to_owned();
     if id.is_empty() {
         p.text(
-            &start["message"].as_str().unwrap_or(p.l.t(
+            start["message"].as_str().unwrap_or(p.l.t(
                 "Запрос принят",
                 "Request accepted",
                 "Anfrage angenommen",

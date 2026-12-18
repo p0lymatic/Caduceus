@@ -1,10 +1,10 @@
 mod desktop;
-mod prompts;
 pub mod icons;
 pub mod main_window;
 pub mod markdown;
 pub mod overlay;
 pub mod preferences;
+mod prompts;
 pub mod skills;
 pub mod spotlight;
 pub mod tools;
@@ -39,7 +39,9 @@ pub fn handle_backend_event(
             };
             let mut changed = false;
             if let Some(n) = data["execution_generation"].as_u64() {
-                if n < sess.execution_generation { return; }
+                if n < sess.execution_generation {
+                    return;
+                }
                 changed |= sess.advance(n);
             }
             if let Some(title) = data["title"].as_str() {
@@ -70,7 +72,9 @@ pub fn handle_backend_event(
                 spotlight.refresh_response();
             }
             if current {
-                if changed { main_win.refresh_chat(); }
+                if changed {
+                    main_win.refresh_chat();
+                }
                 main_win.refresh_model_selector();
                 main_win.refresh_status_only();
                 if data["operation"] == "compress" {
@@ -85,8 +89,17 @@ pub fn handle_backend_event(
                 }
             }
         }
-        BackendEvent::Subagent { session_id, kind, data } => {
-            state.borrow_mut().rosters.entry(session_id).or_default().update(&kind, &data);
+        BackendEvent::Subagent {
+            session_id,
+            kind,
+            data,
+        } => {
+            state
+                .borrow_mut()
+                .rosters
+                .entry(session_id)
+                .or_default()
+                .update(&kind, &data);
             main_win.refresh_agents_count();
         }
         BackendEvent::DesktopApi(api) => state.borrow_mut().desktop_api = Some(api),
@@ -134,12 +147,12 @@ pub fn handle_backend_event(
                     // Prefer the most recent conversation that actually has
                     // messages; empty sessions (e.g. created by another
                     // client) should not hijack the landing view.
-                    let by_started = |a: &&crate::state::SessionSummary,
-                                      b: &&crate::state::SessionSummary| {
-                        a.started_at
-                            .partial_cmp(&b.started_at)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    };
+                    let by_started =
+                        |a: &&crate::state::SessionSummary, b: &&crate::state::SessionSummary| {
+                            a.started_at
+                                .partial_cmp(&b.started_at)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        };
                     let latest = st
                         .sessions
                         .iter()
@@ -256,8 +269,13 @@ pub fn handle_backend_event(
                 main_win.refresh_chat();
             }
         }
-        BackendEvent::ExecutionGeneration { session_id, generation } => {
-            change_requests(&session_id, state, main_win, spotlight, |sess| sess.advance(generation));
+        BackendEvent::ExecutionGeneration {
+            session_id,
+            generation,
+        } => {
+            change_requests(&session_id, state, main_win, spotlight, |sess| {
+                sess.advance(generation)
+            });
         }
         BackendEvent::SessionTitleUpdated { session_id, title } => {
             {
@@ -302,13 +320,19 @@ pub fn handle_backend_event(
             main_win.clear_deleted_draft(&stored_id);
             spotlight.refresh_response();
         }
-        BackendEvent::MessageStart { session_id, turn_id, notice } => {
+        BackendEvent::MessageStart {
+            session_id,
+            turn_id,
+            notice,
+        } => {
             let (is_main, is_spot) = {
                 let mut st = state.borrow_mut();
                 let is_main = st.main_session_id.as_deref() == Some(&session_id);
                 let is_spot = st.spotlight_session_id.as_deref() == Some(&session_id);
                 if let Some(sess) = st.live_sessions.get_mut(&session_id) {
-                    if !crate::transcript::start(sess, turn_id, notice) { return; }
+                    if !crate::transcript::start(sess, turn_id, notice) {
+                        return;
+                    }
                     sess.is_generating = true;
                     sess.agent_status = AgentStatus::Thinking;
                     if sess.turn_started_at.is_none() {
@@ -532,11 +556,15 @@ pub fn handle_backend_event(
         }
         BackendEvent::Request(p) => {
             let session_id = p.key.session.clone();
-            change_requests(&session_id, state, main_win, spotlight, |sess| sess.request(*p));
+            change_requests(&session_id, state, main_win, spotlight, |sess| {
+                sess.request(*p)
+            });
         }
         BackendEvent::AnswerResult { key, error } => {
             change_requests(&key.session, state, main_win, spotlight, |sess| {
-                let Some(i) = sess.prompts.iter().position(|p| p.key == key) else {return false};
+                let Some(i) = sess.prompts.iter().position(|p| p.key == key) else {
+                    return false;
+                };
                 if error.is_some() {
                     sess.prompts[i].busy = false;
                     sess.prompts[i].error = error;
@@ -546,11 +574,17 @@ pub fn handle_backend_event(
                 true
             });
         }
-        BackendEvent::RequestCancelled { session_id, request_id } => {
+        BackendEvent::RequestCancelled {
+            session_id,
+            request_id,
+        } => {
             change_requests(&session_id, state, main_win, spotlight, |sess| {
                 let before = sess.prompts.len();
-                sess.prompts.retain(|p| p.key.id != request_id
-                    && p.key.rpc.as_ref().and_then(|id| id.as_str()) != Some(request_id.as_str()));
+                sess.prompts.retain(|p| {
+                    p.key.id != request_id
+                        && p.key.rpc.as_ref().and_then(|id| id.as_str())
+                            != Some(request_id.as_str())
+                });
                 sess.prompts.len() != before
             });
         }
@@ -802,13 +836,21 @@ fn change_requests(
     change: impl FnOnce(&mut SessionState) -> bool,
 ) {
     let mut st = state.borrow_mut();
-    let Some(sess) = st.live_sessions.get_mut(id) else {return};
-    if !change(sess) { return; }
+    let Some(sess) = st.live_sessions.get_mut(id) else {
+        return;
+    };
+    if !change(sess) {
+        return;
+    }
     let in_chat = st.main_session_id.as_deref() == Some(id);
     let in_spot = st.spotlight_session_id.as_deref() == Some(id);
     drop(st);
-    if in_chat { main.refresh_chat(); }
-    if in_spot { spotlight.refresh_response(); }
+    if in_chat {
+        main.refresh_chat();
+    }
+    if in_spot {
+        spotlight.refresh_response();
+    }
 }
 
 fn ensure_streaming_assistant(sess: &mut SessionState) -> &mut ChatMessage {

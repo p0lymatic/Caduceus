@@ -8,8 +8,9 @@ use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+type SyncCallback = (u64, Rc<dyn Fn()>);
 thread_local! {
-    static ACTIVE_HERMES_SYNC: RefCell<Option<(u64, Rc<dyn Fn()>)>> = const { RefCell::new(None) };
+    static ACTIVE_HERMES_SYNC: RefCell<Option<SyncCallback>> = const { RefCell::new(None) };
     static NEXT_SYNC_ID: Cell<u64> = const { Cell::new(1) };
 }
 
@@ -36,47 +37,252 @@ struct HermesSpec {
 }
 
 const HERMES_SPECS: &[HermesSpec] = &[
-    HermesSpec { group: "hermes_agent_behavior", key: "agent.max_turns", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_agent_behavior", key: "agent.run_budget_seconds", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_agent_behavior", key: "agent.gateway_timeout", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_agent_behavior", key: "agent.reasoning_echo", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_agent_behavior", key: "agent.verify_on_stop", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_approvals", key: "approvals.destructive_slash_confirm", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_approvals", key: "approvals.mcp_reload_confirm", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_approvals", key: "approvals.approvers_only", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_approvals", key: "approvals.timeout", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_approvals", key: "approvals.denial_breaker_threshold", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_approvals", key: "approvals.cron_mode", kind: HermesKind::Choice, choices: &["deny", "approve"] },
-    HermesSpec { group: "hermes_approvals", key: "approvals.unattended_mode", kind: HermesKind::Choice, choices: &["deny", "approve"] },
-    HermesSpec { group: "hermes_display", key: "display.show_reasoning", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_display", key: "display.reasoning_full", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_display", key: "display.bell_on_complete", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_display", key: "display.bell_on_prompt", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_display", key: "display.timestamps", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_display", key: "display.busy_input_mode", kind: HermesKind::Choice, choices: &["interrupt", "queue", "steer"] },
-    HermesSpec { group: "hermes_display", key: "display.interim_assistant_messages", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_display", key: "display.compact", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_compression", key: "compression.enabled", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_compression", key: "compression.threshold", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_compression", key: "compression.target_ratio", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_compression", key: "compression.protect_last_n", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_compression", key: "compression.max_attempts", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_compression", key: "compression.progress_notices", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_terminal", key: "terminal.timeout", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_terminal", key: "terminal.persistent_shell", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_terminal", key: "terminal.process_wait_auto_notify", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_web", key: "web.cache_enabled", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_web", key: "web.cache_ttl_minutes", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_web", key: "web.extract_char_limit", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_web", key: "web.keyless_fallback", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_browser", key: "browser.headed", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_browser", key: "browser.inactivity_timeout", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_browser", key: "browser.command_timeout", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_browser", key: "browser.allow_private_urls", kind: HermesKind::Bool, choices: &[] },
-    HermesSpec { group: "hermes_tools", key: "tool_output.max_bytes", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_tools", key: "tool_output.max_lines", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_tools", key: "file_read_max_chars", kind: HermesKind::Number, choices: &[] },
-    HermesSpec { group: "hermes_tools", key: "mcp_discovery_timeout", kind: HermesKind::Number, choices: &[] },
+    HermesSpec {
+        group: "hermes_agent_behavior",
+        key: "agent.max_turns",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_agent_behavior",
+        key: "agent.run_budget_seconds",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_agent_behavior",
+        key: "agent.gateway_timeout",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_agent_behavior",
+        key: "agent.reasoning_echo",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_agent_behavior",
+        key: "agent.verify_on_stop",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_approvals",
+        key: "approvals.destructive_slash_confirm",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_approvals",
+        key: "approvals.mcp_reload_confirm",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_approvals",
+        key: "approvals.approvers_only",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_approvals",
+        key: "approvals.timeout",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_approvals",
+        key: "approvals.denial_breaker_threshold",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_approvals",
+        key: "approvals.cron_mode",
+        kind: HermesKind::Choice,
+        choices: &["deny", "approve"],
+    },
+    HermesSpec {
+        group: "hermes_approvals",
+        key: "approvals.unattended_mode",
+        kind: HermesKind::Choice,
+        choices: &["deny", "approve"],
+    },
+    HermesSpec {
+        group: "hermes_display",
+        key: "display.show_reasoning",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_display",
+        key: "display.reasoning_full",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_display",
+        key: "display.bell_on_complete",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_display",
+        key: "display.bell_on_prompt",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_display",
+        key: "display.timestamps",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_display",
+        key: "display.busy_input_mode",
+        kind: HermesKind::Choice,
+        choices: &["interrupt", "queue", "steer"],
+    },
+    HermesSpec {
+        group: "hermes_display",
+        key: "display.interim_assistant_messages",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_display",
+        key: "display.compact",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_compression",
+        key: "compression.enabled",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_compression",
+        key: "compression.threshold",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_compression",
+        key: "compression.target_ratio",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_compression",
+        key: "compression.protect_last_n",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_compression",
+        key: "compression.max_attempts",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_compression",
+        key: "compression.progress_notices",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_terminal",
+        key: "terminal.timeout",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_terminal",
+        key: "terminal.persistent_shell",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_terminal",
+        key: "terminal.process_wait_auto_notify",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_web",
+        key: "web.cache_enabled",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_web",
+        key: "web.cache_ttl_minutes",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_web",
+        key: "web.extract_char_limit",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_web",
+        key: "web.keyless_fallback",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_browser",
+        key: "browser.headed",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_browser",
+        key: "browser.inactivity_timeout",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_browser",
+        key: "browser.command_timeout",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_browser",
+        key: "browser.allow_private_urls",
+        kind: HermesKind::Bool,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_tools",
+        key: "tool_output.max_bytes",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_tools",
+        key: "tool_output.max_lines",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_tools",
+        key: "file_read_max_chars",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
+    HermesSpec {
+        group: "hermes_tools",
+        key: "mcp_discovery_timeout",
+        kind: HermesKind::Number,
+        choices: &[],
+    },
 ];
 
 enum HermesRowHandle {
@@ -164,9 +370,7 @@ fn open_preferences_inner(
         .visible(active_inst.kind == AgentKind::Acp)
         .build();
 
-    let status_row = adw::ActionRow::builder()
-        .title(tr(lang, "status"))
-        .build();
+    let status_row = adw::ActionRow::builder().title(tr(lang, "status")).build();
     let status_lbl = gtk4::Label::builder()
         .label(conn_text)
         .valign(gtk4::Align::Center)
@@ -210,9 +414,7 @@ fn open_preferences_inner(
     shot_group.add(&hide_shot_row);
     conn_page.add(&shot_group);
 
-    let spot_group = adw::PreferencesGroup::builder()
-        .title("Spotlight")
-        .build();
+    let spot_group = adw::PreferencesGroup::builder().title("Spotlight").build();
     let hide_focus_row = adw::SwitchRow::builder()
         .title(tr(lang, "hide_on_focus_lost"))
         .active(cfg.spotlight.hide_on_focus_lost)
@@ -256,12 +458,7 @@ fn open_preferences_inner(
 
     let lang_group = adw::PreferencesGroup::new();
     let langs = ["auto", "ru", "en", "de"];
-    let lang_labels = [
-        tr(lang, "auto_lang"),
-        "Русский",
-        "English",
-        "Deutsch",
-    ];
+    let lang_labels = [tr(lang, "auto_lang"), "Русский", "English", "Deutsch"];
     let lang_model = gtk4::StringList::new(&lang_labels);
     let lang_idx = langs.iter().position(|&s| s == cfg.language).unwrap_or(0) as u32;
     let lang_row = adw::ComboRow::builder()
@@ -272,8 +469,15 @@ fn open_preferences_inner(
     lang_group.add(&lang_row);
     let ui_style_row = adw::ComboRow::builder()
         .title(tr(lang, "ui_style"))
-        .model(&gtk4::StringList::new(&["Hermes Desktop", tr(lang, "ui_classic")]))
-        .selected(if cfg.appearance.ui_style == "classic" { 1 } else { 0 })
+        .model(&gtk4::StringList::new(&[
+            "Hermes Desktop",
+            tr(lang, "ui_classic"),
+        ]))
+        .selected(if cfg.appearance.ui_style == "classic" {
+            1
+        } else {
+            0
+        })
         .build();
     lang_group.add(&ui_style_row);
     app_page.add(&lang_group);
@@ -525,7 +729,9 @@ fn open_preferences_inner(
                     });
                 });
                 group.add(&row);
-                hermes_rows.borrow_mut().push(HermesRowHandle::Bool { key, row });
+                hermes_rows
+                    .borrow_mut()
+                    .push(HermesRowHandle::Bool { key, row });
             }
             HermesKind::Choice => {
                 let labels: Vec<&str> = spec
@@ -555,7 +761,9 @@ fn open_preferences_inner(
                     }
                 });
                 group.add(&row);
-                hermes_rows.borrow_mut().push(HermesRowHandle::Choice { key, row, values });
+                hermes_rows
+                    .borrow_mut()
+                    .push(HermesRowHandle::Choice { key, row, values });
             }
             HermesKind::Number => {
                 let row = adw::EntryRow::builder()
@@ -590,7 +798,9 @@ fn open_preferences_inner(
                     });
                 });
                 group.add(&row);
-                hermes_rows.borrow_mut().push(HermesRowHandle::Entry { key, row });
+                hermes_rows
+                    .borrow_mut()
+                    .push(HermesRowHandle::Entry { key, row });
             }
         }
     }
@@ -949,26 +1159,29 @@ fn open_preferences_inner(
                 let tx_next = ui_tx.clone();
                 let win_weak = win_weak.clone();
                 let parent_weak = parent_weak.clone();
-                gtk4::glib::timeout_add_local_once(std::time::Duration::from_millis(0), move || {
-                    crate::i18n::notify_language_changed();
-                    let (Some(win_ref), Some(parent_ref)) =
-                        (win_weak.upgrade(), parent_weak.upgrade())
-                    else {
-                        return;
-                    };
-                    let page = win_ref.visible_page_name().map(|s| s.to_string());
-                    let width = win_ref.width();
-                    let height = win_ref.height();
-                    open_preferences_inner(
-                        &parent_ref,
-                        state_next,
-                        tx_next,
-                        page,
-                        Some(width),
-                        Some(height),
-                    );
-                    win_ref.close();
-                });
+                gtk4::glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(0),
+                    move || {
+                        crate::i18n::notify_language_changed();
+                        let (Some(win_ref), Some(parent_ref)) =
+                            (win_weak.upgrade(), parent_weak.upgrade())
+                        else {
+                            return;
+                        };
+                        let page = win_ref.visible_page_name().map(|s| s.to_string());
+                        let width = win_ref.width();
+                        let height = win_ref.height();
+                        open_preferences_inner(
+                            &parent_ref,
+                            state_next,
+                            tx_next,
+                            page,
+                            Some(width),
+                            Some(height),
+                        );
+                        win_ref.close();
+                    },
+                );
             }
         })
     };

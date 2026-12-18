@@ -90,8 +90,12 @@ impl Api {
     /// Never address a branch by a GTK index: tool folds, hidden rows and
     /// duplicate text make it different from the owner's history offset.
     pub async fn branch_at(&self, source: &str, row: u64) -> Result<String> {
-        if row == 0 { return Err("Missing durable message ID".into()) }
-        let result = self.edit_session(source, "branch", json!({"through_message_id":row})).await?;
+        if row == 0 {
+            return Err("Missing durable message ID".into());
+        }
+        let result = self
+            .edit_session(source, "branch", json!({"through_message_id":row}))
+            .await?;
         branch_child(source, &result).map(str::to_owned)
     }
     async fn dispatch_edit(
@@ -131,8 +135,9 @@ impl Api {
                 identity["payload"] = payload;
                 self.rpc("session.mutate", identity).await
             }
-            "branch" if payload.get("through_message_id").is_some() =>
-                Err("not_supported: This older gateway cannot branch at a verified message ID".into()),
+            "branch" if payload.get("through_message_id").is_some() => Err(
+                "not_supported: This older gateway cannot branch at a verified message ID".into(),
+            ),
             _ => {
                 let method = match op {
                     "branch" => "session.branch",
@@ -150,17 +155,27 @@ impl Api {
 }
 
 fn branch_child<'a>(parent: &str, result: &'a Value) -> Result<&'a str> {
-    result["branched_session_id"].as_str().or_else(|| result["child_session_id"].as_str())
+    result["branched_session_id"]
+        .as_str()
+        .or_else(|| result["child_session_id"].as_str())
         .filter(|s| !s.trim().is_empty() && *s != parent)
         .ok_or_else(|| "Hermes did not confirm a new child session".into())
 }
 #[test]
 fn branch_receipt_must_name_a_new_session() {
-    for value in [json!({"ok":true}),json!({"branched_session_id":""}),json!({"child_session_id":"parent"}),json!({"branched_session_id":17})] {
-        assert!(branch_child("parent",&value).is_err());
+    for value in [
+        json!({"ok":true}),
+        json!({"branched_session_id":""}),
+        json!({"child_session_id":"parent"}),
+        json!({"branched_session_id":17}),
+    ] {
+        assert!(branch_child("parent", &value).is_err());
     }
-    for value in [json!({"branched_session_id":"child"}),json!({"child_session_id":"child"})] {
-        assert_eq!(branch_child("parent",&value).unwrap(),"child");
+    for value in [
+        json!({"branched_session_id":"child"}),
+        json!({"child_session_id":"child"}),
+    ] {
+        assert_eq!(branch_child("parent", &value).unwrap(), "child");
     }
 }
 #[test]
@@ -184,7 +199,9 @@ fn validate_mutation_identity_before_any_write() {
 
 /// Import text into a new local conversation. Never adopt an untrusted
 /// workspace, system prompt, command history or model from an external file.
-pub fn conversation_text(messages: &Value) -> Vec<Value> { copy_text(messages, false) }
+pub fn conversation_text(messages: &Value) -> Vec<Value> {
+    copy_text(messages, false)
+}
 pub fn copy_text(messages: &Value, from_hermes: bool) -> Vec<Value> {
     messages
         .as_array()
@@ -198,15 +215,30 @@ pub fn copy_text(messages: &Value, from_hermes: bool) -> Vec<Value> {
             };
             // Only visible text is seedable. Do not copy nested tool payloads,
             // reasoning, or attachment references out of a foreign content part.
-            let field = m.get("display_content").or_else(|| m.get("content")).or_else(|| m.get("text"))?;
+            let field = m
+                .get("display_content")
+                .or_else(|| m.get("content"))
+                .or_else(|| m.get("text"))?;
             let text: String = match field {
                 Value::String(s) => s.clone(),
-                Value::Array(parts) => parts.iter().filter(|part| matches!(
-                    part["type"].as_str(), Some("text" | "input_text" | "output_text")
-                )).filter_map(|part| part["text"].as_str()).collect(),
+                Value::Array(parts) => parts
+                    .iter()
+                    .filter(|part| {
+                        matches!(
+                            part["type"].as_str(),
+                            Some("text" | "input_text" | "output_text")
+                        )
+                    })
+                    .filter_map(|part| part["text"].as_str())
+                    .collect(),
                 _ => return None,
             };
-            if text.trim().is_empty() || !matches!(crate::transcript::project_with_source(m, role, &text, from_hermes), crate::transcript::Projection::Conversation) {
+            if text.trim().is_empty()
+                || !matches!(
+                    crate::transcript::project_with_source(m, role, &text, from_hermes),
+                    crate::transcript::Projection::Conversation
+                )
+            {
                 return None;
             }
             Some(json!({"role":role,"content":text}))

@@ -2,6 +2,7 @@ mod inspector;
 mod message_actions;
 mod session_menu;
 mod sidebar;
+use super::desktop;
 use crate::config::{normalize_ws_url, AgentKind, HermesInstance};
 use crate::i18n::{resolve_lang, tr};
 use crate::state::{
@@ -9,7 +10,6 @@ use crate::state::{
     UiCommand,
 };
 use crate::ui::icons::agent_icon;
-use super::desktop;
 use crate::ui::markdown::render_markdown_into;
 use crate::ui::preferences;
 use crate::ui::skills;
@@ -28,7 +28,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::RefCell;
-use std::collections::{HashSet, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -296,13 +296,19 @@ impl MainWindow {
         content_header.set_title_widget(Some(&chat_title_lbl));
         content_header.add_css_class("chat-header");
         let desktop_title_text = gtk4::Label::builder()
-            .label(tr(lang,"new_session")).xalign(0.).single_line_mode(true)
-            .ellipsize(gtk4::pango::EllipsizeMode::End).max_width_chars(40).build();
-        let title_row=gtk4::Box::new(gtk4::Orientation::Horizontal,6);
+            .label(tr(lang, "new_session"))
+            .xalign(0.)
+            .single_line_mode(true)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .max_width_chars(40)
+            .build();
+        let title_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
         title_row.append(&desktop_title_text);
         title_row.append(&gtk4::Image::from_icon_name("pan-down-symbolic"));
-        let desktop_title = gtk4::Button::builder().child(&title_row)
-            .css_classes(["flat","desktop-title"]).build();
+        let desktop_title = gtk4::Button::builder()
+            .child(&title_row)
+            .css_classes(["flat", "desktop-title"])
+            .build();
         content_header.pack_start(&desktop_title);
 
         let agent_activity_box = gtk4::Box::builder()
@@ -315,7 +321,11 @@ impl MainWindow {
         agent_activity_box.append(&agent_spinner);
         agent_activity_box.append(&agent_status_lbl);
         let artifacts_btn = gtk4::Button::from_icon_name("folder-documents-symbolic");
-        artifacts_btn.set_tooltip_text(Some(lang.t("Экспорт чата", "Export chat", "Chat exportieren")));
+        artifacts_btn.set_tooltip_text(Some(lang.t(
+            "Экспорт чата",
+            "Export chat",
+            "Chat exportieren",
+        )));
         content_header.pack_end(&artifacts_btn);
         let inspector_btn = gtk4::Button::from_icon_name("view-dual-symbolic");
         inspector_btn.set_tooltip_text(Some(inspector::Inspector::label(lang)));
@@ -579,10 +589,7 @@ impl MainWindow {
         content_toolbar.set_hexpand(true);
         content_toolbar.set_vexpand(true);
 
-        let page_stack = gtk4::Stack::builder()
-            .hexpand(true)
-            .vexpand(true)
-            .build();
+        let page_stack = gtk4::Stack::builder().hexpand(true).vexpand(true).build();
         page_stack.add_named(&content_toolbar, Some("chat"));
         let main_shell = adw::OverlaySplitView::builder()
             .sidebar(&sidebar_shell)
@@ -596,11 +603,13 @@ impl MainWindow {
 
         let window_body = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         let status = desktop::StatusBar::new(lang);
-        let narrow_inspector = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 1000sp").unwrap());
+        let narrow_inspector =
+            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 1000sp").unwrap());
         narrow_inspector.add_setter(&chat_split, "collapsed", Some(&true.to_value()));
         window.add_breakpoint(narrow_inspector);
         // libadwaita applies the last matching breakpoint.
-        let compact=adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").unwrap());
+        let compact =
+            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").unwrap());
         compact.add_setter(&main_shell, "collapsed", Some(&true.to_value()));
         compact.add_setter(&chat_split, "collapsed", Some(&true.to_value()));
         status.compact_at(&compact);
@@ -652,7 +661,7 @@ impl MainWindow {
             desktop_prefs,
             desktop_hide,
             desktop_search,
-            classic_status:status_bar,
+            classic_status: status_bar,
             profiles_btn,
             artifacts_btn,
             status,
@@ -727,26 +736,39 @@ impl MainWindow {
         let weak = mw.window.downgrade();
         let update_theme = move |style: &adw::StyleManager| {
             if let Some(window) = weak.upgrade() {
-                if style.is_dark() { window.add_css_class("dark-shell"); }
-                else { window.remove_css_class("dark-shell"); }
+                if style.is_dark() {
+                    window.add_css_class("dark-shell");
+                } else {
+                    window.remove_css_class("dark-shell");
+                }
             }
         };
         update_theme(&style);
         style.connect_dark_notify(update_theme);
         let m = mw.clone();
-        mw.inner.desktop_hide.connect_clicked(move |_| m.toggle_sidebar());
+        mw.inner
+            .desktop_hide
+            .connect_clicked(move |_| m.toggle_sidebar());
         let target = mw.inner.prefs_btn.downgrade();
         mw.inner.desktop_prefs.connect_clicked(move |_| {
-            if let Some(b)=target.upgrade(){b.emit_clicked();}
+            if let Some(b) = target.upgrade() {
+                b.emit_clicked();
+            }
         });
-        let m=mw.clone();
-        mw.inner.desktop_title.connect_clicked(move |b|m.active_menu(b));
-        let m=mw.clone();
-        mw.inner.desktop_search.connect_clicked(move |_|desktop::Route::History.open(&m));
-        let weak=Rc::downgrade(&inner);
+        let m = mw.clone();
+        mw.inner
+            .desktop_title
+            .connect_clicked(move |b| m.active_menu(b));
+        let m = mw.clone();
+        mw.inner
+            .desktop_search
+            .connect_clicked(move |_| desktop::Route::History.open(&m));
+        let weak = Rc::downgrade(&inner);
         inner.shell.connect_show_sidebar_notify(move |s| {
-            if let Some(inner)=weak.upgrade() {
-                inner.toggle_sidebar_btn.set_visible(!inner.desktop_nav.is_visible() || !s.shows_sidebar());
+            if let Some(inner) = weak.upgrade() {
+                inner
+                    .toggle_sidebar_btn
+                    .set_visible(!inner.desktop_nav.is_visible() || !s.shows_sidebar());
             }
         });
         let weak = mw.window.downgrade();
@@ -754,28 +776,39 @@ impl MainWindow {
         mw.inner.artifacts_btn.connect_clicked(move |_| {
             let Some(parent) = weak.upgrade() else { return };
             let st = state.borrow();
-            let messages = st.main_session_id.as_ref().and_then(|id| st.live_sessions.get(id))
-                .map(|session| session.messages.as_slice()).unwrap_or_default();
+            let messages = st
+                .main_session_id
+                .as_ref()
+                .and_then(|id| st.live_sessions.get(id))
+                .map(|session| session.messages.as_slice())
+                .unwrap_or_default();
             super::artifacts::show(&parent, resolve_lang(&st.config.language), messages);
         });
         let m = mw.clone();
-        mw.inner.profiles_btn.connect_clicked(move |_| desktop::Route::Profiles.open(&m));
+        mw.inner
+            .profiles_btn
+            .connect_clicked(move |_| desktop::Route::Profiles.open(&m));
         mw.inner.inspector.bind(&mw);
         let m = mw.clone();
         mw.inner.inspector_btn.connect_clicked(move |_| {
             let show = !m.inner.chat_split.shows_sidebar();
-            if show { m.inner.inspector.update(&m); }
+            if show {
+                m.inner.inspector.update(&m);
+            }
             m.inner.chat_split.set_show_sidebar(show);
         });
         let bar = &mw.inner.status;
         bar.bind(&mw);
         bar.translate(lang);
         let m = mw.clone();
-        bar.palette.connect_clicked(move |_| m.open_command_palette());
+        bar.palette
+            .connect_clicked(move |_| m.open_command_palette());
         let m = mw.clone();
-        bar.host.connect_clicked(move |b| m.open_instance_popover(b));
+        bar.host
+            .connect_clicked(move |b| m.open_instance_popover(b));
         let m = mw.clone();
-        bar.usage.connect_clicked(move |b| m.open_context_popover(b));
+        bar.usage
+            .connect_clicked(move |b| m.open_context_popover(b));
         let m = mw.clone();
         bar.model.connect_clicked(move |b| m.open_model_popover(b));
         let mw_stack = mw.clone();
@@ -822,9 +855,11 @@ impl MainWindow {
         shortcut.add_shortcut(gtk4::Shortcut::new(
             gtk4::ShortcutTrigger::parse_string("<Control><Shift>n"),
             Some(gtk4::CallbackAction::new(move |_, _| {
-                if let (Some(inner),Some(window)) = (weak_inner.upgrade(),weak_window.upgrade()) {
-                    let mw = MainWindow {window,inner};
-                    if let Err(e)=mw.new_window(None,None) { mw.show_error(&e); }
+                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
+                    let mw = MainWindow { window, inner };
+                    if let Err(e) = mw.new_window(None, None) {
+                        mw.show_error(&e);
+                    }
                 }
                 glib::Propagation::Stop
             })),
@@ -866,9 +901,15 @@ impl MainWindow {
         self.refresh_appearance();
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
         self.inner.status.translate(lang);
-        self.inner.profiles_btn.set_tooltip_text(Some(desktop::Route::Profiles.label(lang)));
-        self.inner.artifacts_btn.set_tooltip_text(Some(tr(lang, "export_chat")));
-        self.inner.inspector_btn.set_tooltip_text(Some(inspector::Inspector::label(lang)));
+        self.inner
+            .profiles_btn
+            .set_tooltip_text(Some(desktop::Route::Profiles.label(lang)));
+        self.inner
+            .artifacts_btn
+            .set_tooltip_text(Some(tr(lang, "export_chat")));
+        self.inner
+            .inspector_btn
+            .set_tooltip_text(Some(inspector::Inspector::label(lang)));
         self.inner.inspector.update(self);
         self.inner
             .new_session_btn
@@ -891,13 +932,10 @@ impl MainWindow {
         self.inner
             .prefs_btn
             .set_tooltip_text(Some(tr(lang, "settings")));
-        self.inner.toggle_sidebar_btn.set_tooltip_text(Some(&format!(
-            "{} (F9)",
-            tr(lang, "sidebar")
-        )));
         self.inner
-            .banner_btn
-            .set_label(tr(lang, "retry"));
+            .toggle_sidebar_btn
+            .set_tooltip_text(Some(&format!("{} (F9)", tr(lang, "sidebar"))));
+        self.inner.banner_btn.set_label(tr(lang, "retry"));
         self.inner
             .add_menu_btn
             .set_tooltip_text(Some(tr(lang, "add")));
@@ -916,7 +954,9 @@ impl MainWindow {
     }
 
     pub fn toggle_sidebar(&self) {
-        self.inner.shell.set_show_sidebar(!self.inner.shell.shows_sidebar());
+        self.inner
+            .shell
+            .set_show_sidebar(!self.inner.shell.shows_sidebar());
     }
 
     pub fn refresh_welcome_icons(&self) {
@@ -950,35 +990,67 @@ impl MainWindow {
 
     pub(super) fn refresh_agents_count(&self) {
         let st = self.state().borrow();
-        let count = st.main_session_id.as_ref().and_then(|id| st.rosters.get(id))
-            .map(|r| r.agents.iter().filter(|a| a.active()).count()).unwrap_or_default();
-        self.inner.status.agent_count(resolve_lang(&st.config.language), count);
+        let count = st
+            .main_session_id
+            .as_ref()
+            .and_then(|id| st.rosters.get(id))
+            .map(|r| r.agents.iter().filter(|a| a.active()).count())
+            .unwrap_or_default();
+        self.inner
+            .status
+            .agent_count(resolve_lang(&st.config.language), count);
     }
 
     pub(super) fn api(&self) -> Option<crate::desktop_api::Api> {
         let st = self.inner.state.borrow();
-        st.desktop_api.clone().filter(|api| api.is_active() && st.connection == ConnectionStatus::Connected)
+        st.desktop_api
+            .clone()
+            .filter(|api| api.is_active() && st.connection == ConnectionStatus::Connected)
     }
 
     pub(super) fn workspace(&self) -> (String, String, String) {
         let st = self.inner.state.borrow();
-        let Some(chat) = st.main_session_id.as_ref().and_then(|id| st.live_sessions.get(id)) else {
+        let Some(chat) = st
+            .main_session_id
+            .as_ref()
+            .and_then(|id| st.live_sessions.get(id))
+        else {
             return (String::new(), String::new(), String::new());
         };
-        let cwd = chat.info["cwd"].as_str().filter(|s| !s.trim().is_empty())
-            .or_else(|| st.sessions.iter().find(|row| row.stored_id == chat.stored_id).map(|row| row.cwd.as_str()))
+        let cwd = chat.info["cwd"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                st.sessions
+                    .iter()
+                    .find(|row| row.stored_id == chat.stored_id)
+                    .map(|row| row.cwd.as_str())
+            })
             .unwrap_or_default();
         let backend = chat.info["terminal_backend"].as_str().unwrap_or_default();
         (cwd.to_string(), chat.stored_id.clone(), backend.to_string())
     }
 
-    pub(super) fn voice_scope_is_current(&self, source: &crate::desktop_api::Api, session: Option<&str>) -> bool {
+    pub(super) fn voice_scope_is_current(
+        &self,
+        source: &crate::desktop_api::Api,
+        session: Option<&str>,
+    ) -> bool {
         self.active_id().as_deref() == session
-            && self.api().is_some_and(|api| api.same_connection(source) && api.profile == source.profile)
+            && self
+                .api()
+                .is_some_and(|api| api.same_connection(source) && api.profile == source.profile)
     }
 
-    pub(super) fn insert_voice_draft(&self, source: &crate::desktop_api::Api, session: Option<&str>, text: &str) -> bool {
-        if !self.voice_scope_is_current(source, session) { return false; }
+    pub(super) fn insert_voice_draft(
+        &self,
+        source: &crate::desktop_api::Api,
+        session: Option<&str>,
+        text: &str,
+    ) -> bool {
+        if !self.voice_scope_is_current(source, session) {
+            return false;
+        }
         self.return_to_chat();
         self.inner.input_view.buffer().insert_at_cursor(text);
         true
@@ -990,7 +1062,9 @@ impl MainWindow {
 
     pub(super) fn show_destination(&self, surface: &impl IsA<gtk4::Widget>) {
         self.return_to_chat();
-        self.inner.page_stack.add_named(surface, Some("destination"));
+        self.inner
+            .page_stack
+            .add_named(surface, Some("destination"));
         self.inner.page_stack.set_visible_child(surface);
         if self.inner.shell.is_collapsed() {
             self.inner.shell.set_show_sidebar(false);
@@ -1011,11 +1085,24 @@ impl MainWindow {
     }
 
     pub(super) fn resume_from(&self, source: &crate::desktop_api::Api, id: &str) -> bool {
-        if id.is_empty() || !self.api().is_some_and(|api| api.same_connection(source) && api.profile == source.profile) {
+        if id.is_empty()
+            || !self
+                .api()
+                .is_some_and(|api| api.same_connection(source) && api.profile == source.profile)
+        {
             return false;
         }
-        let result = self.inner.ui_tx.try_send(UiCommand::ResumeSession { stored_id: id.into(), for_spotlight: false }).is_ok();
-        if result { self.return_to_chat(); }
+        let result = self
+            .inner
+            .ui_tx
+            .try_send(UiCommand::ResumeSession {
+                stored_id: id.into(),
+                for_spotlight: false,
+            })
+            .is_ok();
+        if result {
+            self.return_to_chat();
+        }
         result
     }
 
@@ -1073,15 +1160,23 @@ impl MainWindow {
         // agent tools, plugins, context compact, screenshot.
         let mw_tl = self.clone();
         tools_btn.connect_clicked(move |btn| {
-            let anchor = if btn.is_mapped() { btn } else { &mw_tl.inner.desktop_title };
+            let anchor = if btn.is_mapped() {
+                btn
+            } else {
+                &mw_tl.inner.desktop_title
+            };
             mw_tl.open_tools_menu(anchor);
         });
 
         let mw_mod = self.clone();
         model_btn.connect_clicked(move |btn| {
-            let anchor = if btn.is_mapped() { btn } else if mw_mod.inner.status.model.is_mapped() {
+            let anchor = if btn.is_mapped() {
+                btn
+            } else if mw_mod.inner.status.model.is_mapped() {
                 &mw_mod.inner.status.model
-            } else { &mw_mod.inner.add_menu_btn };
+            } else {
+                &mw_mod.inner.add_menu_btn
+            };
             mw_mod.open_model_popover(anchor);
         });
 
@@ -1092,9 +1187,13 @@ impl MainWindow {
 
         let mw_inst = self.clone();
         instance_btn.connect_clicked(move |btn| {
-            let anchor = if btn.is_mapped() { btn } else if mw_inst.inner.status.host.is_mapped() {
+            let anchor = if btn.is_mapped() {
+                btn
+            } else if mw_inst.inner.status.host.is_mapped() {
                 &mw_inst.inner.status.host
-            } else { &mw_inst.inner.toggle_sidebar_btn };
+            } else {
+                &mw_inst.inner.toggle_sidebar_btn
+            };
             mw_inst.open_instance_popover(anchor);
         });
 
@@ -1341,7 +1440,9 @@ impl MainWindow {
             let mw_attach = mw_menu.clone();
             file_btn.connect_clicked(move |_| {
                 pop_f.popdown();
-                let dialog = gtk4::FileDialog::builder().title(tr(lang, "attach_file")).build();
+                let dialog = gtk4::FileDialog::builder()
+                    .title(tr(lang, "attach_file"))
+                    .build();
                 let mw_cb = mw_attach.clone();
                 dialog.open(
                     Some(&mw_attach.window),
@@ -1675,12 +1776,16 @@ impl MainWindow {
         };
 
         let short = if st.connection == ConnectionStatus::Connected && st.desktop_api.is_some() {
-            lang.t("Шлюз готов","Gateway ready","Gateway bereit")
-        } else { detail.as_str() };
+            lang.t("Шлюз готов", "Gateway ready", "Gateway bereit")
+        } else {
+            detail.as_str()
+        };
         self.inner.status.connection.set_label(short);
         self.inner.status.host.set_tooltip_text(Some(&tooltip));
         self.inner.status_detail_lbl.set_label(&detail);
-        self.inner.status_detail_lbl.set_tooltip_text(Some(&tooltip));
+        self.inner
+            .status_detail_lbl
+            .set_tooltip_text(Some(&tooltip));
         self.inner.instance_btn.set_tooltip_text(Some(&tooltip));
 
         let dot = &self.inner.status_dot;
@@ -1698,9 +1803,7 @@ impl MainWindow {
 
         if show_banner {
             self.inner.connection_banner_lbl.set_label(&banner_text);
-            self.inner
-                .connection_banner
-                .set_reveal_child(true);
+            self.inner.connection_banner.set_reveal_child(true);
             if banner_error {
                 self.inner
                     .connection_banner
@@ -1724,7 +1827,9 @@ impl MainWindow {
                 return;
             }
             let Ok(page) = api
-                .get("/api/sessions?offset=0&limit=100&min_messages=0&archived=exclude&order=recent")
+                .get(
+                    "/api/sessions?offset=0&limit=100&min_messages=0&archived=exclude&order=recent",
+                )
                 .await
             else {
                 return;
@@ -1827,7 +1932,9 @@ impl MainWindow {
 
     fn desktop_navigation(&self, lang: crate::i18n::ResolvedLang) {
         let nav = &self.inner.desktop_nav;
-        while let Some(c) = nav.first_child() { nav.remove(&c); }
+        while let Some(c) = nav.first_child() {
+            nav.remove(&c);
+        }
         let add_nav = |symbol, name| {
             let (btn, lab) = desktop::labeled_button(symbol, name);
             lab.set_hexpand(true);
@@ -1839,9 +1946,16 @@ impl MainWindow {
         let target = self.inner.new_session_btn.downgrade();
         let new_chat = add_nav("list-add-symbolic", tr(lang, "new_session"));
         new_chat.connect_clicked(move |_| {
-            if let Some(target) = target.upgrade() { target.emit_clicked(); }
+            if let Some(target) = target.upgrade() {
+                target.emit_clicked();
+            }
         });
-        for route in [desktop::Route::Capabilities, desktop::Route::Artifacts, desktop::Route::Starmap, desktop::Route::Messaging] {
+        for route in [
+            desktop::Route::Capabilities,
+            desktop::Route::Artifacts,
+            desktop::Route::Starmap,
+            desktop::Route::Messaging,
+        ] {
             let btn = add_nav(route.icon(), route.label(lang));
             let mw = self.clone();
             btn.connect_clicked(move |_| route.open(&mw));
@@ -1866,16 +1980,30 @@ impl MainWindow {
         self.inner.desktop_hide.set_visible(desktop);
         self.inner.desktop_search.set_visible(desktop);
         self.inner.search_toggle_btn.set_visible(!desktop);
-        self.inner.desktop_hide.set_tooltip_text(Some(&format!("{}  F9",tr(self.lang(),"sidebar"))));
-        self.inner.desktop_search.set_tooltip_text(Some(desktop::Route::History.label(self.lang())));
-        self.inner.desktop_prefs.set_tooltip_text(Some(tr(self.lang(),"settings")));
-        self.inner.toggle_sidebar_btn.set_visible(!desktop || !self.inner.shell.shows_sidebar());
-        self.inner.shell.set_max_sidebar_width(if desktop {275.} else {320.});
-        self.inner.shell.set_min_sidebar_width(if desktop {232.} else {280.});
+        self.inner
+            .desktop_hide
+            .set_tooltip_text(Some(&format!("{}  F9", tr(self.lang(), "sidebar"))));
+        self.inner
+            .desktop_search
+            .set_tooltip_text(Some(desktop::Route::History.label(self.lang())));
+        self.inner
+            .desktop_prefs
+            .set_tooltip_text(Some(tr(self.lang(), "settings")));
+        self.inner
+            .toggle_sidebar_btn
+            .set_visible(!desktop || !self.inner.shell.shows_sidebar());
+        self.inner
+            .shell
+            .set_max_sidebar_width(if desktop { 275. } else { 320. });
+        self.inner
+            .shell
+            .set_min_sidebar_width(if desktop { 232. } else { 280. });
         self.inner.profiles_btn.set_visible(desktop);
         self.inner.artifacts_btn.set_visible(desktop);
         self.inner.inspector_btn.set_visible(desktop);
-        if !desktop { self.inner.chat_split.set_show_sidebar(false); }
+        if !desktop {
+            self.inner.chat_split.set_show_sidebar(false);
+        }
         self.inner.desktop_nav.set_visible(desktop);
         self.inner.new_session_btn.set_visible(!desktop);
         self.inner.skills_btn.set_visible(!desktop);
@@ -1915,7 +2043,10 @@ impl MainWindow {
         let content = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(8)
-            .margin_top(16).margin_bottom(16).margin_start(16).margin_end(16)
+            .margin_top(16)
+            .margin_bottom(16)
+            .margin_start(16)
+            .margin_end(16)
             .build();
         let search = gtk4::SearchEntry::builder()
             .placeholder_text(tr(lang, "search_placeholder"))
@@ -1941,11 +2072,20 @@ impl MainWindow {
             target.connect_clicked(move |_| route.open(&mw));
             (route.label(lang), target)
         });
-        for (text, target) in actions.into_iter().map(|(key, target)| (tr(lang, key),target)).chain(routes) {
-            let button = gtk4::Button::builder().label(text).css_classes(["flat"]).build();
+        for (text, target) in actions
+            .into_iter()
+            .map(|(key, target)| (tr(lang, key), target))
+            .chain(routes)
+        {
+            let button = gtk4::Button::builder()
+                .label(text)
+                .css_classes(["flat"])
+                .build();
             let weak_dialog = dialog.downgrade();
             button.connect_clicked(move |_| {
-                if let Some(dialog) = weak_dialog.upgrade() { dialog.close(); }
+                if let Some(dialog) = weak_dialog.upgrade() {
+                    dialog.close();
+                }
                 target.emit_clicked();
             });
             let row = gtk4::ListBoxRow::builder().child(&button).build();
@@ -1956,7 +2096,9 @@ impl MainWindow {
         let filtered = rows.clone();
         search.connect_search_changed(move |search| {
             let query = search.text().to_lowercase();
-            for (name, row, _) in filtered.iter() { row.set_visible(name.contains(&query)); }
+            for (name, row, _) in filtered.iter() {
+                row.set_visible(name.contains(&query));
+            }
         });
         search.connect_activate(move |search| {
             let query = search.text().to_lowercase();
@@ -1968,14 +2110,23 @@ impl MainWindow {
         let weak_dialog = dialog.downgrade();
         escape.connect_key_pressed(move |_, key, _, _| {
             if key == gdk::Key::Escape {
-                if let Some(dialog) = weak_dialog.upgrade() { dialog.close(); }
+                if let Some(dialog) = weak_dialog.upgrade() {
+                    dialog.close();
+                }
                 glib::Propagation::Stop
-            } else { glib::Propagation::Proceed }
+            } else {
+                glib::Propagation::Proceed
+            }
         });
         dialog.add_controller(escape);
         content.append(&search);
-        content.append(&gtk4::ScrolledWindow::builder().child(&list).vexpand(true)
-            .hscrollbar_policy(gtk4::PolicyType::Never).build());
+        content.append(
+            &gtk4::ScrolledWindow::builder()
+                .child(&list)
+                .vexpand(true)
+                .hscrollbar_policy(gtk4::PolicyType::Never)
+                .build(),
+        );
         dialog.set_child(Some(&content));
         dialog.present();
         search.grab_focus();
@@ -2003,9 +2154,17 @@ impl MainWindow {
                 }
             })
             .unwrap_or_else(|| format!("{}: 0%", tr(lang, "context_label")));
-        let usage = st.main_session_id.as_ref().and_then(|id| st.live_sessions.get(id)).map(|s| s.context_usage.used_tokens).unwrap_or(0);
+        let usage = st
+            .main_session_id
+            .as_ref()
+            .and_then(|id| st.live_sessions.get(id))
+            .map(|s| s.context_usage.used_tokens)
+            .unwrap_or(0);
         self.inner.status.usage.set_visible(usage > 0);
-        self.inner.status.usage.set_label(&format!("{:.1}k tok", usage as f64 / 1000.));
+        self.inner
+            .status
+            .usage
+            .set_label(&format!("{:.1}k tok", usage as f64 / 1000.));
         self.inner.status.usage.set_tooltip_text(Some(&tip));
         self.inner.context_ring.set_tooltip_text(Some(&tip));
         self.inner.context_btn.set_tooltip_text(Some(&tip));
@@ -2047,8 +2206,10 @@ impl MainWindow {
     pub fn refresh_status_only(&self) {
         self.refresh_usage();
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
-        if self.active_id().is_none(){
-            self.inner.desktop_title_text.set_label(tr(lang,"new_session"));
+        if self.active_id().is_none() {
+            self.inner
+                .desktop_title_text
+                .set_label(tr(lang, "new_session"));
             self.inner.chat_title_lbl.set_label("Caduceus");
         }
         let secs = tr(lang, "seconds_short");
@@ -2082,8 +2243,16 @@ impl MainWindow {
             .chat_title_lbl
             .set_label(if title.is_empty() { "Caduceus" } else { &title });
 
-        self.inner.desktop_title_text.set_label(if title.trim().is_empty(){tr(lang,"new_session")}else{&title});
-        self.inner.desktop_title.set_tooltip_text((!title.is_empty()).then_some(title.as_str()));
+        self.inner
+            .desktop_title_text
+            .set_label(if title.trim().is_empty() {
+                tr(lang, "new_session")
+            } else {
+                &title
+            });
+        self.inner
+            .desktop_title
+            .set_tooltip_text((!title.is_empty()).then_some(title.as_str()));
         self.update_send_button(is_gen);
         match &status {
             AgentStatus::Idle => {
@@ -2258,16 +2427,23 @@ impl MainWindow {
     fn sync_draft(&self) {
         let key = {
             let st = self.inner.state.borrow();
-            let id = st.main_session_id.as_ref().and_then(|id| st.live_sessions.get(id))
+            let id = st
+                .main_session_id
+                .as_ref()
+                .and_then(|id| st.live_sessions.get(id))
                 .map(|session| session.stored_id.clone());
             (st.config.hermes.active_instance_id.clone(), id)
         };
         let previous = self.inner.draft_key.replace(Some(key.clone()));
         let Some(old) = previous else { return };
-        if old == key { return; }
+        if old == key {
+            return;
+        }
         let buf = self.inner.input_view.buffer();
         let draft = Draft {
-            text: buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string(),
+            text: buf
+                .text(&buf.start_iter(), &buf.end_iter(), false)
+                .to_string(),
             cursor: buf.cursor_position(),
             attachments: self.inner.pending_attachments.take(),
         };
@@ -2308,7 +2484,9 @@ impl MainWindow {
         let desktop = st.config.appearance.ui_style != "classic";
         let Some(sid) = st.main_session_id.clone() else {
             clear();
-            if desktop { container.append(&sidebar::welcome(lang)); }
+            if desktop {
+                container.append(&sidebar::welcome(lang));
+            }
             *self.inner.last_rendered_session.borrow_mut() = None;
             return;
         };
@@ -2425,7 +2603,11 @@ impl MainWindow {
                 MessageRole::User => {
                     let row = gtk4::Box::builder()
                         .orientation(gtk4::Orientation::Vertical)
-                        .halign(if desktop { gtk4::Align::Fill } else { gtk4::Align::End })
+                        .halign(if desktop {
+                            gtk4::Align::Fill
+                        } else {
+                            gtk4::Align::End
+                        })
                         .spacing(6)
                         .css_classes(bubble_classes)
                         .build();
@@ -2518,7 +2700,11 @@ impl MainWindow {
         }
 
         self.inner.prompts.append(
-            container, &sess.prompts, lang, &self.inner.state, &self.inner.ui_tx,
+            container,
+            &sess.prompts,
+            lang,
+            &self.inner.state,
+            &self.inner.ui_tx,
         );
         drop(st);
         self.scroll_to_bottom_if_enabled();
@@ -3300,24 +3486,37 @@ impl MainWindow {
     }
 
     pub(super) fn show_error(&self, message: &str) {
-        let alert = adw::AlertDialog::new(Some(self.lang().t("Ошибка","Error","Fehler")),Some(message));
-        alert.add_response("ok","OK");
+        let alert = adw::AlertDialog::new(
+            Some(self.lang().t("Ошибка", "Error", "Fehler")),
+            Some(message),
+        );
+        alert.add_response("ok", "OK");
         alert.present(Some(&self.window));
     }
 
-    pub(super) fn new_window(&self, profile: Option<&str>, session: Option<&str>) -> Result<(), String> {
-        let exe = std::env::current_exe().map_err(|e|e.to_string())?;
+    pub(super) fn new_window(
+        &self,
+        profile: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut process = std::process::Command::new(exe);
         process.arg("--new-window");
         let active = self.inner.state.borrow().config.active_instance();
-        if let Some(name) = profile.or_else(||(!active.profile.is_empty()).then_some(active.profile.as_str())) {
+        if let Some(name) =
+            profile.or_else(|| (!active.profile.is_empty()).then_some(active.profile.as_str()))
+        {
             process.arg(format!("--profile={name}"));
         } else {
-            process.arg(format!("--instance={}",active.id));
+            process.arg(format!("--instance={}", active.id));
         }
-        if let Some(id) = session {process.arg(format!("--session={id}"));}
+        if let Some(id) = session {
+            process.arg(format!("--session={id}"));
+        }
         let mut child = process.spawn().map_err(|e| e.to_string())?;
-        std::thread::spawn(move || { let _ = child.wait(); });
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         Ok(())
     }
 
@@ -3341,7 +3540,10 @@ impl MainWindow {
         let st = self.inner.state.borrow();
         let h = &st.config.hermes;
         let id = h.startup_instance_id.as_ref()?;
-        h.instances.iter().find(|i| &i.id == id).map(|i|i.profile.clone())
+        h.instances
+            .iter()
+            .find(|i| &i.id == id)
+            .map(|i| i.profile.clone())
     }
 
     pub(super) fn profile_changed(&self, old: &str, new: Option<&str>) {
@@ -3351,20 +3553,36 @@ impl MainWindow {
         if let Some(new) = new {
             let next = format!("hermes-profile-{new}");
             for i in &mut h.instances {
-                if i.id == id { i.id = next.clone(); i.profile = new.into(); i.name = format!("Hermes · {new}"); }
+                if i.id == id {
+                    i.id = next.clone();
+                    i.profile = new.into();
+                    i.name = format!("Hermes · {new}");
+                }
             }
-            if h.startup_instance_id.as_ref()==Some(&id){h.startup_instance_id=Some(next.clone());}
-            if let Some(pins)=h.pins.remove(&id){h.pins.insert(next,pins);}
+            if h.startup_instance_id.as_ref() == Some(&id) {
+                h.startup_instance_id = Some(next.clone());
+            }
+            if let Some(pins) = h.pins.remove(&id) {
+                h.pins.insert(next, pins);
+            }
         } else {
             h.instances.retain(|i| i.id != id);
             h.pins.remove(&id);
-            if h.startup_instance_id.as_ref()==Some(&id){h.startup_instance_id=None;}
+            if h.startup_instance_id.as_ref() == Some(&id) {
+                h.startup_instance_id = None;
+            }
         }
-        let active = h.active_instance_id==id;
-        let target = new.map(|s|format!("hermes-profile-{s}")).unwrap_or_else(||"local".into());
-        if !active { let _ = st.config.save(); }
+        let active = h.active_instance_id == id;
+        let target = new
+            .map(|s| format!("hermes-profile-{s}"))
+            .unwrap_or_else(|| "local".into());
+        if !active {
+            let _ = st.config.save();
+        }
         drop(st);
-        if active {self.switch_instance(&target);}
+        if active {
+            self.switch_instance(&target);
+        }
     }
 
     fn switch_instance(&self, id: &str) {
@@ -3372,7 +3590,9 @@ impl MainWindow {
             let mut st = self.inner.state.borrow_mut();
             let mut next = st.config.clone();
             if let Err(e) = next.select_instance(id).and_then(|_| next.save()) {
-                drop(st); self.show_error(&e); return;
+                drop(st);
+                self.show_error(&e);
+                return;
             }
             *st = AppState::new(next.clone());
             st.connection = ConnectionStatus::Connecting;
@@ -3395,7 +3615,9 @@ impl MainWindow {
             let mut st = self.inner.state.borrow_mut();
             st.config.hermes.instances.retain(|i| i.id != id);
             st.config.hermes.pins.remove(id);
-            if st.config.hermes.startup_instance_id.as_deref()==Some(id) {st.config.hermes.startup_instance_id=None;}
+            if st.config.hermes.startup_instance_id.as_deref() == Some(id) {
+                st.config.hermes.startup_instance_id = None;
+            }
             let was_active = st.config.hermes.active_instance_id == id;
             if was_active {
                 st.config.hermes.active_instance_id = "local".to_string();

@@ -254,7 +254,10 @@ fn preview(p: &Page, list: &Page, title: &str, key: Option<String>, v: &Value) {
                         .api
                         .get(&format!("/api/sessions/{}/export", enc(&sid)))
                         .await?;
-                    Rc::new(Value::Array(crate::desktop_api::sessions::copy_text(&data["messages"].take(), true)))
+                    Rc::new(Value::Array(crate::desktop_api::sessions::copy_text(
+                        &data["messages"].take(),
+                        true,
+                    )))
                 }
             };
             p.api.import_transcript(&id, &title, &model, &text).await?;

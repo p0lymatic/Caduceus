@@ -224,7 +224,11 @@ pub enum UiCommand {
 
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
-    Subagent { session_id: String, kind: String, data: serde_json::Value },
+    Subagent {
+        session_id: String,
+        kind: String,
+        data: serde_json::Value,
+    },
     DesktopApi(crate::desktop_api::Api),
     ConnectionChanged(ConnectionStatus),
     ConnectionNote(String),
@@ -232,7 +236,10 @@ pub enum BackendEvent {
     SpotlightStartFailed(String),
     SessionsLoaded(Vec<SessionSummary>),
     SessionsChanged,
-    SessionInfo { session_id: String, data: serde_json::Value },
+    SessionInfo {
+        session_id: String,
+        data: serde_json::Value,
+    },
     SessionCreated {
         live_id: String,
         stored_id: String,
@@ -306,7 +313,10 @@ pub enum BackendEvent {
         usage: ContextUsage,
     },
     Request(Box<crate::prompts::Prompt>),
-    AnswerResult { key: crate::prompts::Key, error: Option<String> },
+    AnswerResult {
+        key: crate::prompts::Key,
+        error: Option<String>,
+    },
     RequestCancelled {
         session_id: String,
         request_id: String,
@@ -453,9 +463,22 @@ impl AppState {
 
 impl ChatMessage {
     pub fn plain(id: String, role: MessageRole, text: String) -> Self {
-        Self { id, role, text, thinking: String::new(), thinking_duration_s: None, tools: Vec::new(), attachments: Vec::new(), is_streaming: false }
+        Self {
+            id,
+            role,
+            text,
+            thinking: String::new(),
+            thinking_duration_s: None,
+            tools: Vec::new(),
+            attachments: Vec::new(),
+            is_streaming: false,
+        }
     }
     pub fn saved_row(&self) -> Option<u64> {
-        self.id.strip_prefix("message-")?.parse().ok().filter(|n| *n > 0)
+        self.id
+            .strip_prefix("message-")?
+            .parse()
+            .ok()
+            .filter(|n| *n > 0)
     }
 }

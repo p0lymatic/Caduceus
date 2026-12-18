@@ -114,7 +114,7 @@ pub(super) fn show(p: &Page) {
                 .map_err(|_| "Hermes did not return a learning graph")?;
             Ok(Layout::new(graph))
         },
-        |p, graph| render(p, graph),
+        render,
     );
 }
 

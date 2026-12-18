@@ -1,4 +1,4 @@
-use crate::i18n::{ResolvedLang, tr};
+use crate::i18n::{tr, ResolvedLang};
 use crate::state::{ToolCallItem, ToolStatus};
 use gtk4::gdk;
 use gtk4::glib;
@@ -12,7 +12,6 @@ pub type ExpandedCards = Rc<RefCell<HashSet<String>>>;
 pub fn new_expanded_cards() -> ExpandedCards {
     Rc::new(RefCell::new(HashSet::new()))
 }
-
 
 thread_local! {
     static THUMB_CACHE: RefCell<HashMap<(String, i32, i32), gdk::Texture>> =
@@ -34,7 +33,11 @@ pub fn attachment_thumbnail(
     } else {
         let img = image::load_from_memory(raw_bytes).ok()?;
         let thumb = img
-            .resize_to_fill(width as u32, height as u32, image::imageops::FilterType::Lanczos3)
+            .resize_to_fill(
+                width as u32,
+                height as u32,
+                image::imageops::FilterType::Lanczos3,
+            )
             .to_rgba8();
         let (tw, th) = thumb.dimensions();
         let bytes = glib::Bytes::from(&thumb.into_raw());
@@ -333,7 +336,11 @@ pub fn build_thinking_card_with_label(
         .build();
 
     let title = match duration_s {
-        Some(d) => format!("{} · {d:.1} {}", tr(lang, "thinking"), tr(lang, "seconds_short")),
+        Some(d) => format!(
+            "{} · {d:.1} {}",
+            tr(lang, "thinking"),
+            tr(lang, "seconds_short")
+        ),
         None => tr(lang, "thinking").to_string(),
     };
     let lbl = gtk4::Label::builder()
@@ -413,21 +420,47 @@ pub fn build_thinking_card_with_label(
 }
 
 /// Machine output is inert, including when it contains markup, URLs or image tags.
-pub(super) fn notice_card(n: &crate::transcript::Notice, body: &str, l: crate::i18n::ResolvedLang) -> gtk4::Box {
-    let card = gtk4::Box::builder().orientation(gtk4::Orientation::Vertical).spacing(4)
-        .css_classes(["gateway-notice"]).build();
+pub(super) fn notice_card(
+    n: &crate::transcript::Notice,
+    body: &str,
+    l: crate::i18n::ResolvedLang,
+) -> gtk4::Box {
+    let card = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(4)
+        .css_classes(["gateway-notice"])
+        .build();
     let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
     top.append(&gtk4::Image::from_icon_name("dialog-information-symbolic"));
-    let label = gtk4::Label::builder().xalign(0.0).wrap(true).selectable(true).label(format!("Hermes · {}", n.kind.label(l))).build();
+    let label = gtk4::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .selectable(true)
+        .label(format!("Hermes · {}", n.kind.label(l)))
+        .build();
     top.append(&label);
     card.append(&top);
     if !n.title.is_empty() {
-        let title = gtk4::Label::builder().xalign(0.0).wrap(true).wrap_mode(gtk4::pango::WrapMode::WordChar).selectable(true).label(&n.title).build();
+        let title = gtk4::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .wrap_mode(gtk4::pango::WrapMode::WordChar)
+            .selectable(true)
+            .label(&n.title)
+            .build();
         card.append(&title);
     }
     if !body.trim().is_empty() && body != n.title {
         let details = gtk4::Expander::new(Some(l.t("Подробности", "Details", "Details")));
-        details.set_child(Some(&gtk4::Label::builder().label(body).selectable(true).wrap(true).wrap_mode(gtk4::pango::WrapMode::WordChar).xalign(0.0).build()));
+        details.set_child(Some(
+            &gtk4::Label::builder()
+                .label(body)
+                .selectable(true)
+                .wrap(true)
+                .wrap_mode(gtk4::pango::WrapMode::WordChar)
+                .xalign(0.0)
+                .build(),
+        ));
         card.append(&details);
     }
     card

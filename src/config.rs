@@ -1,7 +1,7 @@
 pub mod spotlight;
-pub use spotlight::SpotlightConfig;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+pub use spotlight::SpotlightConfig;
 use std::fs;
 use std::path::PathBuf;
 
@@ -300,15 +300,22 @@ impl Config {
     }
 
     pub fn register_profile(&mut self, profile: &str) -> Result<String, String> {
-        if profile.is_empty() || profile.len() > 64 || !profile.as_bytes()[0].is_ascii_alphanumeric()
-            || !profile.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-')) {
+        if profile.is_empty()
+            || profile.len() > 64
+            || !profile.as_bytes()[0].is_ascii_alphanumeric()
+            || !profile
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+        {
             return Err("Invalid Hermes profile name".into());
         }
         let id = format!("hermes-profile-{profile}");
         if !self.hermes.instances.iter().any(|i| i.id == id) {
             self.hermes.instances.push(HermesInstance {
-                id: id.clone(), name: format!("Hermes · {profile}"),
-                profile: profile.to_string(), ..Default::default()
+                id: id.clone(),
+                name: format!("Hermes · {profile}"),
+                profile: profile.to_string(),
+                ..Default::default()
             });
         }
         Ok(id)
@@ -491,16 +498,16 @@ mod tests {
 
     #[test]
     fn local_profiles_have_independent_instance_keys() {
-        let mut cfg=Config::default();
+        let mut cfg = Config::default();
         for bad in ["../bad", "", "-p", "bad name", "ABC"] {
             assert!(cfg.register_profile(bad).is_err());
         }
-        let id=cfg.register_profile("coder-2").unwrap();
-        assert_eq!(cfg.register_profile("coder-2").unwrap(),id);
-        assert_eq!(cfg.hermes.instances.len(),2);
-        assert_eq!(cfg.hermes.active_instance_id,"local");
+        let id = cfg.register_profile("coder-2").unwrap();
+        assert_eq!(cfg.register_profile("coder-2").unwrap(), id);
+        assert_eq!(cfg.hermes.instances.len(), 2);
+        assert_eq!(cfg.hermes.active_instance_id, "local");
         cfg.select_instance(&id).unwrap();
-        assert_eq!(cfg.active_instance().profile,"coder-2");
+        assert_eq!(cfg.active_instance().profile, "coder-2");
     }
 
     #[test]

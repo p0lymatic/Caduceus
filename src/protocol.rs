@@ -58,11 +58,21 @@ pub enum ServerRequest {
 #[derive(Debug, Clone)]
 pub enum GatewayEvent {
     Prompt(Box<crate::prompts::Prompt>),
-    Generation { session_id: String, generation: u64 },
-    Subagent { session_id: String, kind: String, data: Value },
+    Generation {
+        session_id: String,
+        generation: u64,
+    },
+    Subagent {
+        session_id: String,
+        kind: String,
+        data: Value,
+    },
     GatewayReady,
     SessionsChanged,
-    SessionUpdated { session_id: String, data: Value },
+    SessionUpdated {
+        session_id: String,
+        data: Value,
+    },
     MessageStart {
         session_id: String,
         turn_id: Option<String>,
@@ -140,11 +150,20 @@ pub fn parse_connection_frames(
     generations: &mut std::collections::HashMap<String, u64>,
 ) -> Vec<IncomingFrame> {
     let mut frames = Vec::new();
-    for val in raw.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
-        let v = if val["method"] == "event" { &val["params"] } else { &val["result"] };
+    for val in raw
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        let v = if val["method"] == "event" {
+            &val["params"]
+        } else {
+            &val["result"]
+        };
         if let (Some(sid), Some(n)) = (
             v["session_id"].as_str().filter(|s| !s.is_empty()),
-            v["execution_generation"].as_u64().or_else(|| v["payload"]["execution_generation"].as_u64()),
+            v["execution_generation"]
+                .as_u64()
+                .or_else(|| v["payload"]["execution_generation"].as_u64()),
         ) {
             let previous = generations.get(sid).copied();
             if previous.is_some_and(|g| g > n) && val["method"] == "event" {
@@ -179,9 +198,13 @@ pub fn parse_frame_value(val: Value) -> IncomingFrame {
             .and_then(|v| v.as_str())
             .unwrap_or_default();
         let params = val.get("params").cloned().unwrap_or(Value::Null);
-        let sid = params["session_id"].as_str()
-            .or_else(||params["gateway_session_id"].as_str()).unwrap_or_default();
-        if let Some(prompt) = crate::prompts::Prompt::parse(sid, method, &params, Some(val["id"].clone()), None) {
+        let sid = params["session_id"]
+            .as_str()
+            .or_else(|| params["gateway_session_id"].as_str())
+            .unwrap_or_default();
+        if let Some(prompt) =
+            crate::prompts::Prompt::parse(sid, method, &params, Some(val["id"].clone()), None)
+        {
             return IncomingFrame::ServerRequest {
                 id: id.clone(),
                 request: ServerRequest::Prompt(Box::new(prompt)),
@@ -230,28 +253,59 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
     let payload = params.get("payload").cloned().unwrap_or(Value::Null);
 
     match ev_type {
-        kind if kind.starts_with("subagent.") && !sid.is_empty() => {
-            Some(GatewayEvent::Subagent { session_id: sid, kind: kind.into(), data: payload })
-        }
+        kind if kind.starts_with("subagent.") && !sid.is_empty() => Some(GatewayEvent::Subagent {
+            session_id: sid,
+            kind: kind.into(),
+            data: payload,
+        }),
         "sessions.changed" => Some(GatewayEvent::SessionsChanged),
-        "session.updated" | "session.info" => Some(GatewayEvent::SessionUpdated { session_id: sid, data:payload }),
+        "session.updated" | "session.info" => Some(GatewayEvent::SessionUpdated {
+            session_id: sid,
+            data: payload,
+        }),
         "approval.request" | "clarify.request" => {
             let method = ev_type.strip_suffix(".request")?;
-            let p = crate::prompts::Prompt::parse(&sid, method, &payload, None, params["execution_generation"].as_u64())?;
+            let p = crate::prompts::Prompt::parse(
+                &sid,
+                method,
+                &payload,
+                None,
+                params["execution_generation"].as_u64(),
+            )?;
             Some(GatewayEvent::Prompt(Box::new(p)))
         }
         "approval.settled" | "clarify.settled" => Some(GatewayEvent::RequestCancel {
-            session_id:sid,
-            request_id:payload["prompt_id"].as_str()?.to_owned(),
+            session_id: sid,
+            request_id: payload["prompt_id"].as_str()?.to_owned(),
         }),
         "gateway.ready" => Some(GatewayEvent::GatewayReady),
         "message.start" if !sid.is_empty() => {
-            let turn_id = params["admission_id"].as_str().filter(|s| !s.is_empty())
+            let turn_id = params["admission_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
                 .map(|s| format!("admission:{s}"))
-                .or_else(||payload["turn_id"].as_str().filter(|s| !s.is_empty()).map(|s| format!("turn:{s}")));
-            let id = format!("notice-{}", turn_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string()));
-            let notice = crate::transcript::notice_message(&payload, payload["text"].as_str().unwrap_or(""), id);
-            Some(GatewayEvent::MessageStart {session_id: sid, turn_id, notice})
+                .or_else(|| {
+                    payload["turn_id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(|s| format!("turn:{s}"))
+                });
+            let id = format!(
+                "notice-{}",
+                turn_id
+                    .clone()
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+            );
+            let notice = crate::transcript::notice_message(
+                &payload,
+                payload["text"].as_str().unwrap_or(""),
+                id,
+            );
+            Some(GatewayEvent::MessageStart {
+                session_id: sid,
+                turn_id,
+                notice,
+            })
         }
         "message.delta" => {
             let text = payload
@@ -505,7 +559,10 @@ pub fn parse_session_list(result: &Value) -> Vec<SessionSummary> {
                 unread: flag("unread"),
                 pinned: flag("pinned"),
                 running: flag("running"),
-                last_active: row["last_active"].as_f64().or_else(||row["last_activity_at"].as_f64()).unwrap_or(started_at),
+                last_active: row["last_active"]
+                    .as_f64()
+                    .or_else(|| row["last_activity_at"].as_f64())
+                    .unwrap_or(started_at),
                 stored_id: id,
                 title: display_title,
                 preview,
@@ -548,7 +605,9 @@ pub fn extract_content_text(row: &Value) -> String {
 
     // A display projection (including an explicitly empty one) overrides
     // model-facing text; falling back could expose hidden prompt context.
-    if let Some(v) = row.get("display_content") { return value_text(v); }
+    if let Some(v) = row.get("display_content") {
+        return value_text(v);
+    }
     for key in ["text", "content", "message"] {
         if let Some(v) = row.get(key) {
             let t = value_text(v);
@@ -579,12 +638,20 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
 
         // A message UID or a display index is never a database row. Only
         // the authority's row_id (WS) or id (REST) can name a rewind cut.
-        let message_key = row["row_id"].as_u64().or_else(||row["id"].as_u64())
-            .filter(|n| *n>0).map(|id|format!("message-{id}")).unwrap_or_else(||format!("hist-{idx}"));
+        let message_key = row["row_id"]
+            .as_u64()
+            .or_else(|| row["id"].as_u64())
+            .filter(|n| *n > 0)
+            .map(|id| format!("message-{id}"))
+            .unwrap_or_else(|| format!("hist-{idx}"));
         match crate::transcript::project(row, role_str, &text) {
             crate::transcript::Projection::Hidden => continue,
             crate::transcript::Projection::Notice(n, body) => {
-                out.push(ChatMessage::plain(message_key, MessageRole::Notice(n), body));
+                out.push(ChatMessage::plain(
+                    message_key,
+                    MessageRole::Notice(n),
+                    body,
+                ));
                 continue;
             }
             crate::transcript::Projection::Conversation => {}
@@ -789,7 +856,11 @@ pub fn build_prompt_submit_with_attachments(
     JsonRpcRequest::new(id, "prompt.submit", params)
 }
 
-pub fn build_session_interrupt(id: &str, live_id: &str, execution_generation: u64) -> JsonRpcRequest {
+pub fn build_session_interrupt(
+    id: &str,
+    live_id: &str,
+    execution_generation: u64,
+) -> JsonRpcRequest {
     // The gateway fences Stop to the exact running execution generation; a
     // missing/stale generation is refused as `stale_generation`.
     JsonRpcRequest::new(
@@ -1294,7 +1365,10 @@ mod tests {
             {"message_id":44,"role":"assistant","content":"second"},
             {"id":45,"role":"user","content":"third"}
         ]});
-        let ids: Vec<_> = parse_transcript_messages(&v).iter().map(ChatMessage::saved_row).collect();
+        let ids: Vec<_> = parse_transcript_messages(&v)
+            .iter()
+            .map(ChatMessage::saved_row)
+            .collect();
         assert_eq!(ids, [Some(43), None, Some(45)]);
     }
 

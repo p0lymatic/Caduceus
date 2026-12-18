@@ -999,10 +999,8 @@ impl SpotlightWindow {
         let sp = self.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(48), move || {
             sp.inner.stream_scheduled.set(false);
-            if sp.window.is_visible() && sp.is_generating() {
-                if !sp.update_stream() {
-                    sp.refresh_response()
-                }
+            if sp.window.is_visible() && sp.is_generating() && !sp.update_stream() {
+                sp.refresh_response()
             }
         });
     }
@@ -1170,7 +1168,8 @@ impl SpotlightWindow {
                 has_notice = true;
             }
         }
-        let visible = has_notice || !sess.prompts.is_empty()
+        let visible = has_notice
+            || !sess.prompts.is_empty()
             || (look.question != "hidden" && last_user_idx.is_some())
             || last_assistant.is_some_and(|m| {
                 !m.text.trim().is_empty()
