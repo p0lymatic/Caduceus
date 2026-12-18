@@ -272,8 +272,8 @@ impl MainWindow {
             .spacing(6)
             .margin_start(16)
             .margin_end(16)
-            .margin_top(6)
-            .margin_bottom(12)
+            .margin_top(3)
+            .margin_bottom(8)
             .build();
 
         let attachments_strip = gtk4::Box::builder()
@@ -300,7 +300,7 @@ impl MainWindow {
 
         let composer_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(4)
+            .spacing(2)
             .css_classes(["composer-box"])
             .build();
 
@@ -315,16 +315,21 @@ impl MainWindow {
             .wrap_mode(gtk4::WrapMode::WordChar)
             .accepts_tab(false)
             .hexpand(true)
-            .top_margin(6)
-            .bottom_margin(4)
+            .top_margin(2)
+            .bottom_margin(2)
             .left_margin(6)
             .right_margin(6)
             .build();
+        // Placeholder is vertically centered in the input area, exactly
+        // like the text line itself: the TextView uses symmetric 2px
+        // top/bottom margins, so its single line sits centered in the
+        // input-area height, and the label is center-aligned into the
+        // same area (same left inset as the TextView).
         let input_placeholder = gtk4::Label::builder()
             .label(tr(lang, "message_placeholder"))
             .halign(gtk4::Align::Start)
             .valign(gtk4::Align::Center)
-            .margin_start(8)
+            .margin_start(6)
             .css_classes(["dim-label"])
             .can_target(false)
             .build();
@@ -336,7 +341,7 @@ impl MainWindow {
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
             .propagate_natural_height(true)
-            .min_content_height(32)
+            .min_content_height(22)
             .max_content_height(comp_max_h)
             .hexpand(true)
             .child(&input_overlay)

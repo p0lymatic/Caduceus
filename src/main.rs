@@ -296,7 +296,7 @@ const BASE_CSS: &str = r#"
     background-color: @card_bg_color;
     border: 1px solid @borders;
     border-radius: 14px;
-    padding: 5px 8px;
+    padding: 2px 5px;
     transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
@@ -309,6 +309,41 @@ const BASE_CSS: &str = r#"
 .composer-box textview text {
     background-color: transparent;
     background-image: none;
+}
+
+/* Adwaita gives every textview a fat min-height (~58px allocation for a
+   single line), which made the composer input area tower over the
+   placeholder/text line. Pin our composer textview to a true
+   single-line minimum so the input area can shrink to one line and the
+   text + placeholder can sit vertically centered in it. */
+.composer-box textview {
+    min-height: 18px;
+    min-width: 0;
+}
+
+.composer-box scrolledwindow {
+    min-height: 0;
+}
+
+/* GtkScrolledWindow's minimum height is dictated by the vertical
+   scrollbar's theme min-height (~58px in Adwaita), even when the input
+   is a single line and no scrollbar is shown. Let the composer shrink
+   to its real content; the scrollbar still keeps its natural size once
+   the input actually overflows. */
+.composer-box scrolledwindow > scrollbar {
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    border-top-width: 0;
+    border-bottom-width: 0;
+}
+
+.composer-box scrolledwindow > scrollbar.vertical slider {
+    min-height: 0;
+    margin-top: 0;
+    margin-bottom: 0;
+    border-top-width: 0;
+    border-bottom-width: 0;
 }
 
 .attachment-chip {
