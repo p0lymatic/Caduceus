@@ -389,6 +389,11 @@ const BASE_CSS: &str = r#"
     padding: 4px 8px;
 }
 
+.attachment-thumb {
+    border-radius: 8px;
+    border: 1px solid @borders;
+}
+
 window.transparent-window,
 window.background.transparent-window,
 .transparent-window {

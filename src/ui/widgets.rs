@@ -1,13 +1,68 @@
 use crate::state::{ToolCallItem, ToolStatus};
+use gtk4::gdk;
+use gtk4::glib;
 use gtk4::prelude::*;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub type ExpandedCards = Rc<RefCell<HashSet<String>>>;
 
 pub fn new_expanded_cards() -> ExpandedCards {
     Rc::new(RefCell::new(HashSet::new()))
+}
+
+
+thread_local! {
+    static THUMB_CACHE: RefCell<HashMap<(String, i32, i32), gdk::Texture>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Render an attachment as a fixed-size thumbnail. Decoding/scaling happens
+/// once per attachment and size, then the texture is cached across chat
+/// rebuilds so streaming updates stay cheap.
+pub fn attachment_thumbnail(
+    attachment_id: &str,
+    raw_bytes: &[u8],
+    width: i32,
+    height: i32,
+) -> Option<gtk4::Widget> {
+    let key = (attachment_id.to_string(), width, height);
+    let tex = if let Some(cached) = THUMB_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        cached
+    } else {
+        let img = image::load_from_memory(raw_bytes).ok()?;
+        let thumb = img
+            .resize_to_fill(width as u32, height as u32, image::imageops::FilterType::Lanczos3)
+            .to_rgba8();
+        let (tw, th) = thumb.dimensions();
+        let bytes = glib::Bytes::from(&thumb.into_raw());
+        let tex: gdk::Texture = gdk::MemoryTexture::new(
+            tw as i32,
+            th as i32,
+            gdk::MemoryFormat::R8g8b8a8,
+            &bytes,
+            (tw * 4) as usize,
+        )
+        .upcast();
+        THUMB_CACHE.with(|c| c.borrow_mut().insert(key, tex.clone()));
+        tex
+    };
+    let pic = gtk4::Picture::builder()
+        .paintable(&tex)
+        .content_fit(gtk4::ContentFit::Cover)
+        .can_shrink(true)
+        .width_request(width)
+        .height_request(height)
+        .build();
+    let frame = gtk4::Box::builder()
+        .halign(gtk4::Align::Start)
+        .valign(gtk4::Align::Start)
+        .overflow(gtk4::Overflow::Hidden)
+        .css_classes(["attachment-thumb"])
+        .build();
+    frame.append(&pic);
+    Some(frame.upcast())
 }
 
 pub fn tool_icon_name(name: &str) -> &'static str {

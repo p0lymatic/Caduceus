@@ -11,7 +11,8 @@ use crate::ui::skills;
 use crate::ui::tools;
 use crate::ui::welcome;
 use crate::ui::widgets::{
-    build_thinking_card_with_label, build_tool_card, new_expanded_cards, ExpandedCards,
+    attachment_thumbnail, build_thinking_card_with_label, build_tool_card, new_expanded_cards,
+    ExpandedCards,
 };
 use base64::Engine;
 use chrono::{DateTime, Local, TimeZone};
@@ -1039,12 +1040,8 @@ impl MainWindow {
                 .build();
 
             if att.is_image {
-                let gbytes = glib::Bytes::from(&att.raw_bytes);
-                if let Ok(tex) = gdk::Texture::from_bytes(&gbytes) {
-                    let pic = gtk4::Picture::for_paintable(&tex);
-                    pic.set_size_request(36, 36);
-                    pic.set_can_shrink(true);
-                    chip.append(&pic);
+                if let Some(thumb) = attachment_thumbnail(&att.id, &att.raw_bytes, 36, 36) {
+                    chip.append(&thumb);
                 }
             } else {
                 let icon = gtk4::Image::from_icon_name("text-x-generic-symbolic");
@@ -1854,12 +1851,10 @@ impl MainWindow {
                             .build();
                         for att in &msg.attachments {
                             if att.is_image {
-                                let gbytes = glib::Bytes::from(&att.raw_bytes);
-                                if let Ok(tex) = gdk::Texture::from_bytes(&gbytes) {
-                                    let pic = gtk4::Picture::for_paintable(&tex);
-                                    pic.set_size_request(96, 72);
-                                    pic.set_can_shrink(true);
-                                    att_row.append(&pic);
+                                if let Some(thumb) =
+                                    attachment_thumbnail(&att.id, &att.raw_bytes, 96, 72)
+                                {
+                                    att_row.append(&thumb);
                                 }
                             } else {
                                 let lbl = gtk4::Label::new(Some(&att.name));

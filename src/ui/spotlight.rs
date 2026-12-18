@@ -5,7 +5,8 @@ use crate::state::{
 use crate::ui::main_window::MainWindow;
 use crate::ui::markdown::render_markdown_into;
 use crate::ui::widgets::{
-    build_thinking_card, build_tool_card, new_expanded_cards, ExpandedCards,
+    attachment_thumbnail, build_thinking_card, build_tool_card, new_expanded_cards,
+    ExpandedCards,
 };
 use gtk4::gdk;
 use gtk4::glib;
@@ -551,12 +552,8 @@ impl SpotlightWindow {
                 .build();
             for att in &user_msg.attachments {
                 if att.is_image {
-                    let gbytes = glib::Bytes::from(&att.raw_bytes);
-                    if let Ok(tex) = gdk::Texture::from_bytes(&gbytes) {
-                        let pic = gtk4::Picture::for_paintable(&tex);
-                        pic.set_size_request(96, 72);
-                        pic.set_can_shrink(true);
-                        att_row.append(&pic);
+                    if let Some(thumb) = attachment_thumbnail(&att.id, &att.raw_bytes, 96, 72) {
+                        att_row.append(&thumb);
                     }
                 } else {
                     att_row.append(&gtk4::Label::new(Some(&att.name)));
