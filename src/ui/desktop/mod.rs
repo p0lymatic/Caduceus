@@ -12,6 +12,8 @@ use std::rc::Rc;
 
 mod agents;
 mod center;
+mod history;
+pub(super) use history::choose_workspace;
 mod forms;
 use forms::Form;
 mod cron;
@@ -21,6 +23,9 @@ mod webhooks;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Route {
+    Archive,
+    Projects,
+    History,
     Agents,
     Updates,
     Logs,
@@ -46,6 +51,9 @@ impl Route {
             Self::Logs => l.t("Журнал", "Logs", "Protokolle"),
             Self::Updates => l.t("Обновления Hermes", "Hermes updates", "Hermes-Updates"),
             Self::Agents => l.t("Агенты", "Agents", "Agenten"),
+            Self::History => l.t("История и поиск", "History and search", "Verlauf und Suche"),
+            Self::Projects => l.t("Проекты", "Projects", "Projekte"),
+            Self::Archive => l.t("Архив", "Archive", "Archiv"),
             Self::Cron => l.t("Расписание", "Scheduled jobs", "Zeitpläne"),
             Self::Inbox => l.t("Входящие", "Inbox", "Posteingang"),
         }
@@ -62,6 +70,9 @@ impl Route {
             Self::Logs => "utilities-terminal-symbolic",
             Self::Updates => "system-software-install-symbolic",
             Self::Agents => "system-users-symbolic",
+            Self::History => "system-search-symbolic",
+            Self::Projects => "folder-symbolic",
+            Self::Archive => "folder-documents-symbolic",
             Self::Cron => "alarm-symbolic",
             Self::Inbox => "mail-unread-symbolic",
         }
@@ -93,6 +104,9 @@ impl Route {
             Self::Logs => center::logs(&page),
             Self::Updates => center::updates(&page),
             Self::Agents => agents::show(&page),
+            Self::History => history::show(&page),
+            Self::Projects => history::projects(&page),
+            Self::Archive => history::archive(&page),
             Self::Cron => cron::jobs(&page),
             Self::Inbox => cron::inbox(&page),
         }
@@ -473,6 +487,9 @@ impl Page {
 }
 
 pub const ROUTES: &[Route] = &[
+    Route::Archive,
+    Route::Projects,
+    Route::History,
     Route::Agents,
     Route::Updates,
     Route::Logs,
@@ -548,6 +565,13 @@ impl StatusBar {
             model_label,
             links,
         }
+    }
+    pub fn compact_at(&self, bp: &adw::Breakpoint) {
+        for (_, _, lab) in &self.links {
+            bp.add_setter(lab, "visible", Some(&false.to_value()));
+        }
+        bp.add_setter(&self.connection, "visible", Some(&false.to_value()));
+        bp.add_setter(&self.model_label, "max-width-chars", Some(&15.to_value()));
     }
     pub fn bind(&self, mw: &MainWindow) {
         for (route, button, _) in &self.links {

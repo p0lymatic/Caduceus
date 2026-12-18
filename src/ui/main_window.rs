@@ -1,3 +1,5 @@
+mod session_menu;
+mod sidebar;
 use crate::config::{normalize_ws_url, AgentKind, HermesInstance};
 use crate::i18n::{resolve_lang, tr};
 use crate::state::{
@@ -50,7 +52,13 @@ struct MainWindowInner {
     ui_tx: async_channel::Sender<UiCommand>,
     root_stack: gtk4::Stack,
     welcome_view: welcome::WelcomeView,
-    sidebar_revealer: gtk4::Revealer,
+    shell: adw::OverlaySplitView,
+    desktop_title: gtk4::Button,
+    desktop_title_text: gtk4::Label,
+    desktop_prefs: gtk4::Button,
+    desktop_hide: gtk4::Button,
+    desktop_search: gtk4::Button,
+    classic_status: gtk4::Box,
     profiles_btn: gtk4::Button,
     artifacts_btn: gtk4::Button,
     status: desktop::StatusBar,
@@ -92,7 +100,6 @@ struct MainWindowInner {
     context_ring: gtk4::DrawingArea,
     context_btn: gtk4::Button,
     send_btn: gtk4::Button,
-    sidebar_visible: RefCell<bool>,
     known_msg_keys: RefCell<HashSet<String>>,
     last_rendered_session: RefCell<Option<String>>,
     streaming_body_box: RefCell<Option<gtk4::Box>>,
@@ -117,6 +124,8 @@ impl MainWindow {
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Caduceus")
+            .width_request(410)
+            .height_request(380)
             .default_width(1100)
             .default_height(740)
             .build();
@@ -145,6 +154,10 @@ impl MainWindow {
             .icon_name("system-search-symbolic")
             .tooltip_text(tr(lang, "search"))
             .build();
+        let desktop_hide = gtk4::Button::from_icon_name("sidebar-show-symbolic");
+        let desktop_search = gtk4::Button::from_icon_name("system-search-symbolic");
+        sidebar_header.pack_start(&desktop_hide);
+        sidebar_header.pack_start(&desktop_search);
         sidebar_header.pack_start(&new_session_btn);
         sidebar_header.pack_end(&search_toggle_btn);
         sidebar_header.pack_end(&tools_btn);
@@ -253,19 +266,11 @@ impl MainWindow {
         sidebar_toolbar.set_vexpand(true);
         let sidebar_shell = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .width_request(280)
             .hexpand(false)
             .vexpand(true)
             .css_classes(["sidebar-shell"])
             .build();
         sidebar_shell.append(&sidebar_toolbar);
-        let sidebar_revealer = gtk4::Revealer::builder()
-            .transition_type(gtk4::RevealerTransitionType::SlideRight)
-            .transition_duration(220)
-            .reveal_child(true)
-            .child(&sidebar_shell)
-            .build();
-
         // ── Content (Chat) ───────────────────────────────────────────────────
         let content_toolbar = adw::ToolbarView::new();
         let content_header = adw::HeaderBar::new();
@@ -282,6 +287,16 @@ impl MainWindow {
             .css_classes(["heading"])
             .build();
         content_header.set_title_widget(Some(&chat_title_lbl));
+        content_header.add_css_class("chat-header");
+        let desktop_title_text = gtk4::Label::builder()
+            .label(tr(lang,"new_session")).xalign(0.).single_line_mode(true)
+            .ellipsize(gtk4::pango::EllipsizeMode::End).max_width_chars(40).build();
+        let title_row=gtk4::Box::new(gtk4::Orientation::Horizontal,6);
+        title_row.append(&desktop_title_text);
+        title_row.append(&gtk4::Image::from_icon_name("pan-down-symbolic"));
+        let desktop_title = gtk4::Button::builder().child(&title_row)
+            .css_classes(["flat","desktop-title"]).build();
+        content_header.pack_start(&desktop_title);
 
         let agent_activity_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -295,6 +310,8 @@ impl MainWindow {
         let artifacts_btn = gtk4::Button::from_icon_name("folder-documents-symbolic");
         artifacts_btn.set_tooltip_text(Some(tr(lang, "artifacts")));
         content_header.pack_end(&artifacts_btn);
+        let desktop_prefs = gtk4::Button::from_icon_name("emblem-system-symbolic");
+        content_header.pack_end(&desktop_prefs);
         let profiles_btn = gtk4::Button::from_icon_name(desktop::Route::Profiles.icon());
         profiles_btn.set_tooltip_text(Some(desktop::Route::Profiles.label(lang)));
         content_header.pack_end(&profiles_btn);
@@ -541,16 +558,22 @@ impl MainWindow {
         content_toolbar.set_hexpand(true);
         content_toolbar.set_vexpand(true);
 
-        let main_shell = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .hexpand(true)
+        let main_shell = adw::OverlaySplitView::builder()
+            .sidebar(&sidebar_shell)
+            .content(&content_toolbar)
+            .show_sidebar(true)
+            .min_sidebar_width(232.)
+            .max_sidebar_width(275.)
+            .sidebar_width_fraction(0.245)
             .vexpand(true)
             .build();
-        main_shell.append(&sidebar_revealer);
-        main_shell.append(&content_toolbar);
 
         let window_body = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         let status = desktop::StatusBar::new(lang);
+        let compact=adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").unwrap());
+        compact.add_setter(&main_shell, "collapsed", Some(&true.to_value()));
+        status.compact_at(&compact);
+        window.add_breakpoint(compact);
         window_body.append(&main_shell);
         window_body.append(&status.root);
 
@@ -588,7 +611,13 @@ impl MainWindow {
             ui_tx,
             root_stack: root_stack.clone(),
             welcome_view,
-            sidebar_revealer: sidebar_revealer.clone(),
+            shell: main_shell,
+            desktop_title,
+            desktop_title_text,
+            desktop_prefs,
+            desktop_hide,
+            desktop_search,
+            classic_status:status_bar,
             profiles_btn,
             artifacts_btn,
             status,
@@ -630,7 +659,6 @@ impl MainWindow {
             context_ring: context_ring.clone(),
             context_btn,
             send_btn,
-            sidebar_visible: RefCell::new(true),
             known_msg_keys: RefCell::new(HashSet::new()),
             last_rendered_session: RefCell::new(None),
             streaming_body_box: RefCell::new(None),
@@ -659,6 +687,22 @@ impl MainWindow {
             inner: inner.clone(),
         };
 
+        let m = mw.clone();
+        mw.inner.desktop_hide.connect_clicked(move |_| m.toggle_sidebar());
+        let target = mw.inner.prefs_btn.downgrade();
+        mw.inner.desktop_prefs.connect_clicked(move |_| {
+            if let Some(b)=target.upgrade(){b.emit_clicked();}
+        });
+        let m=mw.clone();
+        mw.inner.desktop_title.connect_clicked(move |b|m.active_menu(b));
+        let m=mw.clone();
+        mw.inner.desktop_search.connect_clicked(move |_|desktop::Route::History.open(&m));
+        let weak=Rc::downgrade(&inner);
+        inner.shell.connect_show_sidebar_notify(move |s| {
+            if let Some(inner)=weak.upgrade() {
+                inner.toggle_sidebar_btn.set_visible(!inner.desktop_nav.is_visible() || !s.shows_sidebar());
+            }
+        });
         let weak = mw.window.downgrade();
         let state = mw.inner.state.clone();
         mw.inner.artifacts_btn.connect_clicked(move |_| {
@@ -759,7 +803,7 @@ impl MainWindow {
         }));
 
         mw.refresh_appearance();
-        mw.sync_draft();
+        mw.refresh_chat();
         mw
     }
 
@@ -817,9 +861,7 @@ impl MainWindow {
     }
 
     pub fn toggle_sidebar(&self) {
-        let mut visible = self.inner.sidebar_visible.borrow_mut();
-        *visible = !*visible;
-        self.inner.sidebar_revealer.set_reveal_child(*visible);
+        self.inner.shell.set_show_sidebar(!self.inner.shell.shows_sidebar());
     }
 
     pub fn refresh_welcome_icons(&self) {
@@ -967,25 +1009,8 @@ impl MainWindow {
         self.inner
             .session_list
             .connect_row_activated(move |_, row| {
-                let stored_id = row.widget_name().to_string();
-                if stored_id.is_empty() {
-                    return;
-                }
-                let already_loaded = {
-                    let st = mw_sel.inner.state.borrow();
-                    st.live_sessions
-                        .values()
-                        .find(|s| s.stored_id == stored_id)
-                        .map(|s| s.live_id.clone())
-                };
-                if let Some(lid) = already_loaded {
-                    mw_sel.inner.state.borrow_mut().main_session_id = Some(lid);
-                    mw_sel.refresh_chat();
-                } else {
-                    let _ = mw_sel.inner.ui_tx.send_blocking(UiCommand::ResumeSession {
-                        stored_id,
-                        for_spotlight: false,
-                    });
+                if row.has_css_class("session-row") {
+                    mw_sel.select_history(row.widget_name().as_str());
                 }
             });
 
@@ -1533,7 +1558,10 @@ impl MainWindow {
             }
         };
 
-        self.inner.status.connection.set_label(&detail);
+        let short = if st.connection == ConnectionStatus::Connected && st.desktop_api.is_some() {
+            lang.t("Шлюз готов","Gateway ready","Gateway bereit")
+        } else { detail.as_str() };
+        self.inner.status.connection.set_label(short);
         self.inner.status.host.set_tooltip_text(Some(&tooltip));
         self.inner.status_detail_lbl.set_label(&detail);
         self.inner.status_detail_lbl.set_tooltip_text(Some(&tooltip));
@@ -1619,214 +1647,6 @@ impl MainWindow {
             Some(id.to_owned()),
         );
         self.inner.drafts.borrow_mut().remove(&key);
-    }
-
-    pub fn refresh_sessions(&self) {
-        {
-            let st = self.inner.state.borrow();
-            let lang = resolve_lang(&st.config.language);
-            let mut sig = format!(
-                "{:?}|{}|{}",
-                lang,
-                self.inner.search_entry.text(),
-                st.main_session_id.clone().unwrap_or_default()
-            );
-            let backend = &st.config.hermes;
-            sig.push_str(&format!("{:?}{:?}", backend.active_instance_id, backend.pins.get(&backend.active_instance_id)));
-            for s in &st.sessions {
-                sig.push_str(&format!(
-                    "|{}{}{}{}{}",
-                    s.stored_id, s.title, s.preview, s.message_count, s.started_at as i64
-                ));
-            }
-            if *self.inner.last_sessions_sig.borrow() == sig {
-                return;
-            }
-            *self.inner.last_sessions_sig.borrow_mut() = sig;
-        }
-        let list = &self.inner.session_list;
-        while let Some(c) = list.first_child() {
-            list.remove(&c);
-        }
-
-        let query = self.inner.search_entry.text().to_string().to_lowercase();
-        let st = self.inner.state.borrow();
-        let active_stored_id = st
-            .main_session_id
-            .as_ref()
-            .and_then(|lid| st.live_sessions.get(lid))
-            .map(|s| s.stored_id.clone());
-
-        let backend = &st.config.hermes;
-        let pins = backend.pins.get(&backend.active_instance_id);
-        let mut sessions: Vec<_> = st.sessions.iter().collect();
-        sessions.sort_by_key(|s| !pins.is_some_and(|ids| ids.contains(&s.stored_id)));
-        for sess in sessions {
-            let pinned = pins.is_some_and(|ids| ids.contains(&sess.stored_id));
-            if !query.is_empty()
-                && !sess.title.to_lowercase().contains(&query)
-                && !sess.preview.to_lowercase().contains(&query)
-            {
-                continue;
-            }
-            // Empty untitled sessions are drafts created by "New session";
-            // keep the active draft visible but don't clutter history with
-            // abandoned ones.
-            let is_empty_draft = sess.title.is_empty()
-                && sess.preview.trim().is_empty()
-                && sess.message_count == 0;
-            if is_empty_draft && active_stored_id.as_deref() != Some(&sess.stored_id) {
-                continue;
-            }
-
-            let row = gtk4::ListBoxRow::new();
-            row.set_widget_name(&sess.stored_id);
-            row.add_css_class("session-row");
-
-            let lang = resolve_lang(&self.inner.state.borrow().config.language);
-            let display_title = if sess.title.is_empty() {
-                tr(lang, "new_chat").to_string()
-            } else {
-                sess.title.clone()
-            };
-            let time_str = format_timestamp(sess.started_at);
-            let title_lbl = gtk4::Label::builder()
-                .label(&display_title)
-                .xalign(0.0)
-                .hexpand(true)
-                .ellipsize(gtk4::pango::EllipsizeMode::End)
-                .css_classes(if sess.title.is_empty() {
-                    vec!["session-title", "dim-label"]
-                } else {
-                    vec!["session-title"]
-                })
-                .build();
-            let time_lbl = gtk4::Label::builder()
-                .label(&time_str)
-                .valign(gtk4::Align::Center)
-                .css_classes(["dim-label", "caption", "session-time"])
-                .build();
-            let top_row = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Horizontal)
-                .spacing(8)
-                .build();
-            if pinned {
-                top_row.append(&gtk4::Image::from_icon_name("starred-symbolic"));
-            }
-            top_row.append(&title_lbl);
-            top_row.append(&time_lbl);
-
-            let vbox = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Vertical)
-                .spacing(2)
-                .margin_start(10)
-                .margin_end(10)
-                .margin_top(7)
-                .margin_bottom(7)
-                .build();
-            vbox.append(&top_row);
-
-            let preview_trimmed = sess.preview.trim();
-            if !preview_trimmed.is_empty() {
-                let preview_lbl = gtk4::Label::builder()
-                    .label(preview_trimmed)
-                    .xalign(0.0)
-                    .ellipsize(gtk4::pango::EllipsizeMode::End)
-                    .single_line_mode(true)
-                    .css_classes(["dim-label", "caption", "session-preview"])
-                    .build();
-                vbox.append(&preview_lbl);
-            }
-            row.set_child(Some(&vbox));
-
-            // Right-click context menu
-            let gesture = gtk4::GestureClick::builder().button(3).build();
-            let stored_id = sess.stored_id.clone();
-            let current_title = sess.title.clone();
-            let mw_ctx = self.clone();
-            let row_weak = row.downgrade();
-            gesture.connect_pressed(move |_, _, x, y| {
-                let Some(row_ref) = row_weak.upgrade() else {
-                    return;
-                };
-                let pop = gtk4::Popover::new();
-                pop.set_parent(&row_ref);
-                pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-
-                let menu_box = gtk4::Box::builder()
-                    .orientation(gtk4::Orientation::Vertical)
-                    .spacing(4)
-                    .margin_start(4)
-                    .margin_end(4)
-                    .margin_top(4)
-                    .margin_bottom(4)
-                    .build();
-
-                let rename_btn = gtk4::Button::builder()
-                    .label(tr(lang, "rename"))
-                    .css_classes(["flat"])
-                    .build();
-                let del_btn = gtk4::Button::builder()
-                    .label(tr(lang, "delete"))
-                    .css_classes(["flat", "destructive-action"])
-                    .build();
-
-                let pop_r = pop.clone();
-                let mw_r = mw_ctx.clone();
-                let sid_r = stored_id.clone();
-                let title_r = current_title.clone();
-                rename_btn.connect_clicked(move |_| {
-                    pop_r.popdown();
-                    mw_r.open_rename_dialog(&sid_r, &title_r);
-                });
-
-                let pop_d = pop.clone();
-                let mw_d = mw_ctx.clone();
-                let sid_d = stored_id.clone();
-                del_btn.connect_clicked(move |_| {
-                    pop_d.popdown();
-                    let live_id = mw_d
-                        .inner
-                        .state
-                        .borrow()
-                        .live_sessions
-                        .values()
-                        .find(|s| s.stored_id == sid_d)
-                        .map(|s| s.live_id.clone());
-                    let _ = mw_d.inner.ui_tx.send_blocking(UiCommand::DeleteSession {
-                        stored_id: sid_d.clone(),
-                        live_id,
-                    });
-                });
-
-                let pin = gtk4::Button::with_label(tr(lang, if pinned { "unpin_chat" } else { "pin_chat" }));
-                pin.add_css_class("flat");
-                let mw = mw_ctx.clone();
-                let id = stored_id.clone();
-                let popup = pop.downgrade();
-                pin.connect_clicked(move |_| {
-                    if let Some(pop) = popup.upgrade() { pop.popdown(); }
-                    let mut state = mw.inner.state.borrow_mut();
-                    let backend = &mut state.config.hermes;
-                    let ids = backend.pins.entry(backend.active_instance_id.clone()).or_default();
-                    if pinned { ids.retain(|v| v != &id); } else if !ids.contains(&id) { ids.push(id.clone()); }
-                    if let Err(err) = state.config.save() { eprintln!("{err}"); }
-                    drop(state);
-                    mw.refresh_sessions();
-                });
-                menu_box.append(&pin);
-                menu_box.append(&rename_btn);
-                menu_box.append(&del_btn);
-                pop.set_child(Some(&menu_box));
-                pop.popup();
-            });
-            row.add_controller(gesture);
-
-            list.append(&row);
-            if active_stored_id.as_deref() == Some(&sess.stored_id) {
-                list.select_row(Some(&row));
-            }
-        }
     }
 
     fn open_rename_dialog(&self, session_id: &str, current_title: &str) {
@@ -1925,6 +1745,19 @@ impl MainWindow {
             self.window.remove_css_class("hermes-desktop");
         }
         self.inner.status.root.set_visible(desktop);
+        self.inner.desktop_title.set_visible(desktop);
+        self.inner.chat_title_lbl.set_visible(!desktop);
+        self.inner.classic_status.set_visible(!desktop);
+        self.inner.desktop_prefs.set_visible(desktop);
+        self.inner.desktop_hide.set_visible(desktop);
+        self.inner.desktop_search.set_visible(desktop);
+        self.inner.search_toggle_btn.set_visible(!desktop);
+        self.inner.desktop_hide.set_tooltip_text(Some(&format!("{}  F9",tr(self.lang(),"sidebar"))));
+        self.inner.desktop_search.set_tooltip_text(Some(desktop::Route::History.label(self.lang())));
+        self.inner.desktop_prefs.set_tooltip_text(Some(tr(self.lang(),"settings")));
+        self.inner.toggle_sidebar_btn.set_visible(!desktop || !self.inner.shell.shows_sidebar());
+        self.inner.shell.set_max_sidebar_width(if desktop {275.} else {320.});
+        self.inner.shell.set_min_sidebar_width(if desktop {232.} else {280.});
         self.inner.profiles_btn.set_visible(desktop);
         self.inner.artifacts_btn.set_visible(desktop);
         self.inner.desktop_nav.set_visible(desktop);
@@ -2098,6 +1931,10 @@ impl MainWindow {
     pub fn refresh_status_only(&self) {
         self.refresh_usage();
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        if self.active_id().is_none(){
+            self.inner.desktop_title_text.set_label(tr(lang,"new_session"));
+            self.inner.chat_title_lbl.set_label("Caduceus");
+        }
         let secs = tr(lang, "seconds_short");
 
         let (title, is_gen, status, started_at, last_dur) = {
@@ -2129,6 +1966,8 @@ impl MainWindow {
             .chat_title_lbl
             .set_label(if title.is_empty() { "Caduceus" } else { &title });
 
+        self.inner.desktop_title_text.set_label(if title.trim().is_empty(){tr(lang,"new_session")}else{&title});
+        self.inner.desktop_title.set_tooltip_text((!title.is_empty()).then_some(title.as_str()));
         self.update_send_button(is_gen);
         match &status {
             AgentStatus::Idle => {

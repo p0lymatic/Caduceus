@@ -1,0 +1,385 @@
+use super::*;
+use crate::{desktop_api::Api, state::SessionSummary};
+use serde_json::{json, Value};
+
+struct Menu {
+    popup: gtk4::Popover,
+    body: gtk4::Box,
+}
+impl Menu {
+    fn new(anchor: &impl IsA<gtk4::Widget>, point: Option<(f64, f64)>) -> Self {
+        let popup = gtk4::Popover::new();
+        popup.set_parent(anchor);
+        popup.set_has_arrow(false);
+        popup.set_halign(gtk4::Align::Start);
+        if let Some((x, y)) = point {
+            popup.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)))
+        }
+        popup.connect_closed(|p| p.unparent());
+        let body = gtk4::Box::new(gtk4::Orientation::Vertical, 1);
+        body.add_css_class("session-menu");
+        Self { popup, body }
+    }
+    fn add(&self, icon: &str, title: &str, handler: impl Fn() + 'static) {
+        let (btn, lab) = desktop::labeled_button(icon, title);
+        lab.set_xalign(0.);
+        lab.set_hexpand(true);
+        if icon == "user-trash-symbolic" {
+            btn.add_css_class("destructive-action")
+        }
+        let weak = self.popup.downgrade();
+        btn.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.popdown()
+            }
+            handler();
+        });
+        self.body.append(&btn)
+    }
+    fn divider(&self) {
+        self.body
+            .append(&gtk4::Separator::new(gtk4::Orientation::Horizontal))
+    }
+}
+
+impl MainWindow {
+    pub(super) fn select_history(&self, stored: &str) {
+        if stored.is_empty() {
+            return;
+        }
+        let cached = {
+            let s = self.state().borrow();
+            s.live_sessions
+                .values()
+                .find(|c| c.stored_id == stored)
+                .map(|c| c.live_id.clone())
+        };
+        if let Some(lid) = cached {
+            self.state().borrow_mut().main_session_id = Some(lid.clone());
+            let mut s = self.state().borrow_mut();
+            if let Some(info) = s.live_sessions.get(&lid).map(|s| s.info.clone()) {
+                if let Some(model) = info["model"].as_str() {
+                    s.current_model = model.into()
+                }
+                if let Some(provider) = info["provider"].as_str() {
+                    s.current_provider = provider.into()
+                }
+            }
+            drop(s);
+            self.refresh_chat();
+            self.refresh_model_selector();
+        } else {
+            let _ = self.inner.ui_tx.try_send(UiCommand::ResumeSession {
+                stored_id: stored.into(),
+                for_spotlight: false,
+            });
+        }
+        if self.inner.shell.is_collapsed() {
+            self.inner.shell.set_show_sidebar(false)
+        }
+    }
+    pub(super) fn active_menu(&self, button: &gtk4::Button) {
+        let s = self.state().borrow();
+        let chat = s
+            .main_session_id
+            .as_ref()
+            .and_then(|id| s.live_sessions.get(id));
+        let target = chat.map(|c| {
+            s.sessions
+                .iter()
+                .find(|row| row.stored_id == c.stored_id)
+                .cloned()
+                .unwrap_or_else(|| SessionSummary {
+                    stored_id: c.stored_id.clone(),
+                    title: c.title.clone(),
+                    ..Default::default()
+                })
+        });
+        drop(s);
+        self.session_menu(button, None, target);
+    }
+    pub(super) fn session_menu(
+        &self,
+        anchor: &impl IsA<gtk4::Widget>,
+        point: Option<(f64, f64)>,
+        target: Option<SessionSummary>,
+    ) {
+        let l = self.lang();
+        let menu = Menu::new(anchor, point);
+        if point.is_none() {
+            let btn = self.inner.new_session_btn.downgrade();
+            menu.add("list-add-symbolic", tr(l, "new_session"), move || {
+                if let Some(b) = btn.upgrade() {
+                    b.emit_clicked()
+                }
+            });
+            for route in [desktop::Route::History, desktop::Route::Projects] {
+                let mw = self.clone();
+                menu.add(route.icon(), route.label(l), move || route.open(&mw))
+            }
+        }
+        if let Some(chat) = target {
+            if point.is_none() {
+                menu.divider()
+            }
+            let id = chat.stored_id.as_str();
+            let pinned = chat.pinned || self.is_pinned(id);
+            let mw = self.clone();
+            let sid = id.to_string();
+            menu.add(
+                if pinned {
+                    "non-starred-symbolic"
+                } else {
+                    "starred-symbolic"
+                },
+                tr(l, if pinned { "unpin_chat" } else { "pin_chat" }),
+                move || mw.pin_chat(&sid, !pinned),
+            );
+            let mw = self.clone();
+            let sid = id.to_string();
+            let title = chat.title.clone();
+            menu.add("document-edit-symbolic", tr(l, "rename"), move || {
+                mw.open_rename_dialog(&sid, &title)
+            });
+            let mw = self.clone();
+            let sid = id.to_string();
+            menu.add(
+                "window-new-symbolic",
+                l.t(
+                    "Открыть в новом окне",
+                    "Open in new window",
+                    "In neuem Fenster öffnen",
+                ),
+                move || {
+                    if let Err(e) = mw.new_window(None, Some(&sid)) {
+                        mw.show_error(&e)
+                    }
+                },
+            );
+            if self.api().is_some() {
+                let mw = self.clone();
+                let sid = id.to_string();
+                menu.add(
+                    "edit-copy-symbolic",
+                    l.t("Создать ветку", "Branch chat", "Chat verzweigen"),
+                    move || mw.edit_chat(&sid, "branch", json!({})),
+                );
+                let mw = self.clone();
+                let sid = id.to_string();
+                menu.add(
+                    "folder-open-symbolic",
+                    l.t(
+                        "Переместить в проект",
+                        "Move to project",
+                        "In Projekt verschieben",
+                    ),
+                    move || desktop::choose_workspace(&mw, &sid),
+                );
+                let mw = self.clone();
+                let sid = id.to_string();
+                let unread = !chat.unread;
+                menu.add(
+                    if unread {
+                        "mail-unread-symbolic"
+                    } else {
+                        "mail-read-symbolic"
+                    },
+                    if unread {
+                        l.t(
+                            "Отметить непрочитанным",
+                            "Mark unread",
+                            "Als ungelesen markieren",
+                        )
+                    } else {
+                        l.t("Отметить прочитанным", "Mark read", "Als gelesen markieren")
+                    },
+                    move || mw.edit_chat(&sid, "read", json!({"unread":unread})),
+                );
+                let mw = self.clone();
+                let sid = id.to_string();
+                let archive = !chat.archived;
+                menu.add(
+                    "folder-symbolic",
+                    if archive {
+                        l.t("В архив", "Archive", "Archivieren")
+                    } else {
+                        l.t("Вернуть из архива", "Unarchive", "Wiederherstellen")
+                    },
+                    move || {
+                        mw.edit_chat(
+                            &sid,
+                            "archive",
+                            if archive {
+                                json!({"archived":true,"pinned":false})
+                            } else {
+                                json!({"archived":false})
+                            },
+                        )
+                    },
+                );
+            }
+            let mw = self.clone();
+            let sid = id.to_string();
+            menu.add(
+                "edit-copy-symbolic",
+                l.t(
+                    "Копировать ID чата",
+                    "Copy session ID",
+                    "Sitzungs-ID kopieren",
+                ),
+                move || mw.window.clipboard().set_text(&sid),
+            );
+            if point.is_none() {
+                let b = self.inner.artifacts_btn.downgrade();
+                menu.add(
+                    "document-save-symbolic",
+                    l.t("Экспорт чата", "Export chat", "Chat exportieren"),
+                    move || {
+                        if let Some(b) = b.upgrade() {
+                            b.emit_clicked()
+                        }
+                    },
+                );
+            }
+            menu.divider();
+            let mw = self.clone();
+            let sid = id.to_string();
+            let title = chat.title;
+            menu.add("user-trash-symbolic", tr(l, "delete"), move || {
+                mw.delete_chat(&sid, &title)
+            });
+        }
+        let scroll = gtk4::ScrolledWindow::builder()
+            .child(&menu.body)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height((self.window.height() - 100).max(190))
+            .min_content_width(250)
+            .build();
+        menu.popup.set_child(Some(&scroll));
+        menu.popup.popup();
+    }
+    pub(super) fn is_pinned(&self, sid: &str) -> bool {
+        let st = self.state().borrow();
+        let h = &st.config.hermes;
+        h.pins
+            .get(&h.active_instance_id)
+            .is_some_and(|pins| pins.iter().any(|id| id == sid))
+            || st.sessions.iter().any(|c| c.stored_id == sid && c.pinned)
+    }
+    pub(super) fn pin_chat(&self, sid: &str, pin: bool) {
+        if self.api().is_some() {
+            self.edit_chat(sid, "pin", json!({"pinned":pin}));
+        } else {
+            self.local_pin(sid, pin)
+        }
+    }
+    fn local_pin(&self, sid: &str, pin: bool) {
+        let mut st = self.state().borrow_mut();
+        let h = &mut st.config.hermes;
+        let pins = h.pins.entry(h.active_instance_id.clone()).or_default();
+        pins.retain(|v| v != sid);
+        if pin {
+            pins.push(sid.to_string())
+        }
+        let res = st.config.save();
+        drop(st);
+        if let Err(e) = res {
+            self.show_error(&e)
+        }
+        self.refresh_sessions();
+    }
+    pub(in crate::ui) fn edit_chat(&self, sid: &str, op: &'static str, params: Value) {
+        let Some(api) = self.api() else { return };
+        let sid = sid.to_string();
+        let mw = self.clone();
+        let focus = self.active_id();
+        glib::spawn_future_local(async move {
+            let result = api.edit_session(&sid, op, params.clone()).await;
+            if !mw.owns(&api) {
+                return;
+            }
+            match result {
+                Err(e) => mw.show_error(&e),
+                Ok(v) => {
+                    if op == "branch" && mw.active_id() == focus {
+                        if let Some(id) = v["branched_session_id"]
+                            .as_str()
+                            .or_else(|| v["child_session_id"].as_str())
+                        {
+                            mw.resume_from(&api, id);
+                        }
+                    }
+                    if op == "pin" || (op == "archive" && params["archived"] == true) {
+                        mw.local_pin(&sid, false);
+                    }
+                    if let Some(row) = mw
+                        .state()
+                        .borrow_mut()
+                        .sessions
+                        .iter_mut()
+                        .find(|r| r.stored_id == sid)
+                    {
+                        if let Some(b) = params["pinned"].as_bool() {
+                            row.pinned = b
+                        }
+                        if let Some(b) = params["archived"].as_bool() {
+                            row.archived = b
+                        }
+                        if let Some(b) = params["unread"].as_bool() {
+                            row.unread = b
+                        }
+                    }
+                    mw.refresh_sessions();
+                    mw.reload_history();
+                }
+            }
+        });
+    }
+    pub(in crate::ui) fn owns(&self, api: &Api) -> bool {
+        self.api()
+            .is_some_and(|current| current.same_connection(api))
+    }
+    fn delete_chat(&self, sid: &str, title: &str) {
+        let l = self.lang();
+        let alert = adw::AlertDialog::new(
+            Some(l.t("Удалить чат?", "Delete chat?", "Chat löschen?")),
+            Some(&format!(
+                "{}\n{}",
+                title,
+                l.t(
+                    "Эту историю нельзя восстановить.",
+                    "This history cannot be recovered.",
+                    "Der Verlauf kann nicht wiederhergestellt werden."
+                )
+            )),
+        );
+        alert.add_responses(&[("cancel", tr(l, "cancel")), ("delete", tr(l, "delete"))]);
+        alert.set_default_response(Some("cancel"));
+        alert.set_close_response("cancel");
+        alert.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        let sid = sid.to_owned();
+        let mw = self.clone();
+        let api = self.api();
+        let instance = mw.state().borrow().config.hermes.active_instance_id.clone();
+        alert.connect_response(Some("delete"), move |_, _| {
+            if api.as_ref().is_some_and(|api| !mw.owns(api))
+                || instance != mw.state().borrow().config.hermes.active_instance_id
+            {
+                return;
+            }
+            let live_id = mw
+                .state()
+                .borrow()
+                .live_sessions
+                .values()
+                .find(|s| s.stored_id == sid)
+                .map(|s| s.live_id.clone());
+            let _ = mw.inner.ui_tx.try_send(UiCommand::DeleteSession {
+                stored_id: sid.clone(),
+                live_id,
+            });
+        });
+        alert.present(Some(&self.window));
+    }
+}
