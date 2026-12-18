@@ -189,6 +189,7 @@ impl SpotlightWindow {
             inner: inner.clone(),
         };
         sp.connect_signals();
+        sp.update_send_button();
         sp
     }
 
@@ -222,14 +223,8 @@ impl SpotlightWindow {
         });
 
         let sp_changed = self.clone();
-        self.inner.entry.connect_changed(move |entry| {
-            let has_text = !entry.text().trim().is_empty();
-            sp_changed.inner.send_btn.set_sensitive(has_text);
-            if has_text {
-                sp_changed.inner.send_btn.add_css_class("suggested-action");
-            } else {
-                sp_changed.inner.send_btn.remove_css_class("suggested-action");
-            }
+        self.inner.entry.connect_changed(move |_| {
+            sp_changed.update_send_button();
         });
 
         let sp_send = self.clone();
@@ -351,9 +346,69 @@ impl SpotlightWindow {
         main_win.present();
     }
 
+    fn update_send_button(&self) {
+        let generating = self.is_generating();
+        let has_text = !self.inner.entry.text().trim().is_empty();
+        let btn = &self.inner.send_btn;
+        btn.remove_css_class("suggested-action");
+        btn.remove_css_class("destructive-action");
+        if generating && has_text {
+            btn.set_icon_name("go-up-symbolic");
+            btn.set_tooltip_text(Some("Отправить без прерывания"));
+            btn.add_css_class("suggested-action");
+            btn.set_sensitive(true);
+        } else if generating {
+            btn.set_icon_name("media-playback-stop-symbolic");
+            btn.set_tooltip_text(Some("Остановить"));
+            btn.add_css_class("destructive-action");
+            btn.set_sensitive(true);
+        } else {
+            btn.set_icon_name("go-up-symbolic");
+            btn.set_tooltip_text(Some("Отправить (Enter)"));
+            if has_text {
+                btn.add_css_class("suggested-action");
+            }
+            btn.set_sensitive(has_text);
+        }
+    }
+
     fn submit_prompt(&self) {
         let text = self.inner.entry.text().to_string();
         if text.trim().is_empty() {
+            if self.is_generating() {
+                self.interrupt();
+            }
+            return;
+        }
+        if self.is_generating() {
+            // Mid-turn input steers the running answer, just like the main
+            // composer. Only available once the spotlight session exists.
+            let sid = self.inner.state.borrow().spotlight_session_id.clone();
+            let Some(live_id) = sid else {
+                return;
+            };
+            self.inner.entry.set_text("");
+            {
+                let mut st = self.inner.state.borrow_mut();
+                if let Some(sess) = st.live_sessions.get_mut(&live_id) {
+                    sess.messages.push(ChatMessage {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        role: MessageRole::User,
+                        text: text.clone(),
+                        thinking: String::new(),
+                        thinking_duration_s: None,
+                        tools: Vec::new(),
+                        attachments: Vec::new(),
+                        approvals: Vec::new(),
+                        is_streaming: false,
+                    });
+                }
+            }
+            self.refresh_response();
+            let _ = self.inner.ui_tx.send_blocking(UiCommand::SteerSession {
+                live_session_id: live_id,
+                text,
+            });
             return;
         }
 
@@ -403,13 +458,13 @@ impl SpotlightWindow {
         // user only sees Spotlight blink away instead of the Thinking state.
         self.window.present();
         self.inner.entry.set_sensitive(true);
-        self.inner.send_btn.set_sensitive(!self.inner.entry.text().trim().is_empty());
         self.inner.entry.grab_focus();
         if let Some(text) = self.inner.pending_prompt_on_capture.borrow_mut().take() {
             let atts = att.into_iter().collect();
             self.dispatch_prompt(text, atts);
         }
         *self.inner.capturing_screenshot.borrow_mut() = false;
+        self.update_send_button();
     }
 
     fn dispatch_prompt(&self, text: String, atts: Vec<Attachment>) {
@@ -506,11 +561,15 @@ impl SpotlightWindow {
                 self.inner.status_lbl.remove_css_class("thinking-pulse");
                 self.inner.card.remove_css_class("spotlight-generating");
             }
+            drop(st);
+            self.update_send_button();
             return;
         };
         let Some(sess) = st.live_sessions.get(sid) else {
             self.inner.status_revealer.set_reveal_child(false);
             self.inner.spinner.stop();
+            drop(st);
+            self.update_send_button();
             return;
         };
 
@@ -536,6 +595,8 @@ impl SpotlightWindow {
                 self.inner.spinner.start();
             }
         }
+        drop(st);
+        self.update_send_button();
     }
 
     fn append_user_bubble(&self, user_msg: &ChatMessage) {
