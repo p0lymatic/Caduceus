@@ -23,8 +23,10 @@ pub struct SpotlightWindow {
 struct SpotlightInner {
     state: Rc<RefCell<AppState>>,
     ui_tx: async_channel::Sender<UiCommand>,
+    card: gtk4::Box,
     status_dot: gtk4::Box,
     entry: gtk4::Entry,
+    send_btn: gtk4::Button,
     screenshot_toggle: gtk4::ToggleButton,
     open_main_btn: gtk4::Button,
     status_revealer: gtk4::Revealer,
@@ -56,7 +58,6 @@ impl SpotlightWindow {
             .decorated(false)
             .resizable(false)
             .default_width(width)
-            .default_height(max_height)
             .css_classes(["transparent-window"])
             .build();
 
@@ -92,6 +93,13 @@ impl SpotlightWindow {
             .css_classes(["spotlight-entry"])
             .build();
 
+        let send_btn = gtk4::Button::builder()
+            .icon_name("go-up-symbolic")
+            .tooltip_text("Отправить (Enter)")
+            .css_classes(["flat", "circular", "spotlight-send-btn"])
+            .sensitive(false)
+            .build();
+
         let screenshot_toggle = gtk4::ToggleButton::builder()
             .icon_name("camera-photo-symbolic")
             .tooltip_text("Скриншот")
@@ -107,6 +115,7 @@ impl SpotlightWindow {
 
         input_row.append(&status_dot);
         input_row.append(&entry);
+        input_row.append(&send_btn);
         input_row.append(&screenshot_toggle);
         input_row.append(&open_main_btn);
         card.append(&input_row);
@@ -156,8 +165,10 @@ impl SpotlightWindow {
         let inner = Rc::new(SpotlightInner {
             state,
             ui_tx,
+            card: card.clone(),
             status_dot,
             entry,
+            send_btn,
             screenshot_toggle,
             open_main_btn,
             status_revealer,
@@ -207,6 +218,22 @@ impl SpotlightWindow {
         let sp_enter = self.clone();
         self.inner.entry.connect_activate(move |_| {
             sp_enter.submit_prompt();
+        });
+
+        let sp_changed = self.clone();
+        self.inner.entry.connect_changed(move |entry| {
+            let has_text = !entry.text().trim().is_empty();
+            sp_changed.inner.send_btn.set_sensitive(has_text);
+            if has_text {
+                sp_changed.inner.send_btn.add_css_class("suggested-action");
+            } else {
+                sp_changed.inner.send_btn.remove_css_class("suggested-action");
+            }
+        });
+
+        let sp_send = self.clone();
+        self.inner.send_btn.connect_clicked(move |_| {
+            sp_send.submit_prompt();
         });
 
         let sp_toggle = self.clone();
@@ -278,7 +305,15 @@ impl SpotlightWindow {
     }
 
     fn is_generating(&self) -> bool {
+        if *self.inner.capturing_screenshot.borrow()
+            || self.inner.pending_prompt_on_capture.borrow().is_some()
+        {
+            return true;
+        }
         let st = self.inner.state.borrow();
+        if st.pending_spotlight_user_msg.is_some() {
+            return true;
+        }
         if let Some(sid) = &st.spotlight_session_id {
             if let Some(sess) = st.live_sessions.get(sid) {
                 return sess.is_generating;
@@ -325,6 +360,8 @@ impl SpotlightWindow {
         if with_shot {
             *self.inner.pending_prompt_on_capture.borrow_mut() = Some(text);
             *self.inner.capturing_screenshot.borrow_mut() = true;
+            self.inner.entry.set_sensitive(false);
+            self.inner.send_btn.set_sensitive(false);
             let (max_w, quality, hide) = {
                 let st = self.inner.state.borrow();
                 (
@@ -360,13 +397,18 @@ impl SpotlightWindow {
     }
 
     pub fn complete_captured_prompt(&self, att: Option<Attachment>) {
-        *self.inner.capturing_screenshot.borrow_mut() = false;
+        // Keep the `capturing` guard active until after we present and start
+        // the turn, otherwise the focus change can hide the window and the
+        // user only sees Spotlight blink away instead of the Thinking state.
         self.window.present();
+        self.inner.entry.set_sensitive(true);
+        self.inner.send_btn.set_sensitive(!self.inner.entry.text().trim().is_empty());
         self.inner.entry.grab_focus();
         if let Some(text) = self.inner.pending_prompt_on_capture.borrow_mut().take() {
             let atts = att.into_iter().collect();
             self.dispatch_prompt(text, atts);
         }
+        *self.inner.capturing_screenshot.borrow_mut() = false;
     }
 
     fn dispatch_prompt(&self, text: String, atts: Vec<Attachment>) {
@@ -375,22 +417,28 @@ impl SpotlightWindow {
         let live_id = {
             let mut st = self.inner.state.borrow_mut();
             let lid = st.spotlight_session_id.clone();
+            let user_msg = ChatMessage {
+                id: uuid::Uuid::new_v4().to_string(),
+                role: MessageRole::User,
+                text: text.clone(),
+                thinking: String::new(),
+                thinking_duration_s: None,
+                tools: Vec::new(),
+                attachments: atts.clone(),
+                approvals: Vec::new(),
+                is_streaming: false,
+            };
             if let Some(ref id) = lid {
                 if let Some(sess) = st.live_sessions.get_mut(id) {
-                    sess.messages.push(ChatMessage {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        role: MessageRole::User,
-                        text: text.clone(),
-                        thinking: String::new(),
-                        thinking_duration_s: None,
-                        tools: Vec::new(),
-                        attachments: atts.clone(),
-                        approvals: Vec::new(),
-                        is_streaming: false,
-                    });
+                    sess.messages.push(user_msg);
                     sess.is_generating = true;
                     sess.agent_status = AgentStatus::Thinking;
+                    sess.turn_started_at = Some(std::time::Instant::now());
                 }
+            } else {
+                // New spotlight session: seed the bubble so SessionCreated
+                // can show it immediately while Hermes starts the turn.
+                st.pending_spotlight_user_msg = Some(user_msg);
             }
             lid
         };
@@ -442,8 +490,21 @@ impl SpotlightWindow {
     pub fn refresh_status_only(&self) {
         let st = self.inner.state.borrow();
         let Some(sid) = &st.spotlight_session_id else {
-            self.inner.status_revealer.set_reveal_child(false);
-            self.inner.spinner.stop();
+            // A new spotlight turn is still waiting for `session.create`;
+            // show the Thinking state right away so sending a screenshot
+            // transitions into the answer instead of blinking shut.
+            if st.pending_spotlight_user_msg.is_some() {
+                self.inner.status_lbl.set_label("Thinking...");
+                self.inner.status_lbl.add_css_class("thinking-pulse");
+                self.inner.card.add_css_class("spotlight-generating");
+                self.inner.status_revealer.set_reveal_child(true);
+                self.inner.spinner.start();
+            } else {
+                self.inner.status_revealer.set_reveal_child(false);
+                self.inner.spinner.stop();
+                self.inner.status_lbl.remove_css_class("thinking-pulse");
+                self.inner.card.remove_css_class("spotlight-generating");
+            }
             return;
         };
         let Some(sess) = st.live_sessions.get(sid) else {
@@ -456,18 +517,65 @@ impl SpotlightWindow {
             AgentStatus::Idle => {
                 self.inner.status_revealer.set_reveal_child(false);
                 self.inner.spinner.stop();
+                self.inner.status_lbl.remove_css_class("thinking-pulse");
+                self.inner.card.remove_css_class("spotlight-generating");
             }
             AgentStatus::Thinking => {
-                self.inner.status_lbl.set_label("Thinking");
+                self.inner.status_lbl.set_label("Thinking...");
+                self.inner.status_lbl.add_css_class("thinking-pulse");
+                self.inner.card.add_css_class("spotlight-generating");
                 self.inner.status_revealer.set_reveal_child(true);
                 self.inner.spinner.start();
             }
             AgentStatus::Tool(name) => {
                 self.inner.status_lbl.set_label(&format!("Using: {name}"));
+                self.inner.status_lbl.add_css_class("thinking-pulse");
+                self.inner.card.add_css_class("spotlight-generating");
                 self.inner.status_revealer.set_reveal_child(true);
                 self.inner.spinner.start();
             }
         }
+    }
+
+    fn append_user_bubble(&self, user_msg: &ChatMessage) {
+        let bubble = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(6)
+            .halign(gtk4::Align::End)
+            .css_classes(["user-bubble", "spotlight-user-bubble"])
+            .build();
+        if !user_msg.attachments.is_empty() {
+            let att_row = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(6)
+                .build();
+            for att in &user_msg.attachments {
+                if att.is_image {
+                    let gbytes = glib::Bytes::from(&att.raw_bytes);
+                    if let Ok(tex) = gdk::Texture::from_bytes(&gbytes) {
+                        let pic = gtk4::Picture::for_paintable(&tex);
+                        pic.set_size_request(96, 72);
+                        pic.set_can_shrink(true);
+                        att_row.append(&pic);
+                    }
+                } else {
+                    att_row.append(&gtk4::Label::new(Some(&att.name)));
+                }
+            }
+            bubble.append(&att_row);
+        }
+        if !user_msg.text.trim().is_empty() {
+            bubble.append(
+                &gtk4::Label::builder()
+                    .label(&user_msg.text)
+                    .wrap(true)
+                    .wrap_mode(gtk4::pango::WrapMode::WordChar)
+                    .selectable(true)
+                    .xalign(0.0)
+                    .build(),
+            );
+        }
+        self.inner.response_box.append(&bubble);
     }
 
     pub fn refresh_response(&self) {
@@ -480,8 +588,16 @@ impl SpotlightWindow {
 
         let st = self.inner.state.borrow();
         let Some(sid) = st.spotlight_session_id.clone() else {
-            self.inner.response_revealer.set_reveal_child(false);
-            self.inner.open_main_btn.set_visible(false);
+            // Optimistically render the pending user bubble while the
+            // spotlight session is being created.
+            if let Some(pending) = st.pending_spotlight_user_msg.as_ref() {
+                self.inner.open_main_btn.set_visible(false);
+                self.inner.response_revealer.set_reveal_child(true);
+                self.append_user_bubble(pending);
+            } else {
+                self.inner.response_revealer.set_reveal_child(false);
+                self.inner.open_main_btn.set_visible(false);
+            }
             return;
         };
         let Some(sess) = st.live_sessions.get(&sid) else {
@@ -494,12 +610,28 @@ impl SpotlightWindow {
         self.inner.open_main_btn.set_visible(has_content);
         self.inner.response_revealer.set_reveal_child(has_content);
 
-        if let Some(last_assistant) = sess
+        let last_user_idx = sess
             .messages
             .iter()
-            .rev()
-            .find(|m| m.role == MessageRole::Assistant)
-        {
+            .rposition(|m| m.role == MessageRole::User);
+
+        if let Some(ui) = last_user_idx {
+            self.append_user_bubble(&sess.messages[ui]);
+        }
+
+        let last_assistant = match last_user_idx {
+            Some(ui) => sess.messages[ui + 1..]
+                .iter()
+                .rev()
+                .find(|m| m.role == MessageRole::Assistant),
+            None => sess
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.role == MessageRole::Assistant),
+        };
+
+        if let Some(last_assistant) = last_assistant {
             let msg_key = format!("{sid}:{}", last_assistant.id);
             if !last_assistant.thinking.trim().is_empty() {
                 let think_key = format!("{msg_key}:thinking");
@@ -586,13 +718,15 @@ impl SpotlightWindow {
                 }
             }
 
-            let md_box = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Vertical)
-                .spacing(6)
-                .css_classes(["assistant-text-body"])
-                .build();
-            render_markdown_into(&md_box, &last_assistant.text);
-            box_ref.append(&md_box);
+            if !last_assistant.text.trim().is_empty() {
+                let md_box = gtk4::Box::builder()
+                    .orientation(gtk4::Orientation::Vertical)
+                    .spacing(6)
+                    .css_classes(["assistant-text-body", "spotlight-assistant"])
+                    .build();
+                render_markdown_into(&md_box, &last_assistant.text);
+                box_ref.append(&md_box);
+            }
         }
 
         let scroll = self.inner.response_scroll.clone();

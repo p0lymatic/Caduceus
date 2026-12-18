@@ -404,7 +404,31 @@ window.background.transparent-window,
     border-radius: 14px;
     box-shadow: 0 10px 32px rgba(0, 0, 0, 0.40);
     margin: 12px;
-    transition: box-shadow 220ms ease;
+    transition: box-shadow 220ms ease, border-color 220ms ease;
+}
+
+.spotlight-card.spotlight-generating {
+    border-color: alpha(@accent_bg_color, 0.55);
+    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.40), 0 0 0 1px alpha(@accent_bg_color, 0.18);
+}
+
+.spotlight-user-bubble {
+    padding: 8px 12px;
+}
+
+.spotlight-assistant {
+    margin-left: 2px;
+    margin-right: 2px;
+}
+
+.thinking-pulse {
+    animation: thinking-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes thinking-pulse {
+    0% { opacity: 0.95; }
+    50% { opacity: 0.42; }
+    100% { opacity: 0.95; }
 }
 
 .spotlight-input-row {
@@ -416,6 +440,14 @@ window.background.transparent-window,
     border: none;
     box-shadow: none;
     font-size: 1.05em;
+}
+
+.spotlight-send-btn {
+    transition: opacity 160ms ease, background-color 160ms ease;
+}
+
+.spotlight-send-btn:disabled {
+    opacity: 0.35;
 }
 
 .spotlight-status-row {
