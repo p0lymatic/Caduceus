@@ -2,6 +2,7 @@
 //! retains identity, not another copy of large arguments or tool output.
 use super::*;
 use crate::{desktop_api::enc, state::AppState};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Weak;
 
 #[derive(Clone, Copy)]
@@ -10,8 +11,48 @@ pub(in crate::ui) enum ToolSurface {
     Spotlight,
 }
 
+#[derive(Clone, Hash, Eq, PartialEq)]
+pub(super) struct ToolOwner {
+    instance: String,
+    profile: String,
+    endpoint_tag: u64,
+}
+
+impl ToolOwner {
+    pub fn from_state(state: &AppState) -> Self {
+        let config = &state.config.hermes;
+        let instance = config
+            .instances
+            .iter()
+            .find(|i| i.id == config.active_instance_id);
+        let profile = state
+            .desktop_api
+            .as_ref()
+            .map(|api| api.profile.as_str())
+            .or_else(|| instance.map(|i| i.profile.as_str()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default");
+        // Host identity stays internal: never include a gateway URL, query,
+        // or token in the GTK name exposed to accessibility tools.
+        let url = instance
+            .map(|i| i.ws_url.as_str())
+            .unwrap_or(&config.ws_url);
+        let mut endpoint = DefaultHasher::new();
+        reqwest::Url::parse(url)
+            .ok()
+            .map(|u| u.origin().ascii_serialization())
+            .hash(&mut endpoint);
+        Self {
+            instance: config.active_instance_id.clone(),
+            profile: profile.into(),
+            endpoint_tag: endpoint.finish(),
+        }
+    }
+}
+
 pub(in crate::ui) struct ToolSource {
     state: Weak<RefCell<AppState>>,
+    owner: ToolOwner,
     surface: ToolSurface,
     session: String,
     message: String,
@@ -30,6 +71,7 @@ impl ToolSource {
     ) -> Self {
         Self {
             state: Rc::downgrade(state),
+            owner: ToolOwner::from_state(&state.borrow()),
             surface,
             session: session.into(),
             message: message.into(),
@@ -40,7 +82,10 @@ impl ToolSource {
 
     pub(super) fn key(&self) -> String {
         format!(
-            "tool-{}:{}:{}:{}",
+            "tool-{}:{}:{:016x}:{}:{}:{}:{}",
+            enc(&self.owner.instance),
+            enc(&self.owner.profile),
+            self.owner.endpoint_tag,
             enc(&self.session),
             enc(&self.message),
             self.index,
@@ -51,6 +96,9 @@ impl ToolSource {
     fn with_current_tool<R>(&self, f: impl FnOnce(&ToolCallItem) -> R) -> Option<R> {
         let state = self.state.upgrade()?;
         let state = state.try_borrow().ok()?;
+        if self.owner != ToolOwner::from_state(&state) {
+            return None;
+        }
         let active = match self.surface {
             ToolSurface::Chat => state.main_session_id.as_deref(),
             ToolSurface::Spotlight => state.spotlight_session_id.as_deref(),
@@ -93,6 +141,25 @@ impl ToolSurface {
                 height: 82,
             },
         }
+    }
+}
+
+/// Only hash bytes which can influence the bounded preview. A duplicate
+/// completion with changed display text may need to refresh an expanded
+/// card even when its status and duration didn't change.
+pub(super) fn fingerprint_tool(tool: &ToolCallItem, digest: &mut impl Hasher) {
+    tool.tool_id.hash(digest);
+    let mut prefix = |text: &str| {
+        text.len().hash(digest);
+        let sample = ToolSurface::Chat.budget().bytes + 32;
+        text.as_bytes()[..text.len().min(sample)].hash(digest);
+    };
+    prefix(&tool.name);
+    prefix(&tool.args_text);
+    if let Some(output) = &tool.result_text {
+        prefix(output);
+    } else {
+        0x3271u16.hash(digest);
     }
 }
 
@@ -377,6 +444,56 @@ impl Drop for CopyTest {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identical_tool_ids_do_not_transfer_across_profiles_or_hosts() {
+        use crate::config::{Config, HermesInstance};
+        use crate::state::{ChatMessage, MessageRole, SessionState};
+        let state = Rc::new(RefCell::new(AppState::new(Config::default())));
+        {
+            let mut s = state.borrow_mut();
+            s.config.hermes.active_instance_id = "fixture".into();
+            s.config.hermes.instances = vec![HermesInstance {
+                id: "fixture".into(),
+                ws_url: "ws://127.0.0.1:1111/api/ws".into(),
+                profile: "first".into(),
+                ..Default::default()
+            }];
+            let mut msg = ChatMessage::plain("msg".into(), MessageRole::Assistant, String::new());
+            msg.tools.push(ToolCallItem {
+                tool_id: "call".into(),
+                name: "fixture tool".into(),
+                args_text: "display".into(),
+                result_text: None,
+                duration_s: None,
+                status: ToolStatus::Running,
+            });
+            s.main_session_id = Some("session".into());
+            s.live_sessions.insert(
+                "session".into(),
+                SessionState {
+                    messages: vec![msg],
+                    ..Default::default()
+                },
+            );
+        }
+        let source = || ToolSource::new(&state, ToolSurface::Chat, "session", "msg", 0, "call");
+        let first = source();
+        assert_eq!(
+            first.with_current_tool(|t| t.args_text.clone()).as_deref(),
+            Some("display")
+        );
+        state.borrow_mut().config.hermes.instances[0].profile = "second".into();
+        let second = source();
+        assert_ne!(first.key(), second.key());
+        assert!(first.with_current_tool(|_| ()).is_none());
+        state.borrow_mut().config.hermes.instances[0].ws_url =
+            "ws://127.0.0.1:2222/api/ws?token=fixture-only".into();
+        let third = source();
+        assert_ne!(second.key(), third.key());
+        assert!(!third.key().contains("fixture-only"));
+        assert!(second.with_current_tool(|_| ()).is_none());
+    }
+
     #[test]
     fn budgets_protect_utf8_bytes_lines_and_extra_long_single_lines() {
         let limits = Budget {

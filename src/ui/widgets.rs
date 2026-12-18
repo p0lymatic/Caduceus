@@ -11,6 +11,13 @@ mod tool_details;
 #[cfg(test)]
 pub(super) use tool_details::CopyTest as ToolCopyTest;
 pub(super) use tool_details::{ToolSource, ToolSurface};
+pub(super) fn tool_signature(state: &crate::state::AppState, digest: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    tool_details::ToolOwner::from_state(state).hash(digest);
+}
+pub(super) fn tool_fingerprint(tool: &ToolCallItem, digest: &mut impl std::hash::Hasher) {
+    tool_details::fingerprint_tool(tool, digest);
+}
 
 pub type ExpandedCards = Rc<RefCell<HashSet<String>>>;
 
@@ -248,19 +255,7 @@ pub(super) fn build_tool_card(
             rev.set_child(None::<&gtk4::Widget>);
         }
     });
-    let keys = gtk4::EventControllerKey::new();
-    keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-    let (header, rev) = (header.downgrade(), rev.downgrade());
-    keys.connect_key_pressed(move |_, key, _, _| {
-        if key == gdk::Key::Escape && rev.upgrade().is_some_and(|r| r.reveals_child()) {
-            if let Some(header) = header.upgrade() {
-                header.emit_clicked();
-                return glib::Propagation::Stop;
-            }
-        }
-        glib::Propagation::Proceed
-    });
-    card.add_controller(keys);
+
     card
 }
 
@@ -273,28 +268,11 @@ pub(super) struct ToolFocus {
 
 impl ToolFocus {
     pub fn capture(container: &impl IsA<gtk4::Widget>) -> Option<Self> {
-        let widget = container.root()?.focus()?;
-        if !widget.is_ancestor(container) {
-            return None;
-        }
-        let mut action = "tool-disclosure";
-        let mut node = Some(widget);
-        while let Some(w) = node {
-            if w.has_css_class("tool-call-card") {
-                return Some(Self {
-                    key: w.widget_name(),
-                    action,
-                });
-            }
-            if w.has_css_class("tool-copy-input") {
-                action = "tool-copy-input";
-            }
-            if w.has_css_class("tool-copy-output") {
-                action = "tool-copy-output";
-            }
-            node = w.parent();
-        }
-        None
+        let (card, action) = focused_tool(container)?;
+        Some(Self {
+            key: card.widget_name(),
+            action,
+        })
     }
 
     pub fn restore(&self, container: &impl IsA<gtk4::Widget>) {
@@ -323,6 +301,48 @@ impl ToolFocus {
                 action.grab_focus();
             }
         }
+    }
+}
+
+fn focused_tool(container: &impl IsA<gtk4::Widget>) -> Option<(gtk4::Widget, &'static str)> {
+    let widget = container.root()?.focus()?;
+    if !widget.is_ancestor(container) {
+        return None;
+    }
+    let mut action = "tool-disclosure";
+    let mut node = Some(widget);
+    while let Some(w) = node {
+        if w.has_css_class("tool-call-card") {
+            return Some((w, action));
+        }
+        if w.has_css_class("tool-copy-input") {
+            action = "tool-copy-input";
+        }
+        if w.has_css_class("tool-copy-output") {
+            action = "tool-copy-output";
+        }
+        node = w.parent();
+    }
+    None
+}
+
+/// Called by the window capture controller before any interrupt/dismiss
+/// shortcut. Escape outside an open, focused card keeps its old meaning.
+pub(super) fn collapse_focused_tool(container: &impl IsA<gtk4::Widget>) -> bool {
+    let Some((card, _)) = focused_tool(container) else {
+        return false;
+    };
+    let (Some(header), Some(revealer)) = (
+        card.first_child().and_downcast::<gtk4::Button>(),
+        card.last_child().and_downcast::<gtk4::Revealer>(),
+    ) else {
+        return false;
+    };
+    if revealer.reveals_child() {
+        header.emit_clicked();
+        true
+    } else {
+        false
     }
 }
 

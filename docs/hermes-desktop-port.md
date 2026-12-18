@@ -129,8 +129,9 @@ activation, not just the visible excerpt. Hermes can send a summary or redact
 part of a result before it reaches the app; the client neither claims to
 recreate that material nor fetches any further payload. Copy preserves the
 received text itself; previews show controls visibly without changing the
-clipboard. The card does not read the clipboard. Escape closes an open card
-and returns focus to its header.
+clipboard. The card does not read the clipboard. Escape inside a focused
+open card returns to its header before any window-level stop or dismiss
+shortcut. Disclosure state does not carry over to another host or profile.
 
 ## Reproducing coverage
 

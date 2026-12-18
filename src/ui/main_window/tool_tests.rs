@@ -174,7 +174,27 @@ impl MainWindow {
         // A detached button cannot write even if its old widget is held alive.
         copy_in.emit_clicked();
         assert_eq!(copied.take(), [input.clone(), output.clone()]);
-        let keys = completed.observe_controllers();
+        // A replay can replace just the received text with the same status,
+        // duration and length. The visible excerpt and copied text must agree.
+        let revised = output.replacen("literal", "changed", 1);
+        assert_eq!(output.len(), revised.len());
+        dispatch(
+            "tool.complete",
+            json!({
+                "tool_id":"tool-fixture","name":"fixture read","duration_s":1.1,
+                "result_text":revised,"result":{"error":"same fixture status"}
+            }),
+        );
+        settle().await;
+        let completed = get_card();
+        assert!(preview(&completed)[1]
+            .text()
+            .contains("changed <a>value</a>"));
+        let out = action(&completed, "tool-copy-output");
+        assert!(out.grab_focus());
+        out.emit_clicked();
+        assert_eq!(copied.take(), [revised]);
+        let keys = self.window.observe_controllers();
         let key = (0..keys.n_items())
             .find_map(|i| keys.item(i).and_downcast::<gtk4::EventControllerKey>())
             .unwrap();

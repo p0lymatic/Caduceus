@@ -21,8 +21,9 @@ use crate::ui::skills;
 use crate::ui::tools;
 use crate::ui::welcome;
 use crate::ui::widgets::{
-    attachment_thumbnail, build_thinking_card_with_label, build_tool_card, new_expanded_cards,
-    ExpandedCards, ToolFocus, ToolSource, ToolSurface,
+    attachment_thumbnail, build_thinking_card_with_label, build_tool_card, collapse_focused_tool,
+    new_expanded_cards, tool_fingerprint, tool_signature, ExpandedCards, ToolFocus, ToolSource,
+    ToolSurface,
 };
 use base64::Engine;
 use chrono::{DateTime, Local, TimeZone};
@@ -1002,6 +1003,9 @@ impl MainWindow {
             if m.inner.shell.is_collapsed() && m.inner.shell.shows_sidebar() {
                 m.inner.shell.set_show_sidebar(false);
                 m.inner.toggle_sidebar_btn.grab_focus();
+                return glib::Propagation::Stop;
+            }
+            if collapse_focused_tool(&m.inner.messages_box) {
                 return glib::Propagation::Stop;
             }
             if m.inner.opening.get().is_some() {
@@ -2879,6 +2883,7 @@ impl MainWindow {
             use std::hash::{DefaultHasher, Hash, Hasher};
             let mut content = DefaultHasher::new();
             sess.prompts.hash(&mut content);
+            tool_signature(&st, &mut content);
             for m in &sess.messages {
                 m.text.hash(&mut content);
                 m.thinking.hash(&mut content);
@@ -2894,6 +2899,7 @@ impl MainWindow {
                 ));
                 for t in &m.tools {
                     h.push_str(&format!("{:?}{}", t.status, t.duration_s.unwrap_or(-1.0)));
+                    tool_fingerprint(t, &mut content);
                 }
             }
             h.push_str(&format!("|{}", content.finish()));

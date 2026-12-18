@@ -12,8 +12,8 @@ use crate::state::{
 use crate::ui::main_window::MainWindow;
 use crate::ui::markdown::render_markdown_into;
 use crate::ui::widgets::{
-    attachment_thumbnail, build_thinking_card_with_label, build_tool_card, new_expanded_cards,
-    ExpandedCards, ToolFocus, ToolSource, ToolSurface,
+    attachment_thumbnail, build_thinking_card_with_label, build_tool_card, collapse_focused_tool,
+    new_expanded_cards, ExpandedCards, ToolFocus, ToolSource, ToolSurface,
 };
 use gtk4::gdk;
 use gtk4::glib;
@@ -551,6 +551,9 @@ impl SpotlightWindow {
                 return glib::Propagation::Stop;
             }
             if key == gdk::Key::Escape {
+                if collapse_focused_tool(&sp_key.inner.response_box) {
+                    return glib::Propagation::Stop;
+                }
                 if sp_key.is_generating() {
                     sp_key.interrupt();
                 } else {

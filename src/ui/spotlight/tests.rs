@@ -334,8 +334,32 @@ impl SpotlightWindow {
         assert!(output.is_mapped() && output.height() <= 84);
         assert!(button(&sp.window, "Копировать весь полученный вывод").is_mapped());
         shot(&sp.window, "spotlight-tool-preview");
-        disclosure.emit_clicked();
+        let copy_out = button(&sp.window, "Копировать весь полученный вывод");
+        assert!(copy_out.grab_focus());
+        st.borrow_mut()
+            .live_sessions
+            .get_mut("sample")
+            .unwrap()
+            .is_generating = true;
+        let keys = sp.window.observe_controllers();
+        let key = (0..keys.n_items())
+            .find_map(|i| keys.item(i).and_downcast::<gtk4::EventControllerKey>())
+            .unwrap();
+        use glib::translate::IntoGlib;
+        let escape = gdk::Key::Escape.into_glib();
+        assert!(key.emit_by_name::<bool>(
+            "key-pressed",
+            &[&escape, &0u32, &gdk::ModifierType::empty()]
+        ));
         settle().await;
+        assert!(sp.window.is_mapped() && !copy_out.is_mapped() && rx.try_recv().is_err());
+        assert!(gtk4::prelude::GtkWindowExt::focus(&sp.window)
+            .is_some_and(|w| w.has_css_class("tool-disclosure")));
+        st.borrow_mut()
+            .live_sessions
+            .get_mut("sample")
+            .unwrap()
+            .is_generating = false;
         sp.inner.look.borrow_mut().show_tools = was_shown;
         st.borrow_mut()
             .live_sessions
