@@ -1,3 +1,4 @@
+use crate::i18n::{ResolvedLang, tr};
 use crate::state::{ToolCallItem, ToolStatus};
 use gtk4::gdk;
 use gtk4::glib;
@@ -115,6 +116,7 @@ pub fn tool_icon_name(name: &str) -> &'static str {
 
 pub fn build_tool_card(
     tool: &ToolCallItem,
+    lang: ResolvedLang,
     key: &str,
     expanded: &ExpandedCards,
 ) -> gtk4::Box {
@@ -160,7 +162,7 @@ pub fn build_tool_card(
 
     if let Some(d) = tool.duration_s {
         let dur_lbl = gtk4::Label::builder()
-            .label(format!("{d:.1} с"))
+            .label(format!("{d:.1} {}", tr(lang, "seconds_short")))
             .css_classes(["dim-label", "caption"])
             .build();
         hbox.append(&dur_lbl);
@@ -253,11 +255,12 @@ pub fn build_tool_card(
 
 pub fn build_thinking_card(
     text: &str,
+    lang: ResolvedLang,
     duration_s: Option<f64>,
     key: &str,
     expanded: &ExpandedCards,
 ) -> gtk4::Box {
-    build_thinking_card_with_label(text, duration_s, key, expanded).0
+    build_thinking_card_with_label(text, lang, duration_s, key, expanded).0
 }
 
 /// Like `build_thinking_card`, but also returns the thinking text label so
@@ -265,6 +268,7 @@ pub fn build_thinking_card(
 /// the whole chat (which caused scroll lag on long conversations).
 pub fn build_thinking_card_with_label(
     text: &str,
+    lang: ResolvedLang,
     duration_s: Option<f64>,
     key: &str,
     expanded: &ExpandedCards,
@@ -298,8 +302,8 @@ pub fn build_thinking_card_with_label(
         .build();
 
     let title = match duration_s {
-        Some(d) => format!("Thinking · {d:.1} с"),
-        None => "Thinking".to_string(),
+        Some(d) => format!("{} · {d:.1} {}", tr(lang, "thinking"), tr(lang, "seconds_short")),
+        None => tr(lang, "thinking").to_string(),
     };
     let lbl = gtk4::Label::builder()
         .label(&title)

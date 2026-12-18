@@ -128,7 +128,7 @@ impl MainWindow {
         let sidebar_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
 
         let search_entry = gtk4::SearchEntry::builder()
-            .placeholder_text("Поиск...")
+            .placeholder_text(tr(lang, "search_placeholder"))
             .hexpand(true)
             .build();
         let search_bar = gtk4::SearchBar::builder()
@@ -203,7 +203,7 @@ impl MainWindow {
         let instance_btn = gtk4::Button::builder()
             .child(&instance_btn_box)
             .hexpand(true)
-            .tooltip_text("Выбрать инстанс")
+            .tooltip_text(tr(lang, "select_instance"))
             .css_classes(["flat", "instance-btn"])
             .build();
 
@@ -306,7 +306,7 @@ impl MainWindow {
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
         let banner_btn = gtk4::Button::builder()
-            .label("Повторить")
+            .label(tr(lang, "retry"))
             .valign(gtk4::Align::Center)
             .css_classes(["flat", "banner-action"])
             .build();
@@ -700,6 +700,7 @@ impl MainWindow {
         add_menu_btn: &gtk4::Button,
         model_btn: &gtk4::Button,
     ) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let mw_side = self.clone();
         toggle_sidebar_btn.connect_clicked(move |_| {
             mw_side.toggle_sidebar();
@@ -936,7 +937,7 @@ impl MainWindow {
                 .spacing(8)
                 .build();
             shot_row.append(&gtk4::Image::from_icon_name("camera-photo-symbolic"));
-            shot_row.append(&gtk4::Label::new(Some("Скриншот")));
+            shot_row.append(&gtk4::Label::new(Some(tr(lang, "screenshot"))));
             let shot_btn = gtk4::Button::builder()
                 .child(&shot_row)
                 .css_classes(["flat"])
@@ -947,7 +948,7 @@ impl MainWindow {
                 .spacing(8)
                 .build();
             file_row.append(&gtk4::Image::from_icon_name("document-open-symbolic"));
-            file_row.append(&gtk4::Label::new(Some("Файл")));
+            file_row.append(&gtk4::Label::new(Some(tr(lang, "file"))));
             let file_btn = gtk4::Button::builder()
                 .child(&file_row)
                 .css_classes(["flat"])
@@ -994,7 +995,7 @@ impl MainWindow {
             let mw_attach = mw_menu.clone();
             file_btn.connect_clicked(move |_| {
                 pop_f.popdown();
-                let dialog = gtk4::FileDialog::builder().title("Прикрепить файл").build();
+                let dialog = gtk4::FileDialog::builder().title(tr(lang, "attach_file")).build();
                 let mw_cb = mw_attach.clone();
                 dialog.open(
                     Some(&mw_attach.window),
@@ -1268,6 +1269,7 @@ impl MainWindow {
 
     pub fn refresh_connection(&self) {
         let st = self.inner.state.borrow();
+        let lang = resolve_lang(&st.config.language);
         let active = st.config.active_instance();
         self.inner.status_host_lbl.set_label(&active.name);
 
@@ -1282,47 +1284,47 @@ impl MainWindow {
         let (detail, tooltip, show_banner, banner_text, banner_error) = match &st.connection {
             ConnectionStatus::Connected => {
                 let detail = if note.is_empty() {
-                    "Подключено".to_string()
+                    tr(lang, "connected").to_string()
                 } else {
-                    format!("Подключено · {note}")
+                    format!("{} · {note}", tr(lang, "connected"))
                 };
                 (detail.clone(), detail, false, String::new(), false)
             }
             ConnectionStatus::Connecting => {
-                let detail = "Подключение…".to_string();
+                let detail = tr(lang, "connecting").to_string();
                 let tip = if note.is_empty() {
                     detail.clone()
                 } else {
-                    format!("Подключение · {note}…")
+                    format!("{} · {note}…", tr(lang, "connecting"))
                 };
                 (detail, tip, false, String::new(), false)
             }
             ConnectionStatus::Disconnected => {
                 let show = !note.is_empty();
                 let tip = if note.is_empty() {
-                    "Нет подключения".to_string()
+                    tr(lang, "no_connection").to_string()
                 } else {
-                    format!("Нет связи · {note}")
+                    format!("{} · {note}", tr(lang, "no_link"))
                 };
                 (
-                    "Нет связи".to_string(),
+                    tr(lang, "no_link").to_string(),
                     tip,
                     show,
-                    "Hermes недоступен — проверьте, что сервер запущен".to_string(),
+                    tr(lang, "hermes_unavailable").to_string(),
                     true,
                 )
             }
             ConnectionStatus::Error(e) => {
                 let tip = if e.trim().is_empty() {
-                    "Ошибка подключения".to_string()
+                    tr(lang, "connection_error").to_string()
                 } else {
-                    format!("Ошибка подключения: {e}")
+                    format!("{}: {e}", tr(lang, "connection_error"))
                 };
                 (
-                    "Ошибка подключения".to_string(),
+                    tr(lang, "connection_error").to_string(),
                     tip,
                     true,
-                    format!("Hermes недоступен · {e}"),
+                    format!("{} · {e}", tr(lang, "hermes_unavailable_err")),
                     true,
                 )
             }
@@ -1490,11 +1492,11 @@ impl MainWindow {
                     .build();
 
                 let rename_btn = gtk4::Button::builder()
-                    .label("Переименовать")
+                    .label(tr(lang, "rename"))
                     .css_classes(["flat"])
                     .build();
                 let del_btn = gtk4::Button::builder()
-                    .label("Удалить")
+                    .label(tr(lang, "delete"))
                     .css_classes(["flat", "destructive-action"])
                     .build();
 
@@ -1541,10 +1543,11 @@ impl MainWindow {
     }
 
     fn open_rename_dialog(&self, session_id: &str, current_title: &str) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let dialog = gtk4::Window::builder()
             .transient_for(&self.window)
             .modal(true)
-            .title("Переименовать")
+            .title(tr(lang, "rename"))
             .default_width(340)
             .resizable(false)
             .build();
@@ -1564,9 +1567,9 @@ impl MainWindow {
             .spacing(8)
             .halign(gtk4::Align::End)
             .build();
-        let cancel_btn = gtk4::Button::with_label("Отмена");
+        let cancel_btn = gtk4::Button::with_label(tr(lang, "cancel"));
         let save_btn = gtk4::Button::builder()
-            .label("Сохранить")
+            .label(tr(lang, "save"))
             .css_classes(["suggested-action"])
             .build();
 
@@ -1626,6 +1629,7 @@ impl MainWindow {
 
     pub fn refresh_usage(&self) {
         let st = self.inner.state.borrow();
+        let lang = resolve_lang(&st.config.language);
         let tip = st
             .main_session_id
             .as_ref()
@@ -1634,16 +1638,17 @@ impl MainWindow {
                 let u = &s.context_usage;
                 if u.max_tokens > 0 {
                     format!(
-                        "Контекст: {:.1}k / {:.0}k ({}%)",
+                        "{}: {:.1}k / {:.0}k ({}%)",
+                        tr(lang, "context_label"),
                         u.used_tokens as f64 / 1000.0,
                         u.max_tokens as f64 / 1000.0,
                         u.percent
                     )
                 } else {
-                    "Контекст: 0%".to_string()
+                    format!("{}: 0%", tr(lang, "context_label"))
                 }
             })
-            .unwrap_or_else(|| "Контекст: 0%".to_string());
+            .unwrap_or_else(|| format!("{}: 0%", tr(lang, "context_label")));
         self.inner.context_ring.set_tooltip_text(Some(&tip));
         self.inner.context_btn.set_tooltip_text(Some(&tip));
         self.start_context_animation();
@@ -1683,6 +1688,8 @@ impl MainWindow {
 
     pub fn refresh_status_only(&self) {
         self.refresh_usage();
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        let secs = tr(lang, "seconds_short");
 
         let (title, is_gen, status, started_at, last_dur) = {
             let st = self.inner.state.borrow();
@@ -1720,7 +1727,7 @@ impl MainWindow {
                 self.inner.agent_spinner.stop();
             }
             AgentStatus::Thinking => {
-                self.inner.agent_status_lbl.set_label("Thinking");
+                self.inner.agent_status_lbl.set_label(tr(lang, "thinking"));
                 self.inner.agent_activity_box.set_visible(true);
                 self.inner.agent_spinner.start();
             }
@@ -1744,7 +1751,7 @@ impl MainWindow {
             self.inner.turn_timer_lbl.set_visible(false);
         } else if is_gen {
             if let Some(t0) = started_at {
-                self.set_timer_text(&format!("{:.1} с", t0.elapsed().as_secs_f64()));
+                self.set_timer_text(&format!("{:.1} {secs}", t0.elapsed().as_secs_f64()));
                 self.inner.turn_timer_lbl.set_visible(true);
             }
             if self.inner.timer_source.borrow().is_none() {
@@ -1759,8 +1766,10 @@ impl MainWindow {
                         if let Some(sess) = active {
                             if sess.is_generating {
                                 if let Some(t0) = sess.turn_started_at {
+                                    let secs =
+                                        tr(resolve_lang(&st.config.language), "seconds_short");
                                     mw_t.set_timer_text(&format!(
-                                        "{:.1} с",
+                                        "{:.1} {secs}",
                                         t0.elapsed().as_secs_f64()
                                     ));
                                     mw_t.inner.turn_timer_lbl.set_visible(true);
@@ -1774,7 +1783,7 @@ impl MainWindow {
                 *self.inner.timer_source.borrow_mut() = Some(id);
             }
         } else if let Some(d) = last_dur {
-            self.set_timer_text(&format!("{d:.1} с"));
+            self.set_timer_text(&format!("{d:.1} {secs}"));
             self.inner.turn_timer_lbl.set_visible(true);
         } else {
             self.inner.turn_timer_lbl.set_visible(false);
@@ -1792,7 +1801,7 @@ impl MainWindow {
             self.inner.send_btn.set_icon_name("go-next-symbolic");
             self.inner
                 .send_btn
-                .set_tooltip_text(Some("Отправить без прерывания"));
+                .set_tooltip_text(Some(tr(lang, "steer_send")));
             self.inner.send_btn.remove_css_class("destructive-action");
             self.inner.send_btn.add_css_class("suggested-action");
             self.inner.send_btn.set_sensitive(true);
@@ -1822,6 +1831,7 @@ impl MainWindow {
     }
 
     pub fn update_streaming_delta(&self) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let text_opt = {
             let st = self.inner.state.borrow();
             st.main_session_id
@@ -1846,7 +1856,7 @@ impl MainWindow {
                 .unwrap_or(true);
             if due {
                 *self.inner.stream_render_at.borrow_mut() = Some(now);
-                render_markdown_into(body_box, &text);
+                render_markdown_into(body_box, &text, lang);
             }
             self.scroll_to_bottom_if_enabled();
             return;
@@ -1892,6 +1902,7 @@ impl MainWindow {
         *self.inner.streaming_thinking_label.borrow_mut() = None;
 
         let st = self.inner.state.borrow();
+        let lang = resolve_lang(&st.config.language);
         let Some(sid) = st.main_session_id.clone() else {
             *self.inner.last_rendered_session.borrow_mut() = None;
             return;
@@ -2075,6 +2086,7 @@ impl MainWindow {
                         let think_key = format!("{msg_key}:thinking");
                         let (card, t_lbl) = build_thinking_card_with_label(
                             &msg.thinking,
+                            lang,
                             msg.thinking_duration_s,
                             &think_key,
                             &self.inner.expanded_cards,
@@ -2089,6 +2101,7 @@ impl MainWindow {
                         let tool_key = format!("{msg_key}:tool:{}", tool.tool_id);
                         row.append(&build_tool_card(
                             tool,
+                            lang,
                             &tool_key,
                             &self.inner.expanded_cards,
                         ));
@@ -2121,11 +2134,11 @@ impl MainWindow {
                                 .halign(gtk4::Align::End)
                                 .build();
                             let deny_btn = gtk4::Button::builder()
-                                .label("Отклонить")
+                                .label(tr(lang, "deny"))
                                 .css_classes(["destructive-action"])
                                 .build();
                             let allow_btn = gtk4::Button::builder()
-                                .label("Разрешить")
+                                .label(tr(lang, "allow"))
                                 .css_classes(["suggested-action"])
                                 .build();
 
@@ -2160,9 +2173,9 @@ impl MainWindow {
                             card.append(&btn_row);
                         } else {
                             let status = if appr.resolved == Some(true) {
-                                "Разрешено"
+                                tr(lang, "approved")
                             } else {
-                                "Отклонено"
+                                tr(lang, "denied")
                             };
                             let st_lbl = gtk4::Label::builder()
                                 .label(status)
@@ -2179,7 +2192,7 @@ impl MainWindow {
                         .spacing(8)
                         .css_classes(["assistant-text-body"])
                         .build();
-                    render_markdown_into(&body_box, &msg.text);
+                    render_markdown_into(&body_box, &msg.text, lang);
                     if is_last && msg.is_streaming {
                         *self.inner.streaming_body_box.borrow_mut() = Some(body_box.clone());
                     }
@@ -2211,6 +2224,7 @@ impl MainWindow {
 
         let (usage_line, model_line, live_id) = {
             let st = self.inner.state.borrow();
+            let lang = resolve_lang(&st.config.language);
             let usage = st
                 .main_session_id
                 .as_ref()
@@ -2219,16 +2233,17 @@ impl MainWindow {
                     let u = &s.context_usage;
                     if u.max_tokens > 0 {
                         format!(
-                            "Контекст: {:.1}k / {:.0}k ({}%)",
+                            "{}: {:.1}k / {:.0}k ({}%)",
+                            tr(lang, "context_label"),
                             u.used_tokens as f64 / 1000.0,
                             u.max_tokens as f64 / 1000.0,
                             u.percent
                         )
                     } else {
-                        "Контекст: 0%".to_string()
+                        format!("{}: 0%", tr(lang, "context_label"))
                     }
                 })
-                .unwrap_or_else(|| "Контекст: 0%".to_string());
+                .unwrap_or_else(|| format!("{}: 0%", tr(lang, "context_label")));
             let model = if st.current_provider.is_empty() {
                 st.current_model.clone()
             } else if st.current_model.is_empty() {
@@ -2256,9 +2271,10 @@ impl MainWindow {
             );
         }
 
+        let pop_lang = resolve_lang(&self.inner.state.borrow().config.language);
         let compact_btn = gtk4::Button::builder()
-            .label("Компакт")
-            .tooltip_text("Компактировать контекст (session.compress)")
+            .label(tr(pop_lang, "compact"))
+            .tooltip_text(tr(pop_lang, "compact_hint"))
             .sensitive(live_id.is_some())
             .css_classes(["suggested-action"])
             .build();
@@ -2519,11 +2535,12 @@ impl MainWindow {
             btn
         }
 
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let pop_sk = pop.clone();
         let mw_sk = self.clone();
         vbox.append(&menu_row(
             "accessories-dictionary-symbolic",
-            "Скиллы",
+            tr(lang, "skills"),
             Rc::new(move || {
                 pop_sk.popdown();
                 skills::open_skills_manager(
@@ -2538,7 +2555,7 @@ impl MainWindow {
         let mw_mcp = self.clone();
         vbox.append(&menu_row(
             "network-server-symbolic",
-            "MCP-серверы",
+            tr(lang, "mcp_servers"),
             Rc::new(move || {
                 pop_mcp.popdown();
                 tools::open_mcp_manager(
@@ -2553,7 +2570,7 @@ impl MainWindow {
         let mw_tl2 = self.clone();
         vbox.append(&menu_row(
             "preferences-system-symbolic",
-            "Инструменты агента",
+            tr(lang, "agent_tools"),
             Rc::new(move || {
                 pop_tl.popdown();
                 tools::open_tools_manager(&mw_tl2.window, mw_tl2.inner.state.clone());
@@ -2564,7 +2581,7 @@ impl MainWindow {
         let mw_pl = self.clone();
         vbox.append(&menu_row(
             "application-x-executable-symbolic",
-            "Плагины",
+            tr(lang, "plugins"),
             Rc::new(move || {
                 pop_pl.popdown();
                 tools::open_plugins_manager(
@@ -2581,7 +2598,7 @@ impl MainWindow {
         let mw_cp = self.clone();
         vbox.append(&menu_row(
             "object-concatenate-symbolic",
-            "Компактировать контекст",
+            tr(lang, "compact_context"),
             Rc::new(move || {
                 pop_cp.popdown();
                 let live_id = mw_cp.inner.state.borrow().main_session_id.clone();
@@ -2597,7 +2614,7 @@ impl MainWindow {
         let mw_sh = self.clone();
         vbox.append(&menu_row(
             "camera-photo-symbolic",
-            "Скриншот экрана",
+            tr(lang, "screenshot_screen"),
             Rc::new(move || {
                 pop_sh.popdown();
                 let (max_w, quality) = {
@@ -2722,7 +2739,7 @@ impl MainWindow {
                 if !providers.is_empty() {
                     list_box.append(
                         &gtk4::Label::builder()
-                            .label("Провайдер")
+                            .label(tr(lang, "provider"))
                             .xalign(0.0)
                             .margin_top(4)
                             .margin_bottom(2)
@@ -2742,7 +2759,7 @@ impl MainWindow {
                         let sub = if prov.authenticated {
                             String::new()
                         } else {
-                            "нет ключа".to_string()
+                            tr(lang, "no_key").to_string()
                         };
                         let pop_c = pop_r.clone();
                         let tx_c = ui_tx.clone();
@@ -2844,10 +2861,10 @@ impl MainWindow {
                         .filter(|m| !grouped.contains(m.as_str()))
                         .collect();
                     if !rest.is_empty() {
-                        group_models(&rest, "", "Модели", &list_box);
+                        group_models(&rest, "", tr(lang, "models"), &list_box);
                     }
                 } else {
-                    group_models(&models, "", "Модели", &list_box);
+                    group_models(&models, "", tr(lang, "models"), &list_box);
                 }
             })
         };
@@ -2862,6 +2879,7 @@ impl MainWindow {
     }
 
     fn open_instance_popover(&self, anchor: &gtk4::Button) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let pop = gtk4::Popover::new();
         pop.set_parent(anchor);
 
@@ -2923,7 +2941,7 @@ impl MainWindow {
             if !inst.is_local {
                 let del_btn = gtk4::Button::builder()
                     .icon_name("user-trash-symbolic")
-                    .tooltip_text("Удалить")
+                    .tooltip_text(tr(lang, "delete"))
                     .css_classes(["flat", "destructive-action"])
                     .build();
                 let pop_d = pop.clone();
@@ -2946,7 +2964,7 @@ impl MainWindow {
             .spacing(8)
             .build();
         add_box.append(&gtk4::Image::from_icon_name("list-add-symbolic"));
-        add_box.append(&gtk4::Label::new(Some("Добавить инстанс")));
+        add_box.append(&gtk4::Label::new(Some(tr(lang, "add_instance"))));
         let add_btn = gtk4::Button::builder()
             .child(&add_box)
             .css_classes(["flat"])
@@ -3010,10 +3028,11 @@ impl MainWindow {
     }
 
     fn open_add_instance_dialog(&self) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let dialog = gtk4::Window::builder()
             .transient_for(&self.window)
             .modal(true)
-            .title("Новый инстанс")
+            .title(tr(lang, "new_instance"))
             .default_width(420)
             .resizable(false)
             .build();
@@ -3058,20 +3077,22 @@ impl MainWindow {
         kind_row.append(&btn_openclaw);
         kind_row.append(&btn_acp);
 
-        let name_entry = gtk4::Entry::builder().placeholder_text("Название").build();
+        let name_entry = gtk4::Entry::builder()
+            .placeholder_text(tr(lang, "name"))
+            .build();
         let url_entry = gtk4::Entry::builder()
             .placeholder_text("ws://host:9119/api/ws")
             .build();
         let token_entry = gtk4::PasswordEntry::builder()
-            .placeholder_text("Токен авторизации")
+            .placeholder_text(tr(lang, "auth_token"))
             .show_peek_icon(true)
             .build();
         let acp_cmd_entry = gtk4::Entry::builder()
-            .placeholder_text("Команда ACP, например claude-code-acp")
+            .placeholder_text(tr(lang, "acp_command_hint"))
             .visible(false)
             .build();
         let acp_args_entry = gtk4::Entry::builder()
-            .placeholder_text("Аргументы через пробел")
+            .placeholder_text(tr(lang, "acp_args_hint"))
             .visible(false)
             .build();
 
@@ -3121,9 +3142,9 @@ impl MainWindow {
             .halign(gtk4::Align::End)
             .margin_top(6)
             .build();
-        let cancel_btn = gtk4::Button::with_label("Отмена");
+        let cancel_btn = gtk4::Button::with_label(tr(lang, "cancel"));
         let save_btn = gtk4::Button::builder()
-            .label("Сохранить")
+            .label(tr(lang, "save"))
             .css_classes(["suggested-action"])
             .build();
 

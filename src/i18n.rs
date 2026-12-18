@@ -606,8 +606,8 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
         },
         "hermes_tools" => match lang {
             ResolvedLang::Ru => "Инструменты и вывод",
-            ResolvedLang::En => "Tools & output",
-            ResolvedLang::De => "Werkzeuge & Ausgabe",
+            ResolvedLang::En => "Tools and output",
+            ResolvedLang::De => "Werkzeuge und Ausgabe",
         },
         "steer_send" => match lang {
             ResolvedLang::Ru => "Отправить без прерывания",
@@ -688,6 +688,166 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::Ru => "Подсказать",
             ResolvedLang::En => "Steer",
             ResolvedLang::De => "Steuern",
+        },
+        "attach_file" => match lang {
+            ResolvedLang::Ru => "Прикрепить файл",
+            ResolvedLang::En => "Attach file",
+            ResolvedLang::De => "Datei anhängen",
+        },
+        "seconds_short" => match lang {
+            ResolvedLang::Ru => "с",
+            ResolvedLang::En => "s",
+            ResolvedLang::De => "s",
+        },
+        "approved" => match lang {
+            ResolvedLang::Ru => "Разрешено",
+            ResolvedLang::En => "Allowed",
+            ResolvedLang::De => "Erlaubt",
+        },
+        "denied" => match lang {
+            ResolvedLang::Ru => "Отклонено",
+            ResolvedLang::En => "Denied",
+            ResolvedLang::De => "Abgelehnt",
+        },
+        "mcp_servers" => match lang {
+            ResolvedLang::Ru => "MCP-серверы",
+            ResolvedLang::En => "MCP servers",
+            ResolvedLang::De => "MCP-Server",
+        },
+        "agent_tools" => match lang {
+            ResolvedLang::Ru => "Инструменты агента",
+            ResolvedLang::En => "Agent tools",
+            ResolvedLang::De => "Agenten-Werkzeuge",
+        },
+        "plugins" => match lang {
+            ResolvedLang::Ru => "Плагины",
+            ResolvedLang::En => "Plugins",
+            ResolvedLang::De => "Plugins",
+        },
+        "compact_context" => match lang {
+            ResolvedLang::Ru => "Компактировать контекст",
+            ResolvedLang::En => "Compact context",
+            ResolvedLang::De => "Kontext komprimieren",
+        },
+        "screenshot_screen" => match lang {
+            ResolvedLang::Ru => "Скриншот экрана",
+            ResolvedLang::En => "Screen screenshot",
+            ResolvedLang::De => "Bildschirmfoto",
+        },
+        "no_key" => match lang {
+            ResolvedLang::Ru => "нет ключа",
+            ResolvedLang::En => "no key",
+            ResolvedLang::De => "kein Schlüssel",
+        },
+        "models" => match lang {
+            ResolvedLang::Ru => "Модели",
+            ResolvedLang::En => "Models",
+            ResolvedLang::De => "Modelle",
+        },
+        "add_instance" => match lang {
+            ResolvedLang::Ru => "Добавить инстанс",
+            ResolvedLang::En => "Add instance",
+            ResolvedLang::De => "Instanz hinzufügen",
+        },
+        "new_instance" => match lang {
+            ResolvedLang::Ru => "Новый инстанс",
+            ResolvedLang::En => "New instance",
+            ResolvedLang::De => "Neue Instanz",
+        },
+        "name" => match lang {
+            ResolvedLang::Ru => "Название",
+            ResolvedLang::En => "Name",
+            ResolvedLang::De => "Name",
+        },
+        "acp_command_hint" => match lang {
+            ResolvedLang::Ru => "Команда ACP, например claude-code-acp",
+            ResolvedLang::En => "ACP command, e.g. claude-code-acp",
+            ResolvedLang::De => "ACP-Befehl, z. B. claude-code-acp",
+        },
+        "acp_args_hint" => match lang {
+            ResolvedLang::Ru => "Аргументы через пробел",
+            ResolvedLang::En => "Space-separated arguments",
+            ResolvedLang::De => "Durch Leerzeichen getrennte Argumente",
+        },
+        "send_enter" => match lang {
+            ResolvedLang::Ru => "Отправить (Enter)",
+            ResolvedLang::En => "Send (Enter)",
+            ResolvedLang::De => "Senden (Enter)",
+        },
+        "copy_answer" => match lang {
+            ResolvedLang::Ru => "Копировать ответ",
+            ResolvedLang::En => "Copy answer",
+            ResolvedLang::De => "Antwort kopieren",
+        },
+        "open_in_window" => match lang {
+            ResolvedLang::Ru => "Открыть в окне",
+            ResolvedLang::En => "Open in window",
+            ResolvedLang::De => "Im Fenster öffnen",
+        },
+        "copied" => match lang {
+            ResolvedLang::Ru => "Скопировано",
+            ResolvedLang::En => "Copied",
+            ResolvedLang::De => "Kopiert",
+        },
+        "stop_generation" => match lang {
+            ResolvedLang::Ru => "Остановить",
+            ResolvedLang::En => "Stop",
+            ResolvedLang::De => "Stoppen",
+        },
+        "refresh" => match lang {
+            ResolvedLang::Ru => "Обновить",
+            ResolvedLang::En => "Refresh",
+            ResolvedLang::De => "Aktualisieren",
+        },
+        "check" => match lang {
+            ResolvedLang::Ru => "Проверить",
+            ResolvedLang::En => "Check",
+            ResolvedLang::De => "Prüfen",
+        },
+        "new_mcp_server" => match lang {
+            ResolvedLang::Ru => "Новый MCP-сервер",
+            ResolvedLang::En => "New MCP server",
+            ResolvedLang::De => "Neuer MCP-Server",
+        },
+        "command" => match lang {
+            ResolvedLang::Ru => "Команда",
+            ResolvedLang::En => "Command",
+            ResolvedLang::De => "Befehl",
+        },
+        "copy" => match lang {
+            ResolvedLang::Ru => "Копировать",
+            ResolvedLang::En => "Copy",
+            ResolvedLang::De => "Kopieren",
+        },
+        "error_prefix" => match lang {
+            ResolvedLang::Ru => "Ошибка",
+            ResolvedLang::En => "Error",
+            ResolvedLang::De => "Fehler",
+        },
+        "agent_select" => match lang {
+            ResolvedLang::Ru => "Выбор агента",
+            ResolvedLang::En => "Choose an agent",
+            ResolvedLang::De => "Agent auswählen",
+        },
+        "acp_args" => match lang {
+            ResolvedLang::Ru => "Аргументы ACP",
+            ResolvedLang::En => "ACP arguments",
+            ResolvedLang::De => "ACP-Argumente",
+        },
+        "appearance_step" => match lang {
+            ResolvedLang::Ru => "Оформление",
+            ResolvedLang::En => "Appearance",
+            ResolvedLang::De => "Erscheinungsbild",
+        },
+        "tools_count" => match lang {
+            ResolvedLang::Ru => "инструментов",
+            ResolvedLang::En => "tools",
+            ResolvedLang::De => "Werkzeuge",
+        },
+        "thinking" => match lang {
+            ResolvedLang::Ru => "Размышления",
+            ResolvedLang::En => "Thinking",
+            ResolvedLang::De => "Denken",
         },
         _ => "",
     }

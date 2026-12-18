@@ -507,6 +507,7 @@ pub fn handle_backend_event(
             status: _,
             error,
         } => {
+            let lang = crate::i18n::resolve_lang(&state.borrow().config.language);
             let (is_main, is_spot) = {
                 let mut st = state.borrow_mut();
                 let is_main = st.main_session_id.as_deref() == Some(&session_id);
@@ -526,7 +527,10 @@ pub fn handle_backend_event(
                             if !msg.text.is_empty() {
                                 msg.text.push_str("\n\n");
                             }
-                            msg.text.push_str(&format!("**Ошибка:** {err}"));
+                            msg.text.push_str(&format!(
+                                "**{}:** {err}",
+                                crate::i18n::tr(lang, "error_prefix")
+                            ));
                         }
                     }
                     msg.is_streaming = false;
@@ -544,6 +548,7 @@ pub fn handle_backend_event(
             session_id,
             message,
         } => {
+            let lang = crate::i18n::resolve_lang(&state.borrow().config.language);
             let (is_main, is_spot) = {
                 let mut st = state.borrow_mut();
                 let target_sid = session_id.or_else(|| st.main_session_id.clone());
@@ -557,7 +562,10 @@ pub fn handle_backend_event(
                         if !msg.text.is_empty() {
                             msg.text.push_str("\n\n");
                         }
-                        msg.text.push_str(&format!("**Ошибка:** {message}"));
+                        msg.text.push_str(&format!(
+                            "**{}:** {message}",
+                            crate::i18n::tr(lang, "error_prefix")
+                        ));
                         msg.is_streaming = false;
                     }
                 }

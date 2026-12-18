@@ -109,11 +109,12 @@ pub fn open_mcp_manager(
     ui_tx: async_channel::Sender<crate::state::UiCommand>,
 ) {
     use crate::state::UiCommand;
+    let lang = resolve_lang(&state.borrow().config.language);
 
     let win = adw::Window::builder()
         .transient_for(parent)
         .modal(true)
-        .title("MCP-серверы")
+        .title(tr(lang, "mcp_servers"))
         .default_width(620)
         .default_height(560)
         .build();
@@ -122,11 +123,11 @@ pub fn open_mcp_manager(
     let header = adw::HeaderBar::new();
     let refresh_btn = gtk4::Button::builder()
         .icon_name("view-refresh-symbolic")
-        .tooltip_text("Обновить")
+        .tooltip_text(tr(lang, "refresh"))
         .build();
     let add_btn = gtk4::Button::builder()
         .icon_name("list-add-symbolic")
-        .tooltip_text("Добавить")
+        .tooltip_text(tr(lang, "add"))
         .build();
     header.pack_start(&add_btn);
     header.pack_end(&refresh_btn);
@@ -175,8 +176,11 @@ pub fn open_mcp_manager(
                         .or_else(|| row.command.clone())
                         .unwrap_or_default();
                     let mut s = format!(
-                        "{} · {} · инструментов: {}",
-                        row.transport, row.status, row.tools_count
+                        "{} · {} · {}: {}",
+                        row.transport,
+                        row.status,
+                        tr(lang, "tools_count"),
+                        row.tools_count
                     );
                     if !target.is_empty() {
                         s = format!("{target} — {s}");
@@ -193,7 +197,7 @@ pub fn open_mcp_manager(
                 let tx_t = ui_tx.clone();
                 let test_btn = gtk4::Button::builder()
                     .icon_name("emblem-ok-symbolic")
-                    .tooltip_text("Проверить")
+                    .tooltip_text(tr(lang, "check"))
                     .valign(gtk4::Align::Center)
                     .css_classes(["flat", "circular"])
                     .build();
@@ -209,7 +213,7 @@ pub fn open_mcp_manager(
                 let tx_r = ui_tx.clone();
                 let del_btn = gtk4::Button::builder()
                     .icon_name("user-trash-symbolic")
-                    .tooltip_text("Удалить")
+                    .tooltip_text(tr(lang, "delete"))
                     .valign(gtk4::Align::Center)
                     .css_classes(["flat", "circular"])
                     .build();
@@ -255,16 +259,17 @@ pub fn open_mcp_manager(
 
 fn open_add_mcp_dialog(
     parent: &adw::Window,
-    _state: Rc<RefCell<AppState>>,
+    state: Rc<RefCell<AppState>>,
     ui_tx: async_channel::Sender<crate::state::UiCommand>,
     render: Rc<dyn Fn()>,
 ) {
     use crate::state::UiCommand;
+    let lang = resolve_lang(&state.borrow().config.language);
 
     let dialog = adw::Window::builder()
         .transient_for(parent)
         .modal(true)
-        .title("Новый MCP-сервер")
+        .title(tr(lang, "new_mcp_server"))
         .default_width(440)
         .resizable(false)
         .build();
@@ -278,9 +283,9 @@ fn open_add_mcp_dialog(
         .margin_bottom(16)
         .build();
 
-    let name_entry = adw::EntryRow::builder().title("Имя").build();
+    let name_entry = adw::EntryRow::builder().title(tr(lang, "name")).build();
     let url_entry = adw::EntryRow::builder().title("URL").build();
-    let cmd_entry = adw::EntryRow::builder().title("Команда").build();
+    let cmd_entry = adw::EntryRow::builder().title(tr(lang, "command")).build();
     let group = adw::PreferencesGroup::new();
     group.add(&name_entry);
     group.add(&url_entry);
@@ -292,9 +297,9 @@ fn open_add_mcp_dialog(
         .spacing(8)
         .halign(gtk4::Align::End)
         .build();
-    let cancel_btn = gtk4::Button::with_label("Отмена");
+    let cancel_btn = gtk4::Button::with_label(tr(lang, "cancel"));
     let save_btn = gtk4::Button::builder()
-        .label("Добавить")
+        .label(tr(lang, "add"))
         .css_classes(["suggested-action"])
         .build();
     hbox.append(&cancel_btn);
@@ -334,11 +339,12 @@ pub fn open_plugins_manager(
     ui_tx: async_channel::Sender<crate::state::UiCommand>,
 ) {
     use crate::state::UiCommand;
+    let lang = resolve_lang(&state.borrow().config.language);
 
     let win = adw::Window::builder()
         .transient_for(parent)
         .modal(true)
-        .title("Плагины")
+        .title(tr(lang, "plugins"))
         .default_width(620)
         .default_height(560)
         .build();
@@ -347,7 +353,7 @@ pub fn open_plugins_manager(
     let header = adw::HeaderBar::new();
     let refresh_btn = gtk4::Button::builder()
         .icon_name("view-refresh-symbolic")
-        .tooltip_text("Обновить")
+        .tooltip_text(tr(lang, "refresh"))
         .build();
     header.pack_end(&refresh_btn);
     toolbar.add_top_bar(&header);

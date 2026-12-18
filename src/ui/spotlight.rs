@@ -1,3 +1,4 @@
+use crate::i18n::{resolve_lang, tr};
 use crate::state::{
     AgentStatus, AppState, Attachment, CaptureTarget, ChatMessage, ConnectionStatus, MessageRole,
     UiCommand,
@@ -50,6 +51,7 @@ impl SpotlightWindow {
         state: Rc<RefCell<AppState>>,
         ui_tx: async_channel::Sender<UiCommand>,
     ) -> Self {
+        let lang = resolve_lang(&state.borrow().config.language);
         let (width, max_height) = {
             let st = state.borrow();
             (st.config.spotlight.width, st.config.spotlight.max_height)
@@ -90,7 +92,7 @@ impl SpotlightWindow {
             .build();
 
         let entry = gtk4::Entry::builder()
-            .placeholder_text("Сообщение...")
+            .placeholder_text(tr(lang, "message_placeholder"))
             .hexpand(true)
             .has_frame(false)
             .css_classes(["spotlight-entry"])
@@ -98,27 +100,27 @@ impl SpotlightWindow {
 
         let send_btn = gtk4::Button::builder()
             .icon_name("go-up-symbolic")
-            .tooltip_text("Отправить (Enter)")
+            .tooltip_text(tr(lang, "send_enter"))
             .css_classes(["flat", "circular", "spotlight-send-btn"])
             .sensitive(false)
             .build();
 
         let screenshot_toggle = gtk4::ToggleButton::builder()
             .icon_name("camera-photo-symbolic")
-            .tooltip_text("Скриншот")
+            .tooltip_text(tr(lang, "screenshot"))
             .css_classes(["flat", "circular"])
             .build();
 
         let copy_btn = gtk4::Button::builder()
             .icon_name("edit-copy-symbolic")
-            .tooltip_text("Копировать ответ")
+            .tooltip_text(tr(lang, "copy_answer"))
             .css_classes(["flat", "circular"])
             .visible(false)
             .build();
 
         let open_main_btn = gtk4::Button::builder()
             .icon_name("go-next-symbolic")
-            .tooltip_text("Открыть в окне")
+            .tooltip_text(tr(lang, "open_in_window"))
             .css_classes(["flat", "circular"])
             .visible(false)
             .build();
@@ -256,17 +258,18 @@ impl SpotlightWindow {
 
         let sp_copy = self.clone();
         self.inner.copy_btn.connect_clicked(move |btn| {
+            let lang = resolve_lang(&sp_copy.inner.state.borrow().config.language);
             let text = sp_copy.inner.last_answer.borrow().clone();
             if let Some(text) = text.filter(|t| !t.trim().is_empty()) {
                 if let Some(display) = gdk::Display::default() {
                     display.clipboard().set_text(&text);
                 }
                 btn.set_icon_name("emblem-ok-symbolic");
-                btn.set_tooltip_text(Some("Скопировано"));
+                btn.set_tooltip_text(Some(tr(lang, "copied")));
                 let btn_reset = btn.clone();
                 glib::timeout_add_seconds_local_once(2, move || {
                     btn_reset.set_icon_name("edit-copy-symbolic");
-                    btn_reset.set_tooltip_text(Some("Копировать ответ"));
+                    btn_reset.set_tooltip_text(Some(tr(lang, "copy_answer")));
                 });
             }
         });
@@ -384,6 +387,7 @@ impl SpotlightWindow {
     }
 
     fn update_send_button(&self) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let generating = self.is_generating();
         let has_text = !self.inner.entry.text().trim().is_empty();
         let btn = &self.inner.send_btn;
@@ -391,17 +395,17 @@ impl SpotlightWindow {
         btn.remove_css_class("destructive-action");
         if generating && has_text {
             btn.set_icon_name("go-up-symbolic");
-            btn.set_tooltip_text(Some("Отправить без прерывания"));
+            btn.set_tooltip_text(Some(tr(lang, "steer_send")));
             btn.add_css_class("suggested-action");
             btn.set_sensitive(true);
         } else if generating {
             btn.set_icon_name("media-playback-stop-symbolic");
-            btn.set_tooltip_text(Some("Остановить"));
+            btn.set_tooltip_text(Some(tr(lang, "stop")));
             btn.add_css_class("destructive-action");
             btn.set_sensitive(true);
         } else {
             btn.set_icon_name("go-up-symbolic");
-            btn.set_tooltip_text(Some("Отправить (Enter)"));
+            btn.set_tooltip_text(Some(tr(lang, "send_enter")));
             if has_text {
                 btn.add_css_class("suggested-action");
             }
@@ -556,6 +560,7 @@ impl SpotlightWindow {
 
     pub fn refresh_connection(&self) {
         let st = self.inner.state.borrow();
+        let lang = resolve_lang(&st.config.language);
         let dot = &self.inner.status_dot;
         dot.remove_css_class("status-connected");
         dot.remove_css_class("status-connecting");
@@ -564,20 +569,20 @@ impl SpotlightWindow {
         let tip = match &st.connection {
             ConnectionStatus::Connected => {
                 if note.is_empty() {
-                    "Подключено".to_string()
+                    tr(lang, "connected").to_string()
                 } else {
-                    format!("Подключено · {note}")
+                    format!("{} · {note}", tr(lang, "connected"))
                 }
             }
-            ConnectionStatus::Connecting => "Подключение…".to_string(),
+            ConnectionStatus::Connecting => tr(lang, "connecting").to_string(),
             ConnectionStatus::Disconnected => {
                 if note.is_empty() {
-                    "Нет подключения".to_string()
+                    tr(lang, "no_connection").to_string()
                 } else {
-                    format!("Нет связи · {note}")
+                    format!("{} · {note}", tr(lang, "no_link"))
                 }
             }
-            ConnectionStatus::Error(e) => format!("Ошибка подключения: {e}"),
+            ConnectionStatus::Error(e) => format!("{}: {e}", tr(lang, "connection_error")),
         };
         dot.set_tooltip_text(Some(&tip));
         match &st.connection {
@@ -683,6 +688,7 @@ impl SpotlightWindow {
     }
 
     pub fn refresh_response(&self) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
         self.refresh_status_only();
 
         let box_ref = &self.inner.response_box;
@@ -753,6 +759,7 @@ impl SpotlightWindow {
                 let think_key = format!("{msg_key}:thinking");
                 box_ref.append(&build_thinking_card(
                     &last_assistant.thinking,
+                    lang,
                     last_assistant.thinking_duration_s,
                     &think_key,
                     &self.inner.expanded_cards,
@@ -762,6 +769,7 @@ impl SpotlightWindow {
                 let tool_key = format!("{msg_key}:tool:{}", tool.tool_id);
                 box_ref.append(&build_tool_card(
                     tool,
+                    lang,
                     &tool_key,
                     &self.inner.expanded_cards,
                 ));
@@ -793,11 +801,11 @@ impl SpotlightWindow {
                         .halign(gtk4::Align::End)
                         .build();
                     let deny_btn = gtk4::Button::builder()
-                        .label("Отклонить")
+                        .label(tr(lang, "deny"))
                         .css_classes(["destructive-action"])
                         .build();
                     let allow_btn = gtk4::Button::builder()
-                        .label("Разрешить")
+                        .label(tr(lang, "allow"))
                         .css_classes(["suggested-action"])
                         .build();
 
@@ -840,7 +848,7 @@ impl SpotlightWindow {
                     .spacing(6)
                     .css_classes(["assistant-text-body", "spotlight-assistant"])
                     .build();
-                render_markdown_into(&md_box, &last_assistant.text);
+                render_markdown_into(&md_box, &last_assistant.text, lang);
                 box_ref.append(&md_box);
             }
         }

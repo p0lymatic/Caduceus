@@ -1,3 +1,4 @@
+use crate::i18n::{ResolvedLang, tr};
 use gtk4::prelude::*;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
@@ -200,7 +201,7 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
     blocks
 }
 
-pub fn render_markdown_into(container: &gtk4::Box, md: &str) {
+pub fn render_markdown_into(container: &gtk4::Box, md: &str, ui_lang: ResolvedLang) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
@@ -252,7 +253,7 @@ pub fn render_markdown_into(container: &gtk4::Box, md: &str) {
 
                 let copy_btn = gtk4::Button::builder()
                     .icon_name("edit-copy-symbolic")
-                    .tooltip_text("Копировать")
+                    .tooltip_text(tr(ui_lang, "copy"))
                     .css_classes(["flat", "circular"])
                     .build();
                 let code_for_copy = code.clone();
