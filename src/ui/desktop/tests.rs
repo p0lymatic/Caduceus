@@ -132,6 +132,10 @@ async fn mock(
         ("GET", "/api/fs/git-root") if url.contains("path=%2Fhome%2Fagent%2Fslow") => {
             json!({"root":"/home/agent/slow"})
         }
+        ("GET", "/api/fs/git-root") if url.contains("path=%2Fhome%2Fagent%2Froot%2Dinflight") => {
+            delayed_git.notified().await;
+            json!({"root":"/home/agent/root-inflight"})
+        }
         ("GET", "/api/fs/git-root") if url.contains("path=%2Fhome%2Fagent%2Fempty") => {
             json!({"root":null})
         }
@@ -199,6 +203,7 @@ async fn workspace_flows(
     requests: &Requests,
     delayed_git: &tokio::sync::Notify,
     rail: &gtk4::Widget,
+    commands: &async_channel::Receiver<crate::state::UiCommand>,
 ) {
     let win = mw.window();
     let split = descendants::<adw::OverlaySplitView>(win)
@@ -275,16 +280,28 @@ async fn workspace_flows(
         b.text(&b.start_iter(), &b.end_iter(), false),
         "+Fixture edit"
     );
-    diff.close();
-    settle().await;
-    click(rail, "Закрыть панель");
-    wait_for(|| !split.shows_sidebar()).await;
+    let original = mw.active_id().unwrap();
+    let st = mw.state();
+    st.borrow_mut()
+        .live_sessions
+        .get_mut(&original)
+        .unwrap()
+        .info["cwd"] = json!("/home/agent/empty");
+    mw.refresh_chat();
+    wait_for(|| win.visible_dialog().is_none()).await;
+    assert!(!visible_label(&strip, "overhaul"));
     assert_eq!(text(), "Черновик перед просмотром");
+    st.borrow_mut()
+        .live_sessions
+        .get_mut(&original)
+        .unwrap()
+        .info["cwd"] = json!("/home/agent/project");
+    mw.refresh_chat();
+    click(rail, "Закрыть");
+    wait_for(|| !split.shows_sidebar()).await;
 
     // A held response provides deterministic loading and invalidation
     // without injecting input or borrowing a real workspace.
-    let original = mw.active_id().unwrap();
-    let st = mw.state();
     let select = |name: &str, cwd: &str| {
         let mut s = st.borrow_mut();
         s.live_sessions.insert(
@@ -346,7 +363,16 @@ async fn workspace_flows(
     click(rail, "Закрыть панель");
     settle().await;
 
+    select("sequence-review", "/home/agent/root-inflight");
+    click(&strip, "Изменения Git");
+    wait_for(|| {
+        requests.lock().unwrap().iter().any(|(_, u, _)| {
+            u.starts_with("/api/fs/git-root?path=%2Fhome%2Fagent%2Froot%2Dinflight")
+        })
+    })
+    .await;
     select("denied-workspace", "/home/agent/denied");
+    delayed_git.notify_one();
     click(&strip, "Файлы проекта · /home/agent/denied");
     wait_for(|| visible_label(rail, "Нет доступа к папке.")).await;
     assert!(visible_label(rail, "Не удалось загрузить"));
@@ -361,7 +387,49 @@ async fn workspace_flows(
         !strip.is_visible(),
         "explicit wrong profile hides workspace"
     );
+    let number_of_workspace_reads = || {
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, u, _)| scoped_request(u))
+            .count()
+    };
+    let before = number_of_workspace_reads();
+    for mode in ["desktop", "classic"] {
+        st.borrow_mut().config.appearance.ui_style = mode.into();
+        mw.refresh_appearance();
+        for route in [Route::Workspace, Route::Git] {
+            route.open(mw);
+            let d = win
+                .visible_dialog()
+                .expect("explicitly unavailable, never another profile's workspace");
+            settle().await;
+            assert!(visible_label(&d, "Рабочая папка недоступна"));
+            d.close();
+        }
+    }
+    st.borrow_mut().config.appearance.ui_style = "desktop".into();
     st.borrow_mut().desktop_api = Some(original_api);
+    mw.refresh_appearance();
+    while commands.try_recv().is_ok() {}
+    assert!(mw.request_history("id0"));
+    assert!(
+        matches!(commands.try_recv().unwrap(),crate::state::UiCommand::ResumeSession{stored_id,..} if stored_id=="id0")
+    );
+    Route::Workspace.open(mw);
+    let dialog = win
+        .visible_dialog()
+        .expect("workspace navigation waits for selected chat");
+    settle().await;
+    assert!(visible_label(&dialog, "Рабочая папка недоступна"));
+    dialog.close();
+    mw.cancel_opening();
+    assert_eq!(
+        number_of_workspace_reads(),
+        before,
+        "neither profile mismatch nor pending history may fall back to the old folder"
+    );
     select("unknown-workspace", "");
     assert!(
         !strip.is_visible(),
@@ -403,6 +471,15 @@ async fn workspace_flows(
     settle().await;
     left.set_show_sidebar(true);
     draft.set_text("");
+    assert!(
+        !requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, url, _)| url
+                .starts_with("/api/git/status?path=%2Fhome%2Fagent%2Froot%2Dinflight")),
+        "a root lookup finishing after the selection changed must not start another read"
+    );
     assert!(requests
         .lock()
         .unwrap()
@@ -715,7 +792,7 @@ fn desktop_workflows() {
         let rail = split.sidebar().unwrap();
         assert!(split.shows_sidebar() && rail.is_mapped() && rail.width() >= 180);
         shot(&mw, "inspector");
-        workspace_flows(&mw,&requests,&delayed_git,&rail).await;
+        workspace_flows(&mw,&requests,&delayed_git,&rail,&commands).await;
         click(mw.window(), "Инспектор");
         settle().await;
         click(mw.window(), Route::Voice.label(mw.lang()));

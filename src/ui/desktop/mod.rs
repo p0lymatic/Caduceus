@@ -120,13 +120,22 @@ impl Route {
             alert.present(Some(mw.window()));
             return;
         };
-        let page = if matches!(self, Self::Workspace | Self::Git) && mw.uses_desktop_shell() {
-            if let Some(scope) = mw.workspace_scope() {
-                Page::workspace(mw, scope, self)
+        if matches!(self, Self::Workspace | Self::Git) {
+            let Some(scope) = mw.workspace_scope() else {
+                // In particular, never fall back to the previous chat while
+                // opening another one, or change profile on an old folder.
+                workspace::no_workspace(&Page::new(mw, api, self.label(l)));
+                return;
+            };
+            let page = Page::workspace(mw, scope.clone(), self);
+            if self == Self::Workspace {
+                workspace::browse(&page, scope.cwd, scope.session, scope.backend);
             } else {
-                Page::new(mw, api, self.label(l))
+                workspace::git(&page, scope.cwd, &scope.backend);
             }
-        } else if matches!(self, Self::Artifacts | Self::Capabilities | Self::Starmap) {
+            return;
+        }
+        let page = if matches!(self, Self::Artifacts | Self::Capabilities | Self::Starmap) {
             let page = Page::destination(mw, api, self.label(l));
             if mw.uses_desktop_shell() {
                 mw.set_destination_route(Some(self));
@@ -152,13 +161,8 @@ impl Route {
             Self::Capabilities => capabilities::show(&page),
             Self::Starmap => starmap::show(&page),
             Self::Voice => voice::show(&page),
-            Self::Workspace => {
-                let (cwd, session, backend) = mw.workspace();
-                workspace::browse(&page, cwd, session, backend);
-            }
-            Self::Git => {
-                let (cwd, _, backend) = mw.workspace();
-                workspace::git(&page, cwd, &backend);
+            Self::Workspace | Self::Git => {
+                unreachable!("workspace routes handled with a scoped view")
             }
             Self::Import => import::show(&page),
             Self::Cron => cron::jobs(&page),
@@ -305,6 +309,7 @@ struct Page {
     serial: Rc<Cell<u64>>,
     workspace_scope: Option<crate::ui::main_window::workspace::Scope>,
     workspace_route: Option<Route>,
+    closed: Rc<Cell<bool>>,
     submit_button: Rc<std::cell::RefCell<Option<glib::WeakRef<gtk4::Button>>>>,
 }
 
@@ -325,12 +330,19 @@ impl Page {
         scope: crate::ui::main_window::workspace::Scope,
         route: Route,
     ) -> Self {
-        Self::build(
-            mw,
-            scope.api.clone(),
-            route.label(mw.lang()),
-            Placement::Workspace(scope, route),
-        )
+        let title = route.label(mw.lang());
+        if mw.uses_desktop_shell() {
+            Self::build(
+                mw,
+                scope.api.clone(),
+                title,
+                Placement::Workspace(scope, route),
+            )
+        } else {
+            let mut page = Self::new(mw, scope.api.clone(), title);
+            page.bind_workspace_dialog(scope);
+            page
+        }
     }
     fn build(mw: &MainWindow, api: Api, title: &str, placement: Placement) -> Self {
         let pane = matches!(placement, Placement::Workspace(..));
@@ -436,6 +448,13 @@ impl Page {
                 Some(dialog)
             }
         };
+        let closed = Rc::new(Cell::new(false));
+        let surface_closed = closed.clone();
+        overlay.connect_unrealize(move |_| surface_closed.set(true));
+        if let Some(dialog) = &dialog {
+            let dialog_closed = closed.clone();
+            dialog.connect_closed(move |_| dialog_closed.set(true));
+        }
         Self {
             mw: mw.clone(),
             api,
@@ -451,18 +470,41 @@ impl Page {
             serial: Rc::new(Cell::new(0)),
             workspace_scope,
             workspace_route,
+            closed,
             submit_button: Default::default(),
         }
     }
+    fn bind_workspace_dialog(&mut self, scope: crate::ui::main_window::workspace::Scope) {
+        if let Some(dialog) = self.dialog.upgrade() {
+            self.mw.track_workspace_dialog(&dialog, &scope);
+        }
+        self.workspace_scope = Some(scope);
+    }
     fn child(&self, title: &str) -> Self {
         let mut child = Self::new(&self.mw, self.api.clone(), title);
-        child.workspace_scope = self.workspace_scope.clone();
+        if let Some(scope) = self.workspace_scope.clone() {
+            child.bind_workspace_dialog(scope);
+        }
         child
     }
     fn workspace_is_current(&self) -> bool {
         self.workspace_scope
             .as_ref()
-            .is_none_or(|scope| self.mw.workspace_is_current(scope))
+            .is_none_or(|scope| !self.closed.get() && self.mw.workspace_is_current(scope))
+    }
+    fn require_workspace(&self) -> Result<()> {
+        if self.workspace_is_current() {
+            Ok(())
+        } else {
+            Err(self
+                .l
+                .t(
+                    "Рабочая папка изменилась.",
+                    "Workspace changed.",
+                    "Arbeitsordner geändert.",
+                )
+                .into())
+        }
     }
     fn append(&self, w: &impl IsA<gtk4::Widget>) {
         if let Some(b) = self.body.upgrade() {

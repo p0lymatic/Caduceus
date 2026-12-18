@@ -171,6 +171,9 @@ fn preview(parent: &Page, file: &Artifact) {
 }
 
 pub(super) fn preview_for_backend(parent: &Page, file: &Artifact, backend: Option<String>) {
+    if !parent.workspace_is_current() {
+        return;
+    }
     let p = parent.child(&file.name);
     let l = p.l;
     let original_chat = icon(
@@ -185,6 +188,9 @@ pub(super) fn preview_for_backend(parent: &Page, file: &Artifact, backend: Optio
     let current = p.clone();
     let id = file.session.clone();
     original_chat.connect_clicked(move |_| {
+        if !current.workspace_is_current() {
+            return;
+        }
         if current.mw.resume_from(&current.api, &id) {
             current.close();
             source.close();
@@ -199,7 +205,12 @@ pub(super) fn preview_for_backend(parent: &Page, file: &Artifact, backend: Optio
     p.header(&original_chat);
     let copy = icon("edit-copy-symbolic", tr(l, "copy"));
     let path = file.target.clone();
-    copy.connect_clicked(move |b| b.clipboard().set_text(&path));
+    let current = p.clone();
+    copy.connect_clicked(move |b| {
+        if current.workspace_is_current() {
+            b.clipboard().set_text(&path);
+        }
+    });
     p.header(&copy);
     if file.kind == Kind::Link {
         p.text(&file.target, true);
@@ -227,14 +238,17 @@ pub(super) fn preview_for_backend(parent: &Page, file: &Artifact, backend: Optio
     p.header(&export);
     let f = file.clone();
     let info = file.clone();
+    let access = p.clone();
     p.load_typed(
         move |api| {
             let f = f.clone();
+            let access = access.clone();
             let backend = backend.clone();
             async move {
                 if let Some(backend) = backend.as_deref() {
                     workspace::check_file_scope(&api, l, &f.target, backend).await?;
                 }
+                access.require_workspace()?;
                 match f.kind {
                     Kind::Image => {
                         let bytes = api.artifact_bytes(&f, MAX_IMAGE_BYTES).await?;
@@ -349,6 +363,7 @@ fn decode_image(bytes: Vec<u8>) -> Result<image::RgbaImage> {
 }
 
 async fn save(p: Page, file: Artifact, backend: Option<String>) -> Result<()> {
+    p.require_workspace()?;
     let name = file
         .name
         .chars()
@@ -361,10 +376,13 @@ async fn save(p: Page, file: Artifact, backend: Option<String>) -> Result<()> {
         Err(e) if e.matches(gtk4::DialogError::Dismissed) => return Ok(()),
         Err(e) => return Err(e.to_string()),
     };
+    p.require_workspace()?;
     if let Some(backend) = backend.as_deref() {
         workspace::check_file_scope(&p.api, p.l, &file.target, backend).await?;
     }
+    p.require_workspace()?;
     let bytes = p.api.artifact_bytes(&file, MAX_DOWNLOAD_BYTES).await?;
+    p.require_workspace()?;
     destination
         .replace_contents_future(bytes, None, false, gio::FileCreateFlags::PRIVATE)
         .await

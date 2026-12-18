@@ -13,6 +13,10 @@ pub(in crate::ui) struct Scope {
 }
 
 impl Scope {
+    pub(super) fn supports_git(&self) -> bool {
+        self.backend == "local" && !desktop::container_workspace(&self.cwd)
+    }
+
     fn same(&self, other: &Self) -> bool {
         self.api.same_connection(&other.api)
             && self.api.profile == other.api.profile
@@ -166,8 +170,7 @@ impl Strip {
         self.folder.set_tooltip_text(Some(&folder_tip));
         self.folder
             .update_property(&[gtk4::accessible::Property::Label(&folder_tip)]);
-        self.git
-            .set_visible(scope.backend == "local" && !desktop::container_workspace(&scope.cwd));
+        self.git.set_visible(scope.supports_git());
         let title = desktop::Route::Git.label(l);
         let branch = summary.as_ref().map(|g| g.branch_label(l)).unwrap_or("Git");
         self.git_label.set_label(branch);
@@ -239,8 +242,27 @@ impl MainWindow {
             self.inner.workspace_pane.replace(None);
         }
         self.inner
+            .inspector
+            .update_workspace_actions(scope.as_ref());
+        self.inner
             .workspace_shortcuts
             .set_scope(scope, desktop, self.lang());
+    }
+
+    pub(in crate::ui) fn track_workspace_dialog(&self, dialog: &adw::Dialog, scope: &Scope) {
+        self.inner
+            .workspace_dialogs
+            .borrow_mut()
+            .push((scope.clone(), dialog.downgrade()));
+        let inner = Rc::downgrade(&self.inner);
+        dialog.connect_closed(move |closed| {
+            if let Some(inner) = inner.upgrade() {
+                inner
+                    .workspace_dialogs
+                    .borrow_mut()
+                    .retain(|(_, w)| w.upgrade().is_some_and(|d| d != *closed));
+            }
+        });
     }
 
     pub(in crate::ui) fn show_workspace_pane(

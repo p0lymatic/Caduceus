@@ -27,8 +27,10 @@ pub(super) fn browse(p: &Page, cwd: String, session: String, backend: String) {
     let l = p.l;
     let backend = Rc::new(backend);
     let list_backend = backend.clone();
+    let workspace = p.clone();
     p.load_typed(
         move |api| {
+            let workspace = workspace.clone();
             let at = fetch.borrow().last().cloned().unwrap_or_default();
             let backend = list_backend.clone();
             async move {
@@ -36,6 +38,7 @@ pub(super) fn browse(p: &Page, cwd: String, session: String, backend: String) {
                 // directory-list endpoint has no session selector; don't show
                 // a profile-wide sandbox as if it were the active chat's.
                 check_file_scope(&api, l, &at, &backend).await?;
+                workspace.require_workspace()?;
                 let v = api.get(&format!("/api/fs/list?path={}", enc(&at))).await?;
                 let list: Listing =
                     serde_json::from_value(v).map_err(|_| "Invalid Hermes directory response")?;
@@ -174,19 +177,19 @@ pub(super) fn browse(p: &Page, cwd: String, session: String, backend: String) {
     );
 }
 
-fn no_workspace(p: &Page) {
+pub(super) fn no_workspace(p: &Page) {
     let l = p.l;
     p.empty(
         "folder-symbolic",
         l.t(
-            "Нет рабочей папки",
-            "No workspace folder",
-            "Kein Arbeitsordner",
+            "Рабочая папка недоступна",
+            "Workspace unavailable",
+            "Arbeitsordner nicht verfügbar",
         ),
         l.t(
-            "Откройте сохранённый чат с рабочей папкой.",
-            "Open a saved chat with a workspace folder.",
-            "Öffne einen gespeicherten Chat mit Arbeitsordner.",
+            "Дождитесь открытия чата или выберите чат с рабочей папкой в текущем профиле.",
+            "Wait for the chat to open, or choose one with a workspace in this profile.",
+            "Warte, bis der Chat geöffnet ist, oder wähle einen Chat mit Arbeitsordner in diesem Profil.",
         ),
     );
 }
@@ -209,13 +212,17 @@ pub(super) fn git(p: &Page, cwd: String, backend: &str) {
         return;
     }
     let l = p.l;
+    let workspace = p.clone();
     p.load(
         move |api| {
             let cwd = cwd.clone();
+            let workspace=workspace.clone();
             async move {
                 check_file_scope(&api, l, &cwd, "local").await?;
+                workspace.require_workspace()?;
                 let root = api.get(&format!("/api/fs/git-root?path={}", enc(&cwd))).await?;
                 let Some(root) = root["root"].as_str().filter(|s| !s.is_empty()) else { return Ok(Value::Null) };
+                workspace.require_workspace()?;
                 let status = api.get(&format!("/api/git/status?path={}", enc(root))).await?;
                 if status.is_null() { return Ok(status); }
                 if !status["files"].is_array() { return Err("Hermes did not return Git status".into()); }
@@ -310,12 +317,15 @@ fn diff(parent: &Page, root: &str, path: &str) {
     let route = format!("/api/git/file-diff?path={}&file={}", enc(root), enc(path));
     let root = root.to_string();
     let l = p.l;
+    let workspace = p.clone();
     p.load(
         move |api| {
             let route = route.clone();
+            let workspace = workspace.clone();
             let root = root.clone();
             async move {
                 check_file_scope(&api, l, &root, "local").await?;
+                workspace.require_workspace()?;
                 let result = api.get(&route).await?;
                 if !result["diff"].is_string() {
                     return Err("Hermes did not return the Git diff".into());

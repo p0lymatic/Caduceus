@@ -218,6 +218,12 @@ impl Inspector {
         });
     }
 
+    pub fn update_workspace_actions(&self, scope: Option<&workspace::Scope>) {
+        self.files.set_sensitive(scope.is_some());
+        self.changes
+            .set_sensitive(scope.is_some_and(workspace::Scope::supports_git));
+    }
+
     pub fn update(&self, mw: &MainWindow) {
         let l = mw.lang();
         let workspace = mw.workspace();
@@ -295,10 +301,7 @@ impl Inspector {
             .set_sensitive(session.is_some_and(|s| !s.messages.is_empty()));
         let connected = st.desktop_api.as_ref().is_some_and(|api| api.is_active())
             && st.connection == ConnectionStatus::Connected;
-        self.files
-            .set_sensitive(connected && !workspace.0.is_empty() && !workspace.1.is_empty());
-        self.changes
-            .set_sensitive(connected && !workspace.0.is_empty());
+        self.update_workspace_actions(mw.workspace_scope().as_ref());
         self.voice.set_sensitive(connected);
     }
 }

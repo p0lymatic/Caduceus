@@ -85,7 +85,8 @@ existing dialog layout.
 Opening or refreshing the view requests the existing Hermes read endpoints.
 Only a successful Git review supplies the branch and total changed files to
 the shortcut, as a last-checked snapshot. A different chat, connection, profile
-or workspace never reuses it. Typing, resizing and switching chats do not poll
+or workspace never reuses it. A changed scope retires an open file/diff
+preview and does not continue its request chain. Typing, resizing and switching chats do not poll
 Git or the file server. No staging, commit, reset, network Git actions, embedded
 terminal or automatic file opening is added by this workflow.
 
