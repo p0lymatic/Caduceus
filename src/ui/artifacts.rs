@@ -1,4 +1,6 @@
 use super::markdown::{parse_markdown_blocks, MdBlock};
+mod generated;
+pub(super) use generated::show_generated;
 use crate::i18n::{tr, ResolvedLang};
 use crate::state::{ChatMessage, MessageRole};
 use gtk4::{gio, glib, prelude::*};

@@ -13,6 +13,7 @@ pub(super) struct Inspector {
     files: gtk4::Button,
     changes: gtk4::Button,
     voice: gtk4::Button,
+    generated: gtk4::Button,
     export: gtk4::Button,
 }
 
@@ -68,8 +69,9 @@ impl Inspector {
         let files = gtk4::Button::new();
         let changes = gtk4::Button::new();
         let voice = gtk4::Button::new();
+        let generated = gtk4::Button::new();
         let export = gtk4::Button::new();
-        for b in [&files, &changes, &voice, &export] {
+        for b in [&files, &changes, &voice, &generated, &export] {
             b.add_css_class("flat");
             body.append(b);
         }
@@ -95,6 +97,7 @@ impl Inspector {
             files,
             changes,
             voice,
+            generated,
             export,
         }
     }
@@ -119,6 +122,21 @@ impl Inspector {
         let page = mw.clone();
         self.voice
             .connect_clicked(move |_| desktop::Route::Voice.open(&page));
+        let page = mw.clone();
+        self.generated.connect_clicked(move |_| {
+            let st = page.state().borrow();
+            let messages = st
+                .main_session_id
+                .as_ref()
+                .and_then(|id| st.live_sessions.get(id))
+                .map(|chat| chat.messages.as_slice())
+                .unwrap_or_default();
+            crate::ui::artifacts::show_generated(
+                page.window(),
+                resolve_lang(&st.config.language),
+                messages,
+            );
+        });
         let export = mw.inner.artifacts_btn.downgrade();
         self.export.connect_clicked(move |_| {
             if let Some(export) = export.upgrade() {
@@ -176,6 +194,13 @@ impl Inspector {
         self.files.set_label(desktop::Route::Workspace.label(l));
         self.changes.set_label(desktop::Route::Git.label(l));
         self.voice.set_label(desktop::Route::Voice.label(l));
+        self.generated
+            .set_label(l.t("Артефакты чата", "Chat artifacts", "Chat-Artefakte"));
+        self.generated.set_sensitive(session.is_some_and(|s| {
+            s.messages
+                .iter()
+                .any(|m| m.role == MessageRole::Assistant && !m.is_streaming)
+        }));
         self.export.set_label(tr(l, "export_chat"));
         self.export
             .set_sensitive(session.is_some_and(|s| !s.messages.is_empty()));
