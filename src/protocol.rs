@@ -89,6 +89,7 @@ pub enum GatewayEvent {
         session_id: String,
         model: String,
         tools: Vec<(String, Vec<String>)>,
+        execution_generation: Option<u64>,
     },
     ToolGenerating {
         session_id: String,
@@ -343,10 +344,14 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 .unwrap_or("")
                 .to_string();
             let tools = parse_tools_map(payload.get("tools"));
+            let execution_generation = payload
+                .get("execution_generation")
+                .and_then(|v| v.as_u64());
             Some(GatewayEvent::SessionInfo {
                 session_id: sid,
                 model,
                 tools,
+                execution_generation,
             })
         }
         "tool.generating" => {
@@ -795,8 +800,17 @@ pub fn build_prompt_submit_with_attachments(
     JsonRpcRequest::new(id, "prompt.submit", params)
 }
 
-pub fn build_session_interrupt(id: &str, live_id: &str) -> JsonRpcRequest {
-    JsonRpcRequest::new(id, "session.interrupt", json!({ "session_id": live_id }))
+pub fn build_session_interrupt(id: &str, live_id: &str, execution_generation: u64) -> JsonRpcRequest {
+    // The gateway fences Stop to the exact running execution generation; a
+    // missing/stale generation is refused as `stale_generation`.
+    JsonRpcRequest::new(
+        id,
+        "session.interrupt",
+        json!({
+            "session_id": live_id,
+            "execution_generation": execution_generation
+        }),
+    )
 }
 
 pub fn build_approval_respond(
@@ -1034,11 +1048,21 @@ pub fn build_session_compress(id: &str, session_id: &str) -> JsonRpcRequest {
     JsonRpcRequest::new(id, "session.compress", json!({ "session_id": session_id }))
 }
 
-pub fn build_session_steer(id: &str, session_id: &str, text: &str) -> JsonRpcRequest {
+pub fn build_session_steer(
+    id: &str,
+    session_id: &str,
+    text: &str,
+    execution_generation: u64,
+) -> JsonRpcRequest {
+    // `session.steer` requires the integer generation of the running turn.
     JsonRpcRequest::new(
         id,
         "session.steer",
-        json!({ "session_id": session_id, "text": text }),
+        json!({
+            "session_id": session_id,
+            "text": text,
+            "execution_generation": execution_generation
+        }),
     )
 }
 

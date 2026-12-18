@@ -82,6 +82,7 @@ pub async fn run_acp_backend(
             stored_id: active_session_id.clone(),
             title: instance.name.clone(),
             for_spotlight: false,
+            execution_generation: 0,
         })
         .await;
 

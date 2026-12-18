@@ -667,9 +667,16 @@ where
                                     );
                                 }
                             }
-                            UiCommand::Interrupt { live_session_id } => {
+                            UiCommand::Interrupt {
+                                live_session_id,
+                                execution_generation,
+                            } => {
                                 send_rpc(
-                                    build_session_interrupt(&next_id("int"), &live_session_id),
+                                    build_session_interrupt(
+                                        &next_id("int"),
+                                        &live_session_id,
+                                        execution_generation,
+                                    ),
                                     PendingRpc::SimpleAck,
                                     &mut pending,
                                     &out_tx,
@@ -764,9 +771,15 @@ where
                             UiCommand::SteerSession {
                                 live_session_id,
                                 text,
+                                execution_generation,
                             } => {
                                 send_rpc(
-                                    build_session_steer(&next_id("steer"), &live_session_id, &text),
+                                    build_session_steer(
+                                        &next_id("steer"),
+                                        &live_session_id,
+                                        &text,
+                                        execution_generation,
+                                    ),
                                     PendingRpc::SessionSteer,
                                     &mut pending,
                                     &out_tx,
@@ -1101,12 +1114,17 @@ async fn handle_incoming_frame(
                         .and_then(|v| v.as_str())
                         .unwrap_or("Новая сессия")
                         .to_string();
+                    let execution_generation = val
+                        .get("execution_generation")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
                     let _ = ev_tx
                         .send(BackendEvent::SessionCreated {
                             live_id: live_id.clone(),
                             stored_id,
                             title,
                             for_spotlight,
+                            execution_generation,
                         })
                         .await;
                     if let Some((text, atts)) = pending_prompt {
@@ -1149,6 +1167,10 @@ async fn handle_incoming_frame(
                         .get("info")
                         .and_then(|i| i.get("usage"))
                         .and_then(parse_context_usage);
+                    let execution_generation = val
+                        .get("execution_generation")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
                     let _ = ev_tx
                         .send(BackendEvent::SessionResumed {
                             live_id: live_id.clone(),
@@ -1157,6 +1179,7 @@ async fn handle_incoming_frame(
                             messages,
                             running,
                             for_spotlight,
+                            execution_generation,
                         })
                         .await;
                     if let Some(u) = usage {
@@ -1437,10 +1460,19 @@ async fn handle_incoming_frame(
                     Some(BackendEvent::UsageUpdated { session_id, usage })
                 }
                 GatewayEvent::SessionInfo {
-                    session_id: _,
+                    session_id,
                     model,
                     tools,
+                    execution_generation,
                 } => {
+                    if let Some(generation) = execution_generation {
+                        let _ = ev_tx
+                            .send(BackendEvent::ExecutionGeneration {
+                                session_id,
+                                generation,
+                            })
+                            .await;
+                    }
                     if !tools.is_empty() {
                         let _ = ev_tx.send(BackendEvent::ToolsLoaded(tools)).await;
                     }

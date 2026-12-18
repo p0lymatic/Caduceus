@@ -172,6 +172,7 @@ pub enum UiCommand {
     },
     Interrupt {
         live_session_id: String,
+        execution_generation: u64,
     },
     RespondApproval {
         live_session_id: String,
@@ -200,6 +201,7 @@ pub enum UiCommand {
     SteerSession {
         live_session_id: String,
         text: String,
+        execution_generation: u64,
     },
     ExecuteSlash {
         live_session_id: Option<String>,
@@ -237,6 +239,7 @@ pub enum BackendEvent {
         stored_id: String,
         title: String,
         for_spotlight: bool,
+        execution_generation: u64,
     },
     SessionResumed {
         live_id: String,
@@ -245,6 +248,11 @@ pub enum BackendEvent {
         messages: Vec<ChatMessage>,
         running: bool,
         for_spotlight: bool,
+        execution_generation: u64,
+    },
+    ExecutionGeneration {
+        session_id: String,
+        generation: u64,
     },
     SessionTitleUpdated {
         session_id: String,
@@ -374,6 +382,7 @@ pub struct SessionState {
     pub live_id: String,
     pub stored_id: String,
     pub title: String,
+    pub execution_generation: u64,
     pub messages: Vec<ChatMessage>,
     pub agent_status: AgentStatus,
     pub is_generating: bool,

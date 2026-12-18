@@ -91,6 +91,7 @@ pub fn handle_backend_event(
             stored_id,
             title,
             for_spotlight,
+            execution_generation,
         } => {
             {
                 let mut st = state.borrow_mut();
@@ -115,6 +116,7 @@ pub fn handle_backend_event(
                         live_id: live_id.clone(),
                         stored_id,
                         title,
+                        execution_generation,
                         messages,
                         agent_status,
                         is_generating,
@@ -142,6 +144,7 @@ pub fn handle_backend_event(
             messages,
             running,
             for_spotlight,
+            execution_generation,
         } => {
             {
                 let mut st = state.borrow_mut();
@@ -151,6 +154,7 @@ pub fn handle_backend_event(
                         live_id: live_id.clone(),
                         stored_id,
                         title,
+                        execution_generation,
                         messages,
                         agent_status: if running {
                             AgentStatus::Thinking
@@ -172,6 +176,17 @@ pub fn handle_backend_event(
             } else {
                 main_win.refresh_sessions();
                 main_win.refresh_chat();
+            }
+        }
+        BackendEvent::ExecutionGeneration {
+            session_id,
+            generation,
+        } => {
+            let mut st = state.borrow_mut();
+            for sess in st.live_sessions.values_mut() {
+                if sess.live_id == session_id || sess.stored_id == session_id {
+                    sess.execution_generation = generation;
+                }
             }
         }
         BackendEvent::SessionTitleUpdated { session_id, title } => {

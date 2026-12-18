@@ -1092,10 +1092,18 @@ impl MainWindow {
     }
 
     fn interrupt_current(&self) {
-        let live_id = self.inner.state.borrow().main_session_id.clone();
+        let st = self.inner.state.borrow();
+        let live_id = st.main_session_id.clone();
         if let Some(lid) = live_id {
+            let generation = st
+                .live_sessions
+                .get(&lid)
+                .map(|s| s.execution_generation)
+                .unwrap_or(0);
+            drop(st);
             let _ = self.inner.ui_tx.send_blocking(UiCommand::Interrupt {
                 live_session_id: lid,
+                execution_generation: generation,
             });
         }
     }
@@ -1140,9 +1148,18 @@ impl MainWindow {
                     }
                 }
                 self.refresh_chat();
+                let generation = self
+                    .inner
+                    .state
+                    .borrow()
+                    .live_sessions
+                    .get(&lid)
+                    .map(|s| s.execution_generation)
+                    .unwrap_or(0);
                 let _ = self.inner.ui_tx.send_blocking(UiCommand::SteerSession {
                     live_session_id: lid,
                     text: trimmed,
+                    execution_generation: generation,
                 });
             }
             return;

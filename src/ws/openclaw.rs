@@ -95,6 +95,7 @@ pub async fn run_openclaw_backend(
             stored_id: session_key.clone(),
             title: instance.name.clone(),
             for_spotlight: false,
+            execution_generation: 0,
         })
         .await;
 

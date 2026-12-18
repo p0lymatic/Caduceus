@@ -319,10 +319,18 @@ impl SpotlightWindow {
     }
 
     fn interrupt(&self) {
-        let sid = self.inner.state.borrow().spotlight_session_id.clone();
+        let st = self.inner.state.borrow();
+        let sid = st.spotlight_session_id.clone();
         if let Some(live_id) = sid {
+            let generation = st
+                .live_sessions
+                .get(&live_id)
+                .map(|s| s.execution_generation)
+                .unwrap_or(0);
+            drop(st);
             let _ = self.inner.ui_tx.send_blocking(UiCommand::Interrupt {
                 live_session_id: live_id,
+                execution_generation: generation,
             });
         }
     }
@@ -405,9 +413,18 @@ impl SpotlightWindow {
                 }
             }
             self.refresh_response();
+            let generation = self
+                .inner
+                .state
+                .borrow()
+                .live_sessions
+                .get(&live_id)
+                .map(|s| s.execution_generation)
+                .unwrap_or(0);
             let _ = self.inner.ui_tx.send_blocking(UiCommand::SteerSession {
                 live_session_id: live_id,
                 text,
+                execution_generation: generation,
             });
             return;
         }
