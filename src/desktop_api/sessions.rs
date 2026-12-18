@@ -158,3 +158,85 @@ fn validate_mutation_identity_before_any_write() {
         6
     );
 }
+
+/// Import text into a new local conversation. Never adopt an untrusted
+/// workspace, system prompt, command history or model from an external file.
+pub fn conversation_text(messages: &Value) -> Vec<Value> {
+    messages
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let role = match m["role"].as_str()? {
+                "user" | "human" => "user",
+                "assistant" => "assistant",
+                _ => return None,
+            };
+            let text = m["content"].as_str().or_else(|| m["text"].as_str())?;
+            if text.trim().is_empty()
+                || m["display_kind"] == "hidden"
+                || m["active"] == 0
+                || m["active"] == false
+            {
+                return None;
+            }
+            Some(json!({"role":role,"content":text}))
+        })
+        .collect()
+}
+impl Api {
+    pub async fn import_transcript(
+        &self,
+        id: &str,
+        title: &str,
+        model: &str,
+        messages: &Value,
+    ) -> Result<()> {
+        let text = conversation_text(messages);
+        if text.is_empty() {
+            return Err("No conversation text to import".into());
+        }
+        let mut row = json!({"id":id,"source":"gui","messages":text});
+        if !model.trim().is_empty() {
+            row["model"] = json!(model)
+        }
+        if !title.trim().is_empty() {
+            row["title"] = json!(format!(
+                "{} · {}",
+                title
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(105)
+                    .collect::<String>(),
+                id.get(id.len().saturating_sub(6)..).unwrap_or(id)
+            ));
+        }
+        let receipt = self
+            .edit_session(id, "import", json!({"sessions":[row]}))
+            .await?;
+        if !receipt["imported_ids"]
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(|a| a == id))
+            && receipt["imported"] != 1
+        {
+            return Err("Hermes did not confirm the import".into());
+        }
+        Ok(())
+    }
+}
+#[test]
+fn import_skips_inactive_rows_and_privileged_fields() {
+    let messages = json!([
+        {"role":"system","content":"system prompt"},
+        {"role":"assistant","content":"text","reasoning":"private","tool_calls":[{}]},
+        {"role":"user","content":"old","active":0},
+        {"role":"tool","content":"output"}
+    ]);
+    assert_eq!(
+        conversation_text(&messages),
+        vec![json!({"role":"assistant","content":"text"})]
+    );
+}

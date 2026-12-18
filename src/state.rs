@@ -446,3 +446,9 @@ impl AppState {
         }
     }
 }
+
+impl ChatMessage {
+    pub fn saved_row(&self) -> Option<u64> {
+        self.id.strip_prefix("message-")?.parse().ok().filter(|n| *n > 0)
+    }
+}

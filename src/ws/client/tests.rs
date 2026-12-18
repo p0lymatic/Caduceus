@@ -97,5 +97,47 @@ async fn disposable_gateway() {
             .unwrap();
         assert_eq!(snapshot["exists"], false);
     }
+    let imported = format!("gtk-{}", uuid::Uuid::new_v4().simple());
+    let messages = json!([
+        {"role":"user","content":"First"},
+        {"role":"assistant","content":"First answer"},
+        {"role":"user","content":"Last"},
+        {"role":"assistant","content":"Last answer"}
+    ]);
+    api.import_transcript(&imported, "GTK import", "hermes-fixture", &messages)
+        .await
+        .unwrap();
+    let resume = |id: String| api.rpc("session.resume", json!({"session_id":id,"source":"gui"}));
+    let history = parse_transcript_messages(&resume(imported.clone()).await.unwrap());
+    assert_eq!(history.len(), 4);
+    let branch = api
+        .edit_session(
+            &imported,
+            "branch",
+            json!({"through_message_id":history[1].saved_row().unwrap()}),
+        )
+        .await
+        .unwrap();
+    let fork = branch["branched_session_id"].as_str().unwrap();
+    let prefix = parse_transcript_messages(&resume(fork.into()).await.unwrap());
+    assert_eq!(prefix.len(), 2);
+    assert_eq!(prefix[1].text, "First answer");
+    let result = api
+        .edit_session(
+            fork,
+            "rewind",
+            json!({"target_message_id":prefix[0].saved_row().unwrap()}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["rewound_count"], 2);
+    assert!(parse_transcript_messages(&resume(fork.into()).await.unwrap()).is_empty());
+    assert_eq!(
+        parse_transcript_messages(&resume(imported.clone()).await.unwrap()).len(),
+        4
+    );
+    for id in [fork, &imported] {
+        api.edit_session(id, "delete", json!({})).await.unwrap();
+    }
     worker.abort();
 }

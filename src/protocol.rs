@@ -569,7 +569,9 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
             .unwrap_or("")
             .to_string();
 
-        let message_key = row["id"].as_u64().or_else(||row["message_id"].as_u64())
+        // A message UID or a display index is never a database row. Only
+        // the authority's row_id (WS) or id (REST) can name a rewind cut.
+        let message_key = row["row_id"].as_u64().or_else(||row["id"].as_u64())
             .filter(|n| *n>0).map(|id|format!("message-{id}")).unwrap_or_else(||format!("hist-{idx}"));
         match role_str {
             "user" | "human" => {
@@ -1268,6 +1270,17 @@ pub fn build_config_set(id: &str, key: &str, value: Value) -> JsonRpcRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_only_accepts_durable_row_ids() {
+        let v = json!({"messages":[
+            {"row_id":43,"id":2,"role":"user","content":"first"},
+            {"message_id":44,"role":"assistant","content":"second"},
+            {"id":45,"role":"user","content":"third"}
+        ]});
+        let ids: Vec<_> = parse_transcript_messages(&v).iter().map(ChatMessage::saved_row).collect();
+        assert_eq!(ids, [Some(43), None, Some(45)]);
+    }
 
     #[test]
     fn test_parse_coalesced_events_and_requests() {
