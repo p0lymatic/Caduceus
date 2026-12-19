@@ -343,12 +343,13 @@ fn admission(v: &Value, session: &Created, profile: &str) -> Admission {
             || v["ref"]["session_id"].as_str() != Some(&session.live)
             || v["ref"]["profile_id"].as_str() != Some(&auth.profile_id)
             || v["authority_epoch"].as_u64() != Some(auth.epoch)
-            || !v["sequence"].is_u64()
+            || v["sequence"].as_u64().is_none_or(|n| n == 0)
             || v.get("execution_generation").is_none()
         {
             return Admission::Unknown;
         }
         let unclaimed = v["execution_generation"].is_null();
+        let pending_outcome = v.get("outcome").is_some_and(Value::is_null);
         // The freshly seeded session's first claim advances its generation
         // once. The normal admission ACK is still queued and has no claim.
         let first_claim = session
@@ -356,10 +357,10 @@ fn admission(v: &Value, session: &Created, profile: &str) -> Admission {
             .checked_add(1)
             .is_some_and(|generation| v["execution_generation"].as_u64() == Some(generation));
         match status {
-            Some("queued") if unclaimed && v["outcome"].is_null() => {
+            Some("queued") if unclaimed && pending_outcome => {
                 Admission::Accepted { terminal: false }
             }
-            Some("started") if first_claim && v["outcome"].is_null() => {
+            Some("started") if first_claim && pending_outcome => {
                 Admission::Accepted { terminal: false }
             }
             Some("terminal") if (unclaimed || first_claim) && id(&v["outcome"]).is_some() => {
@@ -524,11 +525,18 @@ mod tests {
             ("admission_id", json!("")),
             ("ref", json!({"session_id":"fixture","profile_id":"other"})),
             ("sequence", json!(null)),
+            ("sequence", json!(0)),
         ] {
             let mut reply = v.clone();
             reply[field] = bad;
             assert_eq!(admission(&reply, &session, "default"), Admission::Unknown);
         }
+        let mut incomplete = queued.clone();
+        incomplete.as_object_mut().unwrap().remove("outcome");
+        assert_eq!(
+            admission(&incomplete, &session, "default"),
+            Admission::Unknown
+        );
         assert_eq!(
             admission(&json!({"ok":true}), &session, "default"),
             Admission::Unknown
