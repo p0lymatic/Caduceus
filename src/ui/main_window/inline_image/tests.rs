@@ -247,6 +247,7 @@ async fn exercise(mw: &MainWindow, ui: &async_channel::Receiver<UiCommand>) {
             || (mw.window.width() - width).abs() <= 2 && b.is_mapped() && b.width() > 0,
         )
         .await;
+        glib::timeout_future(Duration::from_millis(210)).await;
         label(&b, open);
         assert!(b.is_sensitive() && b.is_focusable() && !b.gets_focus_on_click());
         // Pointer activation must not move focus out of the selected
@@ -260,8 +261,9 @@ async fn exercise(mw: &MainWindow, ui: &async_channel::Receiver<UiCommand>) {
             editor.clone().upcast::<gtk4::Widget>()
         };
         buffer.select_range(&buffer.iter_at_offset(7), &buffer.iter_at_offset(2));
+        glib::timeout_future(Duration::from_millis(120)).await;
         let before = editor_state(mw);
-        assert_eq!(before.2, Some((2, 7)));
+        assert_eq!(before.2, Some((2, 7)), "{style}: pre-activation selection");
         assert_eq!(
             gtk4::prelude::GtkWindowExt::focus(&mw.window).as_ref(),
             Some(&prior_focus)
@@ -272,7 +274,13 @@ async fn exercise(mw: &MainWindow, ui: &async_channel::Receiver<UiCommand>) {
         } else {
             b.emit_clicked();
         }
+        assert_eq!(
+            editor_state(mw),
+            before,
+            "{style}: immediately after activation"
+        );
         let dialog = current_dialog(mw).await;
+        assert_eq!(editor_state(mw), before, "{style}: mapped viewer");
         b.emit_clicked();
         assert_eq!(mw.window.visible_dialog().as_ref(), Some(&dialog));
         verify_own_texture(mw, &dialog, LEFT, RIGHT);
@@ -282,7 +290,7 @@ async fn exercise(mw: &MainWindow, ui: &async_channel::Receiver<UiCommand>) {
         dismiss.emit_clicked();
         dismissed(mw, &dialog).await;
         assert!(viewer.active.borrow().is_none());
-        assert_eq!(editor_state(mw), before);
+        assert_eq!(editor_state(mw), before, "{style}: dismissed viewer");
         assert_eq!(
             gtk4::prelude::GtkWindowExt::focus(&mw.window).as_ref(),
             Some(&prior_focus)
