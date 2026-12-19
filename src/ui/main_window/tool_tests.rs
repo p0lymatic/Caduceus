@@ -329,10 +329,7 @@ impl MainWindow {
             sess.agent_status = AgentStatus::Idle;
         }
         draft.set_text("");
-        self.window.set_default_size(1100, 740);
-        self.inner.shell.set_show_sidebar(true);
-        self.retranslate();
-        settle().await;
+        self.restore_wide_window().await;
     }
 }
 
@@ -656,9 +653,6 @@ impl MainWindow {
             st.config.appearance.ui_style = style;
             st.config.language = lang;
         }
-        self.window.set_default_size(1100, 740);
-        self.inner.shell.set_show_sidebar(true);
-        self.retranslate();
-        settle().await;
+        self.restore_wide_window().await;
     }
 }

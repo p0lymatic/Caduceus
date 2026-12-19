@@ -75,6 +75,24 @@ fn defer_dialog_release(dialog: &adw::Dialog) {
 
 #[cfg(test)]
 impl MainWindow {
+    async fn restore_wide_window(&self) {
+        self.window.set_default_size(1100, 740);
+        self.retranslate();
+        // Let the wide breakpoint reopen the sidebar. Forcing it open on the
+        // old, narrow view would race the compositor with a drawer animation.
+        for _ in 0..100 {
+            if self.window.width() >= 1050
+                && self.inner.root_stack.is_mapped()
+                && !self.inner.shell.is_collapsed()
+                && self.inner.shell.shows_sidebar()
+            {
+                return;
+            }
+            glib::timeout_future(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("the expanded sidebar did not return after resizing");
+    }
+
     // Attachment and dialog shortcuts can install other key controllers first.
     fn chat_keys(&self) -> gtk4::EventControllerKey {
         let controllers = self.window.observe_controllers();

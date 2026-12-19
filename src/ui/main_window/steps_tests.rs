@@ -314,9 +314,6 @@ impl MainWindow {
             s.config.appearance.ui_style = style;
             s.config.language = lang;
         }
-        self.window.set_default_size(1100, 740);
-        self.inner.shell.set_show_sidebar(true);
-        self.retranslate();
-        settle().await;
+        self.restore_wide_window().await;
     }
 }
