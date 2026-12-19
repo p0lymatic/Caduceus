@@ -179,7 +179,16 @@ fn display_excerpt(row: &Value, role: &str) -> Result<Option<Excerpt>, Error> {
     let text = crate::protocol::extract_content_text(row);
     let (kind, body) = match crate::transcript::project(row, role, &text) {
         Projection::Hidden => return Ok(None),
-        Projection::Notice(_, body) => (Role::Notice, body),
+        Projection::Notice(notice, body) => {
+            // Include the classified notice title in the same plain, bounded excerpt.
+            let shown = match (notice.title.as_str(), body.trim()) {
+                ("", _) => body,
+                (_, "") => notice.title,
+                (title, details) if title == details => body,
+                (title, _) => format!("{title}\n\n{body}"),
+            };
+            (Role::Notice, shown)
+        }
         Projection::Conversation => (role_kind, text),
     };
     if body.trim().is_empty() {
@@ -268,6 +277,79 @@ mod tests {
         ancestor["messages"][0]["session_id"] = json!("compression-parent");
         assert_eq!(parse(ancestor).unwrap_err(), Error::Owner);
         assert!(decode(fixture().to_string().as_bytes(), "fixture-full", "").is_err());
+    }
+
+    #[test]
+    fn title_only_machine_notice_keeps_its_role_next_to_similar_human_text() {
+        let mut page = fixture();
+        page["messages"][0]["content"] = json!("I wrote that the background check timed out.");
+        page["messages"][0]["display_text"] = json!("Background check timed out");
+        page["messages"][3]["display_content"] = json!("");
+        page["messages"][3]["display_metadata"] =
+            json!({"display_text":"Background check timed out"});
+        page["messages"][4]["display_kind"] = json!("process_complete");
+        page["messages"][4]["display_metadata"] =
+            json!({"model_only":true,"display_text":"hidden title"});
+
+        let page = parse(page).unwrap();
+        assert_eq!(
+            page.excerpts
+                .iter()
+                .map(|e| (e.role, e.text.as_str(), e.clipped))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    Role::User,
+                    "I wrote that the background check timed out.",
+                    false
+                ),
+                (Role::Assistant, "<b>literal</b>", false),
+                (Role::Notice, "Background check timed out", false),
+            ]
+        );
+    }
+
+    #[test]
+    fn notice_excerpt_preserves_body_only_and_never_repeats_identical_copy() {
+        for (title, body, expected) in [
+            (" ", " \t", None),
+            ("", "Existing detail", Some("Existing detail")),
+            ("Check failed", " Check failed ", Some(" Check failed ")),
+            (
+                "Check failed",
+                "No results were returned.",
+                Some("Check failed\n\nNo results were returned."),
+            ),
+        ] {
+            let row =
+                json!({"display_kind":"internal_notification","display_text":title,"content":body});
+            let actual = display_excerpt(&row, "user").unwrap();
+            assert_eq!(
+                actual
+                    .as_ref()
+                    .map(|e| (e.role, e.text.as_str(), e.clipped)),
+                expected.map(|text| (Role::Notice, text, false)),
+            );
+        }
+    }
+
+    #[test]
+    fn notice_title_and_detail_share_existing_plain_excerpt_limits() {
+        let mut row = json!({
+            "display_kind":"internal_notification",
+            "display_text":"<status>\u{202e}",
+            "content":"🙂".repeat(2000),
+        });
+        let displayed = display_excerpt(&row, "user").unwrap().unwrap();
+        assert_eq!(displayed.role, Role::Notice);
+        assert!(displayed.text.starts_with("<status>�\n\n🙂"));
+        assert!(displayed.clipped && displayed.text.len() <= 6144);
+        assert!(displayed.text.len() + '🙂'.len_utf8() > 6144);
+
+        row["content"] = json!("Detail.\n".repeat(30));
+        let displayed = display_excerpt(&row, "user").unwrap().unwrap();
+        assert!(displayed.text.starts_with("<status>�\n\nDetail."));
+        assert!(displayed.clipped && displayed.text.lines().count() == 28);
     }
 
     #[test]
