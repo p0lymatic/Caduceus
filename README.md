@@ -54,7 +54,7 @@ Make sure your distribution's GTK and libadwaita development packages meet the m
 ## Build and run
 
 ```bash
-git clone https://github.com/p0lymatic/Caduceus.git
+git clone --branch overhaul https://github.com/p0lymatic/Caduceus.git
 cd Caduceus
 cargo build --release
 ./target/release/caduceus
@@ -112,6 +112,15 @@ For remote gateways, use the gateway's reachable WebSocket URL and configure its
 In the main window (Desktop or Classic), press **F1** or choose **Keyboard
 shortcuts** from the **Ctrl+K** command palette. The guide shows which keys
 work in the window, the sidebar, the chat search and the message editor.
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+K` | Open the command palette |
+| `Ctrl+P` | Switch to a chat from the current Hermes profile’s already loaded list |
+| `Ctrl+F` | Find text in the open chat’s already loaded messages |
+| `F1` | Open the keyboard shortcuts guide |
+
+Search and quick switching search locally. Selecting a chat can load it if it is not already open or cached.
 
 ## Spotlight
 
