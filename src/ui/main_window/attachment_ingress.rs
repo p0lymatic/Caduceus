@@ -1,7 +1,14 @@
-//! Single-file feedback shared by the composer drop target and file chooser.
+//! Local draft attachment acquisition and feedback, without uploading.
 use super::*;
 use crate::i18n::ResolvedLang;
-use std::{io, path::Path};
+use std::{
+    borrow::Cow,
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+
+const CHOOSER_FILES: u32 = 8;
+const CHOOSER_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Feedback {
@@ -32,10 +39,10 @@ impl Feedback {
     }
 }
 
-fn read_attachment(
+fn read_attachment<E>(
     path: &Path,
-    read: impl FnOnce(&Path) -> io::Result<Vec<u8>>,
-) -> io::Result<Attachment> {
+    read: impl FnOnce(&Path) -> Result<Vec<u8>, E>,
+) -> Result<Attachment, E> {
     let bytes = read(path)?;
     let name = path
         .file_name()
@@ -63,6 +70,110 @@ fn read_attachment(
         base64_data: base64::engine::general_purpose::STANDARD.encode(&bytes),
         raw_bytes: bytes,
     })
+}
+
+#[derive(Default)]
+struct Selection {
+    files: Vec<Attachment>,
+    skipped: u32,
+    unreadable: bool,
+    size_limited: bool,
+}
+
+impl Selection {
+    fn message(&self, l: ResolvedLang) -> Cow<'static, str> {
+        let added = self.files.len();
+        let skipped = self.skipped;
+        match (added, skipped) {
+            (1, 0) => Feedback::Attached.text(l).into(),
+            (0, 0) => Feedback::NotAttached.text(l).into(),
+            (0, 1) if self.unreadable => Feedback::Unreadable.text(l).into(),
+            (0, 1) if !self.size_limited => Feedback::NotAttached.text(l).into(),
+            (_, 0) => format!(
+                "{}: {added}",
+                l.t(
+                    "В черновик добавлено файлов",
+                    "Files added to draft",
+                    "Dateien zum Entwurf hinzugefügt"
+                )
+            )
+            .into(),
+            (_, _) => {
+                let mut message = format!(
+                    "{}: {added} · {}: {skipped}",
+                    l.t("Добавлено", "Added", "Hinzugefügt"),
+                    l.t("Не прикреплено", "Not attached", "Nicht angehängt"),
+                );
+                if self.size_limited {
+                    let unit = l.t("МиБ", "MiB", "MiB");
+                    let limit = l.t("лимит", "limit", "Limit");
+                    let size = CHOOSER_BYTES / (1024 * 1024);
+                    message.push_str(&format!(" ({limit}: {size} {unit})"));
+                }
+                message.into()
+            }
+        }
+    }
+}
+
+fn too_many(l: ResolvedLang) -> String {
+    match l {
+        ResolvedLang::Ru => format!("Выберите не больше {CHOOSER_FILES} файлов"),
+        ResolvedLang::En => format!("Select {CHOOSER_FILES} files or fewer"),
+        ResolvedLang::De => format!("Wähle höchstens {CHOOSER_FILES} Dateien"),
+    }
+}
+
+enum SelectionError {
+    Read,
+    Size,
+}
+
+fn bounded_read(reader: impl Read, budget: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    // Read one extra byte to distinguish an exact fit from a partial file;
+    // a selected file is never silently attached in truncated form.
+    reader.take(budget as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn read_selection(
+    count: u32,
+    mut path: impl FnMut(u32) -> Option<PathBuf>,
+    mut read: impl FnMut(&Path, usize) -> io::Result<Vec<u8>>,
+    mut budget: usize,
+) -> Option<Selection> {
+    if count > CHOOSER_FILES {
+        return None; // Don't even inspect a subset of a rejected selection.
+    }
+
+    let mut selected = Selection::default();
+    for pos in 0..count {
+        let Some(path) = path(pos) else {
+            selected.skipped += 1;
+            continue;
+        };
+        match read_attachment(&path, |path| {
+            let bytes = read(path, budget).map_err(|_| SelectionError::Read)?;
+            if bytes.len() > budget {
+                return Err(SelectionError::Size);
+            }
+            Ok(bytes)
+        }) {
+            Ok(attachment) => {
+                budget -= attachment.raw_bytes.len();
+                selected.files.push(attachment);
+            }
+            Err(error) => {
+                selected.skipped += 1;
+                match error {
+                    SelectionError::Read => selected.unreadable = true,
+                    SelectionError::Size => selected.size_limited = true,
+                }
+            }
+        }
+    }
+    Some(selected)
 }
 
 #[derive(PartialEq, Eq)]
@@ -119,31 +230,48 @@ impl MainWindow {
             return;
         };
         let picker = gtk4::FileDialog::builder()
-            .title(tr(self.lang(), "attach_file"))
+            .title(tr(self.lang(), "attach_files"))
             .build();
         let mw = self.clone();
-        picker.open(
+        picker.open_multiple(
             Some(&self.window),
             None::<&gio::Cancellable>,
             move |result| mw.finish_attachment_choice(scope, result),
         );
     }
 
-    fn finish_attachment_choice(&self, old_scope: Scope, result: Result<gio::File, glib::Error>) {
+    fn finish_attachment_choice(
+        &self,
+        old_scope: Scope,
+        result: Result<gio::ListModel, glib::Error>,
+    ) {
         if self.attachment_scope().as_ref() != Some(&old_scope) {
             return;
         }
-        match result {
-            Ok(file) => {
-                if let Some(path) = file.path() {
-                    self.attach_path(&path);
-                } else {
-                    self.attachment_feedback(Feedback::NotAttached);
-                }
+        let files = match result {
+            Ok(files) => files,
+            Err(error) if cancelled(&error) => return,
+            Err(_) => {
+                self.attachment_feedback(Feedback::NotAttached);
+                return;
             }
-            Err(error) if cancelled(&error) => (),
-            Err(_) => self.attachment_feedback(Feedback::NotAttached),
+        };
+        let selection = read_selection(
+            files.n_items(),
+            |pos| files.item(pos).and_downcast::<gio::File>()?.path(),
+            |path, budget| bounded_read(std::fs::File::open(path)?, budget),
+            CHOOSER_BYTES,
+        );
+        let l = self.lang();
+        let Some(selection) = selection else {
+            self.show_attachment_feedback(&too_many(l));
+            return;
+        };
+        let message = selection.message(l);
+        if !selection.files.is_empty() {
+            self.add_attachments(selection.files);
         }
+        self.show_attachment_feedback(&message);
     }
 
     fn attach_path(&self, path: &Path) {
@@ -158,7 +286,10 @@ impl MainWindow {
     }
 
     fn attachment_feedback(&self, result: Feedback) {
-        let message = result.text(self.lang());
+        self.show_attachment_feedback(result.text(self.lang()));
+    }
+
+    fn show_attachment_feedback(&self, message: &str) {
         let toast = self.inner.attachment_feedback.upgrade().unwrap_or_else(|| {
             let toast = adw::Toast::builder()
                 .title(message)

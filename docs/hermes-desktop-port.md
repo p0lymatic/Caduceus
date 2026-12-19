@@ -180,13 +180,18 @@ subscription-loss event. Leaving the view, switching chat/owner, or closing
 the preview prevents a delayed response from opening or replacing a view,
 even when the user has since returned to the original chat.
 
-## Attaching a file to a draft
+## Attaching files to a draft
 
-Dropping one local file into the composer or selecting one with the file
-chooser adds a chip and confirms it locally. If the file cannot be read,
-Caduceus says so without changing the existing text or attachments, or putting
-the dropped path into the editor. Cancelling the picker is silent. Neither path
-uploads a file or sends a message.
+Drop one local file into the composer, or use **Files** to select several.
+The chooser takes at most eight files per confirmation and adds up to 32 MiB
+of new file data. Choosing more than eight adds none; otherwise readable files
+that fit are attached in chooser order, with one result for the whole selection.
+Files are not truncated to fit. This is a chooser limit, not a limit on the
+draft; the strip still starts out showing two chips.
+
+A read failure does not alter text or existing attachments, or put a dropped
+path into the editor. Cancel is silent, and choosing or dropping files never
+uploads a file or sends a message. **Send** remains a separate action.
 
 The synthetic file and chooser check runs separately on the private display:
 

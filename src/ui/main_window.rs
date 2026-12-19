@@ -1805,7 +1805,7 @@ impl MainWindow {
                 .spacing(8)
                 .build();
             file_row.append(&gtk4::Image::from_icon_name("document-open-symbolic"));
-            file_row.append(&gtk4::Label::new(Some(tr(lang, "file"))));
+            file_row.append(&gtk4::Label::new(Some(tr(lang, "files"))));
             let file_btn = gtk4::Button::builder()
                 .child(&file_row)
                 .css_classes(["flat"])
@@ -1864,6 +1864,12 @@ impl MainWindow {
 
     pub fn add_attachment(&self, att: Attachment) {
         self.inner.pending_attachments.borrow_mut().push(att);
+        self.refresh_attachments_strip();
+        self.update_send_button(self.is_current_generating());
+    }
+
+    fn add_attachments(&self, batch: Vec<Attachment>) {
+        self.inner.pending_attachments.borrow_mut().extend(batch);
         self.refresh_attachments_strip();
         self.update_send_button(self.is_current_generating());
     }

@@ -180,10 +180,10 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::En => "Screenshot",
             ResolvedLang::De => "Bildschirmfoto",
         },
-        "file" => match lang {
-            ResolvedLang::Ru => "Файл",
-            ResolvedLang::En => "File",
-            ResolvedLang::De => "Datei",
+        "files" => match lang {
+            ResolvedLang::Ru => "Файлы",
+            ResolvedLang::En => "Files",
+            ResolvedLang::De => "Dateien",
         },
         "send" => match lang {
             ResolvedLang::Ru => "Отправить",
@@ -745,10 +745,10 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::En => "Steer",
             ResolvedLang::De => "Steuern",
         },
-        "attach_file" => match lang {
-            ResolvedLang::Ru => "Прикрепить файл",
-            ResolvedLang::En => "Attach file",
-            ResolvedLang::De => "Datei anhängen",
+        "attach_files" => match lang {
+            ResolvedLang::Ru => "Прикрепить файлы",
+            ResolvedLang::En => "Attach files",
+            ResolvedLang::De => "Dateien anhängen",
         },
         "seconds_short" => match lang {
             ResolvedLang::Ru => "с",
