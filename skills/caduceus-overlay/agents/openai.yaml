@@ -1,0 +1,4 @@
+interface:
+  display_name: "Caduceus Overlay"
+  short_description: "Point out a control on screen without moving the mouse"
+  default_prompt: "Use $caduceus-overlay to show me where to click on my current screen."

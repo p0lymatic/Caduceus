@@ -209,6 +209,15 @@ mcp_servers:
     url: http://127.0.0.1:9741/mcp
 ```
 
+To teach Hermes how to point out controls, install the [Caduceus Overlay skill](skills/caduceus-overlay/SKILL.md) from this checkout and start a new conversation.
+
+```sh
+mkdir -p ~/.hermes/skills
+cp -R skills/caduceus-overlay ~/.hermes/skills/
+```
+
+Attach a full-monitor screenshot and ask “Show me where to click Save.” The marker disappears automatically. Ask “Clear the pointer” to remove it sooner. The skill includes a local Python 3.11+ helper for clients without MCP tools.
+
 To access the server from another machine, change `[overlay].mcp_bind` in Caduceus's config to a reachable interface and set a non-empty `[overlay].mcp_auth_token`. Requests must then include `Authorization: Bearer <token>`; Caduceus refuses to bind to a non-loopback address without a token. Only expose it on a network you trust.
 
 ```toml
