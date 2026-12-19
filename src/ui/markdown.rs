@@ -244,7 +244,25 @@ fn flush_markup(
     }
 }
 
+pub(crate) struct CodeView<'a> {
+    pub header: &'a gtk4::Box,
+    pub language: &'a gtk4::Label,
+    pub label: &'a gtk4::Label,
+    pub scroll: &'a gtk4::ScrolledWindow,
+    pub ordinal: usize,
+    pub source: &'a str,
+}
+
 pub fn render_markdown_into(container: &gtk4::Box, md: &str, ui_lang: ResolvedLang) {
+    render_markdown_with_code(container, md, ui_lang, |_| {});
+}
+
+pub(crate) fn render_markdown_with_code(
+    container: &gtk4::Box,
+    md: &str,
+    ui_lang: ResolvedLang,
+    mut decorate_code: impl FnMut(CodeView<'_>),
+) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
@@ -262,6 +280,7 @@ pub fn render_markdown_into(container: &gtk4::Box, md: &str, ui_lang: ResolvedLa
         return;
     }
 
+    let mut ordinal = 0;
     for block in blocks {
         match block {
             MdBlock::Table(table) => container.append(&table.widget(ui_lang)),
@@ -321,6 +340,15 @@ pub fn render_markdown_into(container: &gtk4::Box, md: &str, ui_lang: ResolvedLa
                     .css_classes(["code-content"])
                     .build();
                 scroller.set_child(Some(&code_lbl));
+                decorate_code(CodeView {
+                    header: &header,
+                    language: &lang_lbl,
+                    label: &code_lbl,
+                    scroll: &scroller,
+                    ordinal,
+                    source: &code,
+                });
+                ordinal += 1;
                 card.append(&scroller);
                 container.append(&card);
             }

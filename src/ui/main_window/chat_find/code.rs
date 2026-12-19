@@ -78,10 +78,14 @@ fn horizontal_span(
     Some((x(left)?, x(right)?))
 }
 
+pub(super) fn unwrapped(label: &gtk4::Label) -> bool {
+    label.has_css_class("code-content") && !label.wraps()
+}
+
 /// A non-code label or ambiguous hit is not a failure; leave its horizontal
 /// position alone. Return false only when code viewport geometry needs another frame.
 pub(super) fn reveal(label: &gtk4::Label, query: &str, bytes: usize) -> bool {
-    if !label.has_css_class("code-content") {
+    if !unwrapped(label) {
         return true;
     }
     // Only the viewport whose one, direct child is the matched code label:

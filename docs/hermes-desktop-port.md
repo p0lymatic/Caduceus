@@ -154,6 +154,14 @@ The scoped private GTK check measures the matched glyphs in the code viewport:
 bash scripts/test-desktop.sh cargo test --locked markdown_code_find_workflows -- --ignored --test-threads=1
 ```
 
+### Wrapping long code lines
+
+Once a reply is no longer streaming, use the code block's **Wrap lines**
+button next to **Copy**. It starts off. Wrapping changes only that code block's layout, not
+its text or what Copy will copy. Choices stay in the current chat view and
+reset after leaving it. A streaming reply keeps the usual code view until
+it finishes.
+
 ### Markdown tables
 
 Markdown tables render as separate native grids. Cells wrap, column alignment

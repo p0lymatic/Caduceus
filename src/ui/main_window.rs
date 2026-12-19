@@ -2,6 +2,7 @@
 mod attachment_chip_tests;
 mod attachment_ingress;
 mod chat_find;
+mod code_wrap;
 #[cfg(test)]
 mod composer_tests;
 mod first_submit;
@@ -98,6 +99,7 @@ struct MainWindowInner {
     first_submit: first_submit::FirstSubmit,
     model_picker: model_picker::Picker,
     chat_find: chat_find::Find,
+    code_wrap: code_wrap::Wraps,
     draft_key: RefCell<Option<DraftKey>>,
     draft_serial: std::cell::Cell<u64>,
     attachment_feedback: glib::WeakRef<adw::Toast>,
@@ -825,6 +827,7 @@ impl MainWindow {
             first_submit,
             model_picker: Default::default(),
             chat_find,
+            code_wrap: Default::default(),
             draft_key: RefCell::new(None),
             draft_serial: Default::default(),
             attachment_feedback: Default::default(),
@@ -3358,7 +3361,16 @@ impl MainWindow {
                         .spacing(8)
                         .css_classes(["assistant-text-body"])
                         .build();
-                    render_markdown_into(&body_box, &msg.text, lang);
+                    if msg.is_streaming {
+                        render_markdown_into(&body_box, &msg.text, lang);
+                    } else {
+                        crate::ui::markdown::render_markdown_with_code(
+                            &body_box,
+                            &msg.text,
+                            lang,
+                            |view| self.mount_code_wrap(&msg.id, idx, lang, view),
+                        );
+                    }
                     has_loaded_body |= body_box.first_child().is_some();
                     mounted.assistant(&msg.id, idx, &body_box);
                     if is_last && msg.is_streaming {

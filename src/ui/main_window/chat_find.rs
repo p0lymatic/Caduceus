@@ -34,6 +34,7 @@ impl TranscriptScope {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Context {
     transcript: TranscriptScope,
     api: Option<Api>,
@@ -676,13 +677,16 @@ fn focus_in(focus: &gtk4::Widget, ancestor: &impl IsA<gtk4::Widget>) -> bool {
 }
 
 impl MainWindow {
-    pub(super) fn transcript_view_context(&self) -> Option<Context> {
+    fn chat_obscured_by_drawer(&self) -> bool {
+        [&self.inner.shell, &self.inner.chat_split]
+            .iter()
+            .any(|d| d.is_collapsed() && d.shows_sidebar())
+    }
+
+    fn transcript_page_context(&self) -> Option<Context> {
         if self.inner.root_stack.visible_child_name().as_deref() != Some("main")
             || self.inner.page_stack.visible_child_name().as_deref() != Some("chat")
             || self.inner.opening.get().is_some()
-            || [&self.inner.shell, &self.inner.chat_split]
-                .iter()
-                .any(|d| d.is_collapsed() && d.shows_sidebar())
         {
             return None;
         }
@@ -694,9 +698,19 @@ impl MainWindow {
         })
     }
 
+    pub(super) fn transcript_view_context(&self) -> Option<Context> {
+        if self.chat_obscured_by_drawer() {
+            None
+        } else {
+            self.transcript_page_context()
+        }
+    }
+
     pub(super) fn sync_chat_find(&self) {
         let f = &self.inner.chat_find;
-        let current = self.transcript_view_context();
+        let page = self.transcript_page_context();
+        self.sync_code_wrap(page.as_ref());
+        let current = page.filter(|_| !self.chat_obscured_by_drawer());
         let same = match (&*f.context.borrow(), &current) {
             (Some(a), Some(b)) => a.same(b),
             (None, None) => true,
@@ -929,7 +943,14 @@ impl MainWindow {
         let serial = f.serial.get();
         let jump = f.jump.get().wrapping_add(1);
         f.jump.set(jump);
-        self.queue_chat_find_jump(hit, query, serial, jump, step, 4);
+        // A step planned in a wrapped view must not become a horizontal
+        // jump just because the user turns Wrap off before allocation.
+        let reveal_code = step
+            && hit
+                .label
+                .upgrade()
+                .is_some_and(|label| code::unwrapped(&label));
+        self.queue_chat_find_jump(hit, query, serial, jump, reveal_code, 4);
     }
 
     fn queue_chat_find_jump(
@@ -938,7 +959,7 @@ impl MainWindow {
         query: String,
         serial: u64,
         jump: u64,
-        step: bool,
+        reveal_code: bool,
         retries: u8,
     ) {
         let f = &self.inner.chat_find;
@@ -1000,7 +1021,7 @@ impl MainWindow {
                         query.clone(),
                         serial,
                         jump,
-                        step,
+                        reveal_code,
                         retries - 1,
                     );
                 }
@@ -1043,7 +1064,7 @@ impl MainWindow {
             // Keep normal vertical navigation as the query is typed.
             // Only stepping explicitly to a result can move its code pane;
             // it must not replace the ordinary vertical jump.
-            if step
+            if reveal_code
                 && mw.window.visible_dialog().is_none()
                 && !code::reveal(&w, &query, target.visible_bytes)
             {
