@@ -90,36 +90,51 @@ pub fn check(current: &str) -> Result<Option<Release>, String> {
         .timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|e| e.to_string())?;
-    let response = client
-        .get(format!(
-            "https://api.github.com/repos/{REPO}/releases?per_page=10"
-        ))
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .map_err(|e| e.to_string())?;
-    if !response.status().is_success() {
-        return Err(format!("GitHub returned {}", response.status()));
+    check_pages(current, |page| {
+        let response = client
+            .get(format!(
+                "https://api.github.com/repos/{REPO}/releases?per_page={PAGE_SIZE}&page={page}"
+            ))
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .map_err(|e| e.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("GitHub returned {}", response.status()));
+        }
+        response.json().map_err(|e| e.to_string())
+    })
+}
+
+const PAGE_SIZE: usize = 100;
+
+fn check_pages(
+    current: &str,
+    mut fetch: impl FnMut(usize) -> Result<Vec<Value>, String>,
+) -> Result<Option<Release>, String> {
+    // One release per commit can fill entire pages. Avoid downloading an
+    // unbounded history on every startup if no version has been published.
+    for page in 1..=10 {
+        let rows = fetch(page)?;
+        let mut best: Option<Release> = None;
+        for row in &rows {
+            if row["draft"] == true || row["tag_name"].as_str().and_then(semver).is_none() {
+                continue;
+            }
+            let Some(release) = parse_release(row) else {
+                continue;
+            };
+            if best
+                .as_ref()
+                .is_none_or(|b| newer(&release.version, &b.version))
+            {
+                best = Some(release);
+            }
+        }
+        if best.is_some() || rows.len() < PAGE_SIZE {
+            return Ok(best.filter(|r| newer(&r.version, current)));
+        }
     }
-    let rows: Vec<Value> = response.json().map_err(|e| e.to_string())?;
-    let mut best: Option<Release> = None;
-    for row in &rows {
-        if row.get("draft").and_then(Value::as_bool).unwrap_or(false) {
-            continue;
-        }
-        let Some(release) = parse_release(row) else {
-            continue;
-        };
-        if !newer(&release.version, current) {
-            continue;
-        }
-        let better = best
-            .as_ref()
-            .is_none_or(|b| newer(&release.version, &b.version));
-        if better {
-            best = Some(release);
-        }
-    }
-    Ok(best)
+    Ok(None)
 }
 
 /// A release binary can only replace a user-owned installation. Packages
@@ -186,6 +201,26 @@ mod tests {
         assert!(!newer("1.0.0-beta.2", "1.0.0"));
         assert!(!newer("0.9.9", "1.0.0"));
         assert!(!newer("garbage", "1.0.0"));
+    }
+
+    #[test]
+    fn snapshot_pages_cannot_hide_a_versioned_update() {
+        let fetch = |page| match page {
+            1 => Ok(vec![
+                serde_json::json!({
+                    "tag_name": "caduceus-bleeding-edge-123abcd", "html_url": "snapshot"
+                });
+                PAGE_SIZE
+            ]),
+            2 => Ok(vec![
+                serde_json::json!({"tag_name": "v3.0.0", "html_url": "draft", "draft": true}),
+                serde_json::json!({"tag_name": "caduceus-beta-123abcd", "html_url": "manual"}),
+                serde_json::json!({"tag_name": "v1.0.2", "html_url": "update"}),
+            ]),
+            _ => panic!("unexpected extra page"),
+        };
+        assert_eq!(check_pages("1.0.1", fetch).unwrap().unwrap().page, "update");
+        assert!(check_pages("1.0.2", fetch).unwrap().is_none());
     }
 
     #[test]
