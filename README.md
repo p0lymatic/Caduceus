@@ -15,6 +15,14 @@
 
 No Electron, no X11 workarounds, and no simulated mouse or keyboard input. Caduceus is designed around GTK4, libadwaita, and GNOME on Wayland.
 
+<p align="center">
+  <img src="assets/poly.caduceus.app.svg" alt="Caduceus stable icon" width="44" height="44">
+  <sub><strong>Stable</strong></sub>
+  &nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="assets/poly.caduceus.app-bleeding.svg" alt="Caduceus bleeding-edge icon" width="44" height="44">
+  <sub><strong>Bleeding edge</strong></sub>
+</p>
+
 ## What you can do
 
 - **Work with agent sessions:** browse conversations, stream responses, inspect tool calls and thinking, and approve actions from the chat window.
