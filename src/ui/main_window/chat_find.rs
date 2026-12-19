@@ -115,9 +115,15 @@ fn utf8_prefix(s: &str, budget: usize) -> &str {
     &s[..end]
 }
 
+struct Piece {
+    folded: glib::GString,
+    visible_bytes: usize,
+    label: glib::WeakRef<gtk4::Label>,
+}
+
 #[derive(Default)]
 struct Projection {
-    pieces: Vec<(glib::GString, glib::WeakRef<gtk4::Label>)>,
+    pieces: Vec<Piece>,
     bytes: usize,
     limited: bool,
 }
@@ -130,7 +136,11 @@ impl Projection {
         self.bytes += capped.len();
         self.limited |= capped.len() < text.len();
         if !capped.trim().is_empty() {
-            self.pieces.push((fold(capped), label.downgrade()));
+            self.pieces.push(Piece {
+                folded: fold(capped),
+                visible_bytes: capped.len(),
+                label: label.downgrade(),
+            });
         }
     }
 
@@ -194,6 +204,7 @@ fn rendered_code(w: &gtk4::Widget, depth: u8) -> Option<gtk4::Label> {
 #[derive(Clone)]
 struct Hit {
     key: Key,
+    visible_bytes: usize,
     label: glib::WeakRef<gtk4::Label>,
 }
 
@@ -342,13 +353,7 @@ impl Find {
     fn focus_search(&self) -> bool {
         // Selecting an editable programmatically may take the primary
         // selection away from the composer, even within the same window.
-        self.search
-            .delegate()
-            .and_downcast::<gtk4::Text>()
-            .map_or_else(
-                || self.search.grab_focus(),
-                |text| text.grab_focus_without_selecting(),
-            )
+        focus_without_selecting(self.search.clone().upcast())
     }
 
     fn translate(&self, l: Lang) {
@@ -599,6 +604,60 @@ fn weak_window(mw: &MainWindow) -> impl Fn() -> Option<MainWindow> + Clone + 'st
     }
 }
 
+/// Locate the line where the first match ends. A prefix is taken only at
+/// Pango's source-text wrap boundaries, then independently folded. Folded
+/// offsets never index the actual UTF-8/marked-up Label, and no selection
+/// is needed. Navigation remains bounded even in a very tall paragraph.
+fn matching_line(label: &gtk4::Label, query: &str, visible_bytes: usize) -> Option<(f64, f64)> {
+    let layout = label.layout();
+    let input = layout.text();
+    let input = input.get(..visible_bytes)?;
+    let query = fold(query);
+    let cutoff = i32::try_from(visible_bytes).ok()?;
+    let (last, _) = layout.index_to_line_x(cutoff, false);
+    let mut lo = 0;
+    let mut hi = last.min(layout.line_count() - 1);
+    let contains = |line: &gtk4::pango::LayoutLine| {
+        let end = line.start_index().checked_add(line.length())?.min(cutoff);
+        Some(fold(input.get(..usize::try_from(end).ok()?)?).contains(query.as_str()))
+    };
+    if hi < lo {
+        return None;
+    }
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if contains(&layout.line_readonly(mid)?)? {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let line = layout.line_readonly(lo)?;
+    if !contains(&line)? {
+        return None;
+    }
+    let rect = layout.index_to_pos(line.start_index());
+    let scale = f64::from(gtk4::pango::SCALE);
+    let y = f64::from(label.layout_offsets().1) + f64::from(rect.y()) / scale;
+    Some((y, (f64::from(rect.height()) / scale).max(1.)))
+}
+
+fn focus_without_selecting(w: gtk4::Widget) -> bool {
+    if let Some(text) = w.downcast_ref::<gtk4::Text>() {
+        text.grab_focus_without_selecting()
+    } else if let Some(entry) = w.downcast_ref::<gtk4::Entry>() {
+        entry.grab_focus_without_selecting()
+    } else if let Some(text) = w
+        .downcast_ref::<gtk4::SearchEntry>()
+        .and_then(gtk4::prelude::EditableExt::delegate)
+        .and_downcast::<gtk4::Text>()
+    {
+        text.grab_focus_without_selecting()
+    } else {
+        w.grab_focus()
+    }
+}
+
 fn focus_in(focus: &gtk4::Widget, ancestor: &impl IsA<gtk4::Widget>) -> bool {
     focus == ancestor.as_ref() || focus.is_ancestor(ancestor)
 }
@@ -669,8 +728,9 @@ impl MainWindow {
             let serial = f.serial.get();
             glib::idle_add_local_once(move || {
                 if let Some(mw) = get() {
+                    mw.sync_chat_find();
                     let f = &mw.inner.chat_find;
-                    if f.active() && f.serial.get() == serial && mw.find_context().is_some() {
+                    if f.active() && f.serial.get() == serial {
                         f.focus_search();
                     }
                 }
@@ -700,7 +760,7 @@ impl MainWindow {
                             && w.root()
                                 .is_some_and(|root| root == *self.window.upcast_ref::<gtk4::Root>())
                     })
-                    .is_some_and(|w| w.grab_focus());
+                    .is_some_and(focus_without_selecting);
             if !restored && !(restore && self.inner.input_view.grab_focus()) {
                 gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk4::Widget>);
             }
@@ -814,14 +874,12 @@ impl MainWindow {
                     let p = view.get_or_insert_with(|| Projection::from_body(&row.body));
                     r.has_text |= !p.pieces.is_empty();
                     r.limited |= p.limited;
-                    if let Some((_, label)) = p
-                        .pieces
-                        .iter()
-                        .find(|(piece, _)| piece.contains(query.as_str()))
+                    if let Some(piece) = p.pieces.iter().find(|p| p.folded.contains(query.as_str()))
                     {
                         r.hits.push(Hit {
                             key: row.key.clone(),
-                            label: label.clone(),
+                            visible_bytes: piece.visible_bytes,
+                            label: piece.label.clone(),
                         });
                     }
                 }
@@ -837,18 +895,18 @@ impl MainWindow {
                 r.at = stepped(r.at, r.hits.len(), change == Change::Previous);
             }
         }
-        let hit = r.hits.get(r.at).map(|h| h.label.clone());
+        let hit = r.hits.get(r.at).cloned();
         drop(r);
         f.render_counter(self.lang());
-        f.mark(hit.as_ref().and_then(glib::WeakRef::upgrade));
-        if let Some(label) = hit {
+        f.mark(hit.as_ref().and_then(|h| h.label.upgrade()));
+        if let Some(hit) = hit {
             if stepping || (change == Change::Query && changed) {
-                self.jump_chat_find(label, query.to_owned());
+                self.jump_chat_find(hit, query.to_owned());
             }
         }
     }
 
-    fn jump_chat_find(&self, label: glib::WeakRef<gtk4::Label>, query: String) {
+    fn jump_chat_find(&self, hit: Hit, query: String) {
         let f = &self.inner.chat_find;
         let serial = f.serial.get();
         let jump = f.jump.get().wrapping_add(1);
@@ -867,7 +925,8 @@ impl MainWindow {
             {
                 return;
             }
-            let Some(w) = label
+            let Some(w) = hit
+                .label
                 .upgrade()
                 .filter(|w| w.is_ancestor(&mw.inner.messages_box))
             else {
@@ -877,8 +936,9 @@ impl MainWindow {
                 return;
             };
             let adj = mw.inner.messages_scroll.vadjustment();
-            let top = f64::from(bounds.y());
-            let height = f64::from(bounds.height());
+            let (line_y, height) = matching_line(&w, &query, hit.visible_bytes)
+                .unwrap_or((0., f64::from(bounds.height())));
+            let top = f64::from(bounds.y()) + line_y;
             let viewport = adj.page_size();
             if top < adj.value() || (top + height.min(viewport) > adj.value() + viewport) {
                 *mw.inner.auto_scroll.borrow_mut() = false;

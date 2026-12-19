@@ -425,7 +425,11 @@ impl MainWindow {
             s.live_sessions.get_mut(A).unwrap().messages.push(row(
                 "long-find",
                 MessageRole::User,
-                &format!("bounded-start 😺 {} bounded-end", "ж".repeat(ROW_BYTES)),
+                &format!(
+                    "bounded-start 😺 {} LATE-VISIBLE-STRASSE {} bounded-end",
+                    "много слов ".repeat(1100),
+                    "ж".repeat(ROW_BYTES)
+                ),
             ));
         }
         self.refresh_chat();
@@ -435,6 +439,24 @@ impl MainWindow {
         search("bounded-start");
         assert_eq!(keys().len(), 1);
         assert!(f.counter.text().ends_with('+'));
+        search("late-visible-straße");
+        settle().await;
+        assert_eq!(keys().len(), 1);
+        let label = f.marked.borrow().as_ref().unwrap().upgrade().unwrap();
+        let bounds = label.compute_bounds(&self.inner.messages_clamp).unwrap();
+        let layout = label.layout();
+        let byte = layout.text().find("LATE-VISIBLE-STRASSE").unwrap();
+        let line = layout.index_to_pos(byte as i32);
+        let target = f64::from(bounds.y())
+            + f64::from(label.layout_offsets().1)
+            + f64::from(line.y()) / f64::from(gtk4::pango::SCALE);
+        assert!(
+            target - adjustment.value() >= -1.
+                && target - adjustment.value() < adjustment.page_size(),
+            "found line is outside the viewport: y={target} scroll={} page={}",
+            adjustment.value(),
+            adjustment.page_size()
+        );
         assert!(escape());
         assert!(
             commands.try_recv().is_err(),
