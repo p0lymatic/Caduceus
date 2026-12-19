@@ -2882,6 +2882,7 @@ impl MainWindow {
             if due {
                 *self.inner.stream_render_at.borrow_mut() = Some(now);
                 self.before_latest_layout();
+                self.park_latest_focus(body_box);
                 render_markdown_into(body_box, &text, lang);
                 self.chat_find_body_changed(body_box);
             }
@@ -2971,7 +2972,7 @@ impl MainWindow {
         let container = &self.inner.messages_box;
         let clear = || {
             self.before_latest_layout();
-            let focus = ToolFocus::park(container, || self.inner.input_view.grab_focus());
+            let focus = self.park_latest_focus(container);
             while let Some(c) = container.first_child() {
                 container.remove(&c);
             }

@@ -12,7 +12,7 @@ use std::{
 
 const SHOW_GAP: f64 = 20.;
 const END_EPS: f64 = 1.;
-// GTK may animate an explicit wheel/key/scrollbar movement over frames.
+// GTK may animate an explicit wheel/key movement over frames.
 const MANUAL_SETTLE: Duration = Duration::from_millis(650);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -131,6 +131,7 @@ pub(super) struct Scroll {
     explicit: Cell<bool>,
     moving: Cell<bool>,
     manual: Cell<Option<Instant>>,
+    scrollbar_held: Cell<bool>,
     reflow: Cell<bool>,
     geometry: Cell<Option<Geometry>>,
     reading: RefCell<Option<Reading>>,
@@ -164,6 +165,7 @@ impl Scroll {
             explicit: Default::default(),
             moving: Default::default(),
             manual: Default::default(),
+            scrollbar_held: Default::default(),
             reflow: Default::default(),
             geometry: Default::default(),
             reading: Default::default(),
@@ -239,43 +241,63 @@ impl Scroll {
             glib::Propagation::Proceed
         });
         mw.inner.messages_scroll.add_controller(scroll);
-        let keys = gtk4::EventControllerKey::new();
-        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let key = get.clone();
-        keys.connect_key_pressed(move |_, k, _, _| {
-            let up = matches!(
-                k,
-                gdk::Key::Page_Up | gdk::Key::KP_Page_Up | gdk::Key::Home | gdk::Key::KP_Home
-            );
-            if up
-                || matches!(
-                    k,
-                    gdk::Key::Page_Down | gdk::Key::KP_Page_Down | gdk::Key::End | gdk::Key::KP_End
-                )
-            {
-                if let Some(mw) = key() {
-                    mw.manual_latest_motion(if up { Motion::Earlier } else { Motion::Later });
+        mw.inner
+            .messages_scroll
+            .connect_scroll_child(move |_, how, horizontal| {
+                use gtk4::ScrollType::{
+                    End, PageBackward, PageDown, PageForward, PageUp, Start, StepBackward,
+                    StepDown, StepForward, StepUp,
+                };
+                // Use GTK's scroll action, not the key before a focused text
+                // widget has had a chance to handle it as a caret movement.
+                let direction = match (how, horizontal) {
+                    (Start | StepBackward | StepUp | PageBackward | PageUp, false) => {
+                        Some(Motion::Earlier)
+                    }
+                    (End | StepForward | StepDown | PageForward | PageDown, false) => {
+                        Some(Motion::Later)
+                    }
+                    _ => None,
+                };
+                if let Some((mw, direction)) = key().zip(direction) {
+                    mw.manual_latest_motion(direction);
                 }
-            }
-            glib::Propagation::Proceed
-        });
-        mw.inner.messages_scroll.add_controller(keys);
+                false // let GTK perform the actual native scroll
+            });
         let focus = get.clone();
         mw.window.connect_focus_widget_notify(move |_| {
             if let Some(mw) = focus() {
                 mw.inner.latest_scroll.manual.set(None);
             }
         });
-        // Observe an explicit scrollbar interaction without claiming its
-        // GTK gesture or synthesizing any device input.
+        // A thumb can be held longer than the smooth-wheel budget.
+        // Observe its native gesture without claiming the GTK scroll.
+        let bar = mw.inner.messages_scroll.vscrollbar();
         let press = gtk4::GestureClick::new();
+        press.set_button(1);
         press.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let held = get.clone();
         press.connect_pressed(move |_, _, _, _| {
-            if let Some(mw) = get() {
+            if let Some(mw) = held() {
                 mw.manual_latest_motion(Motion::Scrollbar);
             }
         });
-        mw.inner.messages_scroll.vscrollbar().add_controller(press);
+        let finish = move || {
+            if let Some(mw) = get() {
+                mw.inner.latest_scroll.scrollbar_held.set(false);
+            }
+        };
+        let released = finish.clone();
+        press.connect_released(move |_, _, _, _| released());
+        let lost = finish.clone();
+        press.connect_unpaired_release(move |_, _, _, _, _| lost());
+        let end = finish.clone();
+        press.connect_end(move |_, _| end());
+        let cancelled = finish.clone();
+        press.connect_cancel(move |_, _| cancelled());
+        bar.connect_unmap(move |_| finish());
+        bar.add_controller(press);
     }
 }
 
@@ -313,6 +335,7 @@ impl MainWindow {
         if !same || !same_owner {
             s.invalidate();
             s.manual.set(None);
+            s.scrollbar_held.set(false);
             s.explicit.set(false);
             s.context.replace(shown);
             if !same_owner {
@@ -377,6 +400,9 @@ impl MainWindow {
             return; // Find owns any pending position in this viewport.
         }
         let s = &self.inner.latest_scroll;
+        if !s.explicit.get() && self.transcript_selection_active() {
+            s.follow.set(false);
+        }
         if self.latest_interactive() && !s.follow.get() && !s.reflow.get() {
             self.remember_latest_reading();
         }
@@ -396,6 +422,7 @@ impl MainWindow {
         s.follow.set(false);
         s.explicit.set(false);
         s.manual.set(None);
+        s.scrollbar_held.set(false);
         s.reflow.set(false);
         self.remember_latest_reading();
         self.update_latest_button();
@@ -425,19 +452,27 @@ impl MainWindow {
         s.invalidate();
         s.explicit.set(false);
         s.reflow.set(false);
-        if motion == Motion::Earlier {
-            s.manual.set(None);
-            s.follow.set(false);
-            self.remember_latest_reading();
-        } else {
-            s.manual.set(Some(Instant::now() + MANUAL_SETTLE));
-            if motion == Motion::Later
-                && Geometry::read(&self.inner.messages_scroll.vadjustment())
+        match motion {
+            Motion::Earlier => {
+                s.manual.set(None);
+                s.scrollbar_held.set(false);
+                s.follow.set(false);
+                self.remember_latest_reading();
+            }
+            Motion::Later => {
+                s.scrollbar_held.set(false);
+                s.manual.set(Some(Instant::now() + MANUAL_SETTLE));
+                if Geometry::read(&self.inner.messages_scroll.vadjustment())
                     .is_some_and(|g| g.gap() <= END_EPS)
-            {
-                // Scrollbar/GTK doesn't signal when End or a wheel-down
-                // action lands where we already are after a layout clamp.
-                s.follow.set(true);
+                {
+                    // GTK doesn't signal when End or a wheel-down action
+                    // lands where we already are after a layout clamp.
+                    s.follow.set(true);
+                }
+            }
+            Motion::Scrollbar => {
+                s.manual.set(None);
+                s.scrollbar_held.set(true);
             }
         }
     }
@@ -455,12 +490,14 @@ impl MainWindow {
                     // A clamp/resize is not a request to resume following.
                     s.reflow.set(true);
                     self.request_latest_motion();
-                } else if !s.reflow.get()
+                } else if (!s.reflow.get() || s.scrollbar_held.get())
                     && previous.is_some_and(|old| (old.value - new.value).abs() > 0.01)
                 {
                     s.invalidate();
                     s.explicit.set(false);
-                    let user = s.manual.get().is_some_and(|until| Instant::now() <= until);
+                    s.reflow.set(false);
+                    let user = s.scrollbar_held.get()
+                        || s.manual.get().is_some_and(|until| Instant::now() <= until);
                     s.follow
                         .set(new.gap() <= END_EPS && (s.follow.get() || user));
                     if s.follow.get() {
@@ -483,6 +520,7 @@ impl MainWindow {
         s.follow.set(true);
         s.explicit.set(true);
         s.manual.set(None);
+        s.scrollbar_held.set(false);
         s.reading.take();
         self.request_latest_motion();
     }
@@ -543,7 +581,9 @@ impl MainWindow {
             }
             return;
         };
-        if s.follow.get() {
+        if s.scrollbar_held.get() {
+            self.remember_latest_reading();
+        } else if s.follow.get() {
             if !s.explicit.get() && self.transcript_selection_active() {
                 s.follow.set(false);
                 self.remember_latest_reading();
@@ -582,6 +622,21 @@ impl MainWindow {
         s.reflow.set(false);
         s.explicit.set(false);
         self.update_latest_button();
+    }
+
+    /// GTK can snapshot the formerly focused label after its row was
+    /// unparented. Move focus only if the retiring subtree actually owns
+    /// it, and keep it in the transcript, never on a composer action.
+    pub(super) fn park_latest_focus(&self, retiring: &impl IsA<gtk4::Widget>) -> Option<ToolFocus> {
+        let root = retiring.root()?;
+        let _focused = root.focus().filter(|w| w.is_ancestor(retiring))?;
+        let tool = ToolFocus::capture(retiring);
+        if !self.inner.messages_scroll.grab_focus()
+            || root.focus().is_some_and(|w| w.is_ancestor(retiring))
+        {
+            root.set_focus(None::<&gtk4::Widget>);
+        }
+        tool
     }
 
     fn transcript_selection_active(&self) -> bool {

@@ -296,15 +296,33 @@ impl MainWindow {
         // change to observe, but must re-arm even in that case.
         adj.set_value(g().end());
         assert!(!scroll.follow.get() && !scroll.button.is_visible());
-        self.manual_latest_motion(Motion::Later);
+        self.inner
+            .messages_scroll
+            .emit_scroll_child(gtk4::ScrollType::End, false);
         assert!(scroll.follow.get() && !scroll.button.is_visible());
         adj.set_value(row(5) + 6.);
-        self.manual_latest_motion(Motion::Scrollbar);
+        let controllers = self
+            .inner
+            .messages_scroll
+            .vscrollbar()
+            .observe_controllers();
+        let thumb_press = (0..controllers.n_items())
+            .filter_map(|i| controllers.item(i).and_downcast::<gtk4::GestureClick>())
+            .find(|g| g.propagation_phase() == gtk4::PropagationPhase::Capture)
+            .expect("our native scrollbar observer");
+        thumb_press.emit_by_name::<()>("pressed", &[&1_i32, &3_f64, &3_f64]);
+        // A held thumb can outlive animated wheel events. Click's stop
+        // signal (distance/time threshold) is not the end of that drag.
+        thumb_press.emit_by_name::<()>("stopped", &[]);
+        glib::timeout_future(MANUAL_SETTLE + Duration::from_millis(70)).await;
+        assert!(scroll.scrollbar_held.get());
         adj.set_value(g().end());
         assert!(
             scroll.follow.get(),
-            "an actual scrollbar move to the end re-arms"
+            "a long actual scrollbar drag to the end re-arms"
         );
+        thumb_press.emit_by_name::<()>("released", &[&1_i32, &3_f64, &3_f64]);
+        assert!(!scroll.scrollbar_held.get());
         adj.set_value(row(5) + 6.);
         assert!(!scroll.follow.get() && scroll.button.is_visible());
 
@@ -322,6 +340,53 @@ impl MainWindow {
             *self.inner.messages_scroll.upcast_ref::<gtk4::Widget>()
         );
         assert!(self.is_current_generating());
+        assert!(commands.try_recv().is_err());
+
+        // A selectable label may be the focused GTK descendant when a
+        // real live update replaces the body or a final render clears rows.
+        // Destroy it while focused, then pass through a strict native frame.
+        let focus_streaming_label = || {
+            let body = self.inner.streaming_body_box.borrow();
+            let label = body
+                .as_ref()
+                .unwrap()
+                .first_child()
+                .and_downcast::<gtk4::Label>()
+                .unwrap();
+            assert!(label.is_selectable() && label.grab_focus());
+            assert_eq!(
+                gtk4::prelude::GtkWindowExt::focus(&self.window).as_ref(),
+                Some(label.upcast_ref())
+            );
+            label.downgrade()
+        };
+        let still_scroller = || {
+            gtk4::prelude::GtkWindowExt::focus(&self.window).as_ref()
+                == Some(self.inner.messages_scroll.upcast_ref())
+        };
+        let retired = focus_streaming_label();
+        delta("\n\nRerender when a selectable reply is focused.");
+        settle().await;
+        assert!(retired.upgrade().is_none_or(|w| !w.is_mapped()));
+        assert!(still_scroller(), "focus never remains in the retired body");
+        let retired = focus_streaming_label();
+        {
+            let mut s = self.state().borrow_mut();
+            let m = s
+                .live_sessions
+                .get_mut(A)
+                .unwrap()
+                .messages
+                .last_mut()
+                .unwrap();
+            m.text
+                .push_str("\n\nRetire the complete transcript widgets.");
+        }
+        self.refresh_chat();
+        settle().await;
+        assert!(retired.upgrade().is_none_or(|w| !w.is_mapped()));
+        assert!(still_scroller(), "focus never remains in a retired row");
+        check_draft();
         assert!(commands.try_recv().is_err());
 
         adj.set_value(row(4) + 6.);
