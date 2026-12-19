@@ -276,8 +276,10 @@ impl MainWindow {
         // A real native modal suspends the local button and viewport
         // writes, even as the chat receives data. Closing it restores
         // the affordance without waiting for any new scroll or message.
-        adj.set_value(row(6) + 5.);
-        let y = adj.value();
+        wait_for("the previous layout has settled", || !scroll.reflow.get()).await;
+        let y = row(6) + 5.;
+        adj.set_value(y);
+        assert!((adj.value() - y).abs() < 2. && !scroll.follow.get());
         let dialog = adw::AlertDialog::new(Some("Local fixture"), None);
         dialog.add_response("dismiss", "Dismiss");
         dialog.present(Some(&self.window));
@@ -295,7 +297,11 @@ impl MainWindow {
         })
         .await;
         settle().await;
-        assert!(!scroll.follow.get() && (adj.value() - y).abs() < 2.);
+        assert!(
+            !scroll.follow.get() && (adj.value() - y).abs() < 2.,
+            "closing a dialog changed reading position {y} → {}",
+            adj.value()
+        );
 
         // Find owns the same viewport. A scheduled bottom motion and a
         // retained old button signal cannot steal its reading position.
@@ -438,6 +444,30 @@ impl MainWindow {
         );
         assert_eq!(self.inner.pending_attachments.borrow()[0].id, "latest-file");
         assert!(commands.try_recv().is_err(), "jump and scrolling are local");
+
+        // A visit can be retired and restored without an intermediate
+        // GTK allocation (identical extents need not emit 'changed').
+        // A fresh user scroll still wins against the old restored row.
+        self.select_history(B);
+        self.select_history(A);
+        settle().await;
+        wait_for("the returned view initially reaches its end", &at_end).await;
+        scroll.geometry.take();
+        self.inner
+            .messages_scroll
+            .emit_scroll_child(gtk4::ScrollType::Start, false);
+        wait_for(
+            "native Home scrolls on the first input after a visit",
+            || (adj.value() - g().lower).abs() <= END_EPS,
+        )
+        .await;
+        settle().await;
+        assert!(
+            (adj.value() - g().lower).abs() <= END_EPS
+                && !scroll.follow.get()
+                && scroll.button.is_visible(),
+            "old geometry did not pull the newly reading viewport back"
+        );
 
         event(BackendEvent::ConnectionChanged(
             ConnectionStatus::Disconnected,

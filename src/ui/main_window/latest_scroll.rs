@@ -464,6 +464,11 @@ impl MainWindow {
         if !self.latest_interactive() {
             return;
         }
+        // A fast A → B → A can remount with an identical physical
+        // extent, so GTK need not send another 'changed'. Use current
+        // bounds before native keyboard/wheel/thumb motion moves them.
+        let physical = Geometry::read(&self.inner.messages_scroll.vadjustment());
+        s.geometry.set(physical);
         s.invalidate();
         s.explicit.set(false);
         s.reflow.set(false);
@@ -477,9 +482,7 @@ impl MainWindow {
             Motion::Later => {
                 s.scrollbar_held.set(false);
                 s.manual.set(Some(Instant::now() + MANUAL_SETTLE));
-                if Geometry::read(&self.inner.messages_scroll.vadjustment())
-                    .is_some_and(|g| g.gap() <= END_EPS)
-                {
+                if physical.is_some_and(|g| g.gap() <= END_EPS) {
                     // GTK doesn't signal when End or a wheel-down action
                     // lands where we already are after a layout clamp.
                     s.follow.set(true);
