@@ -125,6 +125,16 @@ impl MainWindow {
             let replies = ws.clone();
             tokio::spawn(async move {
                 while let Some(call) = rx.recv().await {
+                    if call.method == "config.set" {
+                        records
+                            .lock()
+                            .unwrap()
+                            .push(("preset".into(), call.params.clone()));
+                        let _ = call.reply.send(Ok(
+                            json!({"key":"reasoning","value":"medium","scope":"session"}),
+                        ));
+                        continue;
+                    }
                     assert_eq!(call.method, "session.mutate");
                     records
                         .lock()
@@ -320,6 +330,22 @@ impl MainWindow {
         ws.lock().unwrap().push_back(Reply::Held(hold.clone(),json!({
             "session_id":FIRST,"operation":"model","model":"shared","provider":"two","revision":5,"execution_generation":3
         })));
+        let scope = Scope::new(&self.state().borrow().config);
+        let fixture = crate::config::Config::config_dir().join("live-presets.toml");
+        self.state().borrow_mut().model_presets = Library::save(
+            &fixture,
+            &scope,
+            &Choice {
+                provider: "two".into(),
+                model: "shared".into(),
+            },
+            crate::config::models::Preset {
+                effort: "medium".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .into();
         let row = nth("two", "shared");
         assert!(row.grab_focus());
         row.emit_clicked();
@@ -340,6 +366,15 @@ impl MainWindow {
         selected("shared", "two");
         assert!(nth("two", "shared").has_css_class("model-picker-current"));
         assert!(self.inner.send_btn.is_sensitive());
+        assert_eq!(
+            log.lock().unwrap()[2],
+            (
+                "preset".into(),
+                json!({
+                    "key":"reasoning","value":"medium","scope":"session","session_id":FIRST,"profile":"default"
+                })
+            )
+        );
         let outbound = log.lock().unwrap()[1].1.clone();
         assert_eq!(outbound["session_id"], FIRST);
         assert_eq!(outbound["profile"], "default");
@@ -1072,7 +1107,96 @@ async fn passive_readout(
         .map(|(_, row)| row.clone())
         .unwrap();
     assert!(choose.is_sensitive());
+    // Editing an alias never selects the model and never sends an RPC.
+    let edit = choose
+        .next_sibling()
+        .unwrap()
+        .downcast::<gtk4::Button>()
+        .unwrap();
+    edit.emit_clicked();
+    settle().await;
+    let dialog = mw
+        .window
+        .visible_dialog()
+        .unwrap()
+        .downcast::<adw::AlertDialog>()
+        .unwrap();
+    let content = dialog.extra_child().unwrap();
+    let mut alias = None;
+    let mut fields = Vec::new();
+    let mut pin = None;
+    let mut save = None;
+    let mut widgets = vec![dialog.clone().upcast::<gtk4::Widget>()];
+    while let Some(w) = widgets.pop() {
+        if let Some(row) = w.downcast_ref::<adw::EntryRow>() {
+            alias = Some(row.clone());
+        }
+        if let Some(row) = w.downcast_ref::<adw::ComboRow>() {
+            fields.push(row.clone());
+        }
+        if let Some(row) = w.downcast_ref::<adw::SwitchRow>() {
+            pin = Some(row.clone());
+        }
+        if let Some(btn) = w
+            .downcast_ref::<gtk4::Button>()
+            .filter(|b| b.label().as_deref() == Some("Save"))
+        {
+            save = Some(btn.clone());
+        }
+        let mut child = w.last_child();
+        while let Some(c) = child {
+            child = c.prev_sibling();
+            widgets.push(c);
+        }
+    }
+    assert!(content.is_mapped());
+    let alias = alias.unwrap();
+    alias.set_text(&"x".repeat(65));
+    assert!(!dialog.is_response_enabled("save"));
+    alias.set_text("Writer");
+    fields[0].set_selected(5);
+    fields[1].set_selected(1);
+    pin.unwrap().set_active(true);
+    settle().await;
+    crate::ui::test_support::photograph(mw.window.upcast_ref(), "model-preset");
+    save.unwrap().emit_clicked();
+    wait_for(|| mw.window.visible_dialog().is_none()).await;
+    settle().await;
+    let library = Library::load(&Library::path()).unwrap();
+    let scope = Scope::new(&mw.state().borrow().config);
+    let saved = library.get(&scope, "two", "shared").unwrap();
+    assert_eq!(
+        (&*saved.alias, &*saved.effort, &*saved.speed),
+        ("Writer", "high", "normal")
+    );
+    assert!(saved.pinned && library.get(&scope, "one", "shared").is_none());
+    assert!(mw.draft_model().unwrap().choice.is_none());
+    mw.inner.model_btn.emit_clicked();
+    wait_for(|| {
+        picker
+            .view
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.selection.is_mapped())
+    })
+    .await;
+    settle().await;
+    let v = view();
+    photograph(&v.popover, "model-aliases");
+    assert_eq!(v.rows.borrow()[0].0.provider, "two");
+    search("WRit second shared");
+    assert_eq!(v.rows.borrow().len(), 1);
+    let choose = v.rows.borrow()[0].1.clone();
+    assert!(label_in(&choose, "Writer"));
     choose.emit_clicked();
+    assert_eq!(mw.inner.model_lbl.text(), "Writer");
+    assert_eq!(mw.inner.status.model_label.text(), "Writer");
+    assert!(mw
+        .inner
+        .model_btn
+        .tooltip_text()
+        .unwrap()
+        .contains("two · shared"));
     check_readout(&v, "two · shared");
     search("no matching draft model");
     assert!(v.rows.borrow().is_empty());

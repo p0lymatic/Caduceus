@@ -186,6 +186,14 @@ impl Picker {
 }
 
 impl MainWindow {
+    pub(super) fn model_preset(&self, choice: &Choice) -> Option<crate::config::models::Preset> {
+        let st = self.state().borrow();
+        st.model_presets
+            .get(&Scope::new(&st.config), &choice.provider, &choice.model)
+            .filter(|p| p.settings().next().is_some())
+            .cloned()
+    }
+
     fn model_owner(&self) -> Option<Owner> {
         if self.inner.opening.get().is_some()
             || self.inner.page_stack.visible_child_name().as_deref() != Some("chat")
@@ -874,6 +882,7 @@ impl MainWindow {
                 session.info["revision"].as_u64(),
             )
         };
+        let preset = self.model_preset(&choice);
         let attempt = Attempt {
             serial: picker.next(),
             owner,
@@ -938,8 +947,34 @@ impl MainWindow {
                 .api
                 .pick_model(&attempt.owner.live, fence, &attempt.choice)
                 .await;
+            let mut preset_error = None;
+            if let (Ok(receipt), Some(preset)) = (&result, preset) {
+                let current_model = || {
+                    current().is_some_and(|mw| {
+                        let st = mw.state().borrow();
+                        let chat = &st.live_sessions[&attempt.owner.live];
+                        !chat.is_generating
+                            && chat.execution_generation <= receipt.fence.generation
+                            && chat.info["revision"]
+                                .as_u64()
+                                .is_none_or(|n| n <= receipt.fence.revision)
+                    })
+                };
+                preset_error = attempt
+                    .owner
+                    .api
+                    .apply_model_preset(&attempt.owner.live, &preset, None, current_model)
+                    .await
+                    .err();
+            }
             if let Some(mw) = current() {
+                // A preset failure does not undo a confirmed model change.
                 mw.finish_model_pick(&attempt, result);
+                if preset_error.is_some() && mw.inner.model_picker.error.get().is_none() {
+                    mw.inner.model_picker.error.set(Some(PickError::Preset));
+                    mw.show_backend_notice(error_text(mw.lang(), PickError::Preset));
+                    mw.refresh_model_picker();
+                }
             }
         });
     }
@@ -1122,6 +1157,11 @@ fn error_text(l: Lang, error: PickError) -> &'static str {
             "Hermes отложил выбор. Модель пока не изменилась.",
             "Hermes deferred the choice. The current model has not changed.",
             "Hermes hat die Auswahl verschoben. Das aktuelle Modell bleibt unverändert.",
+        ),
+        PickError::Preset => l.t(
+            "Модель выбрана, но Hermes не подтвердил все настройки пресета.",
+            "Model selected, but Hermes did not confirm all preset settings.",
+            "Modell gewählt, aber Hermes hat nicht alle Vorgaben bestätigt.",
         ),
         PickError::Confirmation => l.t(
             "Hermes требует отдельного подтверждения. Выберите другую модель или подтвердите смену в совместимом клиенте.",

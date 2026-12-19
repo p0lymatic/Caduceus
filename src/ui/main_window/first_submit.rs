@@ -55,6 +55,7 @@ enum Notice {
     Confirming,
     CreateUnconfirmed,
     ModelUnconfirmed,
+    PresetUnconfirmed,
     NotSent,
     FileRefused,
     Rejected,
@@ -71,6 +72,11 @@ impl Notice {
                 "Не удалось подтвердить создание чата. Сообщение не отправлено, черновик сохранён.",
                 "Could not verify the new chat. The message was not sent, and the draft was kept.",
                 "Der neue Chat wurde nicht bestätigt. Die Nachricht blieb ungesendet und der Entwurf erhalten."),
+            Self::PresetUnconfirmed => l.t(
+                "Hermes не подтвердил пресет. Измените настройки модели или выберите другую. Черновик сохранён.",
+                "Hermes did not confirm the preset. Edit the preset or select another model. Your draft was kept.",
+                "Hermes hat die Vorgabe nicht bestätigt. Passe sie an oder wähle ein anderes Modell. Der Entwurf bleibt erhalten.",
+            ),
             Self::ModelUnconfirmed => l.t(
                 "Hermes не подтвердил модель нового чата. Сообщение и вложения не отправлены.",
                 "Hermes did not confirm the requested model. Message and attachments were not sent.",
@@ -408,7 +414,10 @@ impl MainWindow {
             return;
         }
         memo.model = choice;
-        if memo.notice == Some(Notice::ModelUnconfirmed) {
+        if matches!(
+            memo.notice,
+            Some(Notice::ModelUnconfirmed | Notice::PresetUnconfirmed)
+        ) {
             memo.notice = None;
         }
         drop(memos);
@@ -524,6 +533,7 @@ impl MainWindow {
         if open_for_command && model.is_some() {
             return;
         }
+        let preset = model.as_ref().and_then(|choice| self.model_preset(choice));
         let packet = Rc::new(Packet {
             raw,
             text,
@@ -611,6 +621,19 @@ impl MainWindow {
                 // Send, which uses the existing live slash.exec path.
                 mw.adopt_first(&attempt, &created, None);
                 return;
+            }
+            if let Some(preset) = preset {
+                let applied = attempt
+                    .api
+                    .apply_model_preset(&created.live, &preset, Some(&attempt.permit), || {
+                        current().is_some()
+                    })
+                    .await;
+                let Some(mw) = current() else { return };
+                if applied.is_err() {
+                    mw.finish_first_failure(&attempt, Notice::PresetUnconfirmed);
+                    return;
+                }
             }
             mw.first_phase(Notice::Attaching);
             drop(mw);

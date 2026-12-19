@@ -750,7 +750,42 @@ impl MainWindow {
             "late receipt must not launch its file or prompt"
         );
 
+        // A preset is applied only to the confirmed pair, before either
+        // the attachment or the prompt. The alias stays entirely local.
+        use crate::config::models::{Library, Preset, Scope};
+        let scope = Scope::new(&self.state().borrow().config);
+        let choice = Choice {
+            provider: "p-two".into(),
+            model: "shared-model".into(),
+        };
+        let preset = Preset {
+            alias: "Writer".into(),
+            effort: "high".into(),
+            speed: "normal".into(),
+            pinned: true,
+        };
+        let fixture_path = crate::config::Config::config_dir().join("first-presets.toml");
+        self.state().borrow_mut().model_presets =
+            Library::save(&fixture_path, &scope, &choice, preset)
+                .unwrap()
+                .into();
+        self.refresh_model_selector();
+        assert_eq!(self.inner.model_lbl.text(), "Writer");
+        queue(Then::Now(Ok(manual_create("wrong-scope"))));
+        queue(Then::Now(Ok(
+            json!({"key":"reasoning","value":"high","scope":"global"}),
+        )));
+        self.send_or_stop();
+        wait_for("unconfirmed preset preserves the draft", || !pending()).await;
+        assert_eq!(count(), 20);
+        assert!(self.active_id().is_none());
+        assert_eq!(editor(), "planned first text");
+        assert_eq!(labels(), ["planned-file"]);
         queue(Then::Now(Ok(manual_create("confirmed-model"))));
+        queue(Then::Now(Ok(
+            json!({"key":"reasoning","value":"high","scope":"session"}),
+        )));
+        queue(Then::Now(Ok(json!({"key":"fast","value":"normal"}))));
         queue(Then::Now(Ok(ack_file("planned-file.txt"))));
         queue(Then::Now(Ok(admitted("confirmed-model"))));
         self.send_or_stop();
@@ -759,18 +794,32 @@ impl MainWindow {
         })
         .await;
         assert!(editor().is_empty() && labels().is_empty());
-        assert_eq!(self.inner.model_lbl.text(), "shared-model");
-        assert_eq!(count(), 21);
+        assert_eq!(self.inner.model_lbl.text(), "Writer");
+        assert_eq!(count(), 25);
         {
             let wire = log.lock().unwrap();
-            assert_eq!(wire[18].0, "session.create");
-            assert_eq!(wire[18].1["model"], "shared-model");
-            assert_eq!(wire[18].1["provider"], "p-two");
-            assert!(uuid::Uuid::parse_str(wire[18].1["request_id"].as_str().unwrap()).is_ok());
-            assert_eq!(wire[19].0, "file.attach");
-            assert_eq!(wire[20].0, "prompt.submit");
+            assert_eq!(wire[20].0, "session.create");
+            assert_eq!(wire[20].1["model"], "shared-model");
+            assert_eq!(wire[20].1["provider"], "p-two");
+            assert!(uuid::Uuid::parse_str(wire[20].1["request_id"].as_str().unwrap()).is_ok());
             assert_eq!(
-                wire[20].1["text"],
+                wire[21],
+                (
+                    "config.set",
+                    json!({"key":"reasoning","value":"high","session_id":"confirmed-model","profile":"default","scope":"session"})
+                )
+            );
+            assert_eq!(
+                wire[22],
+                (
+                    "config.set",
+                    json!({"key":"fast","value":"normal","session_id":"confirmed-model","profile":"default"})
+                )
+            );
+            assert_eq!(wire[23].0, "file.attach");
+            assert_eq!(wire[24].0, "prompt.submit");
+            assert_eq!(
+                wire[24].1["text"],
                 "planned first text @file:planned-file.txt"
             );
         }

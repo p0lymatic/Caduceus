@@ -133,7 +133,7 @@ const RETIRED: u8 = 8;
 #[derive(Clone, Copy)]
 enum Step {
     Create,
-    Attachment,
+    Prepare,
     Prompt,
 }
 
@@ -159,6 +159,10 @@ impl Permit {
             .is_ok()
     }
 
+    pub(super) fn preparation(&self) -> Transmission {
+        self.step(Step::Prepare)
+    }
+
     fn step(&self, step: Step) -> Transmission {
         Transmission {
             permit: self.clone(),
@@ -179,7 +183,7 @@ impl Transmission {
             Step::Create => state
                 .compare_exchange(0, CREATE_REQUESTED, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok(),
-            Step::Attachment => state.load(Ordering::Acquire) == READY,
+            Step::Prepare => state.load(Ordering::Acquire) == READY,
             Step::Prompt => state
                 .compare_exchange(
                     READY,
@@ -503,7 +507,7 @@ impl Api {
             "file.attach"
         };
         let reply = self
-            .rpc_wire(method, params, Some(permit.step(Step::Attachment)))
+            .rpc_wire(method, params, Some(permit.preparation()))
             .await
             .ok()?;
         attachment(&reply, session, &self.profile, file.is_image)
@@ -547,11 +551,11 @@ mod tests {
     #[test]
     fn retired_owner_never_gets_a_later_wire_step_and_prompts_are_once_only() {
         let p = Permit::default();
-        assert!(!p.step(Step::Attachment).dispatch());
+        assert!(!p.step(Step::Prepare).dispatch());
         assert!(!p.step(Step::Prompt).dispatch());
         assert!(p.step(Step::Create).dispatch());
         assert!(!p.step(Step::Create).dispatch());
-        assert!(!p.step(Step::Attachment).dispatch());
+        assert!(!p.step(Step::Prepare).dispatch());
         assert!(!p.retire());
         assert!(!p.confirm_created());
         assert!(!p.step(Step::Prompt).dispatch());
@@ -559,12 +563,12 @@ mod tests {
         let p = Permit::default();
         assert!(p.step(Step::Create).dispatch());
         assert!(p.confirm_created());
-        assert!(p.step(Step::Attachment).dispatch());
+        assert!(p.step(Step::Prepare).dispatch());
         assert!(p.step(Step::Prompt).dispatch());
         assert!(p.may_have_sent());
         assert!(!p.step(Step::Prompt).dispatch());
         assert!(p.retire());
-        assert!(!p.step(Step::Attachment).dispatch());
+        assert!(!p.step(Step::Prepare).dispatch());
     }
 
     #[test]

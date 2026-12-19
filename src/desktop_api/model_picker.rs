@@ -30,6 +30,7 @@ pub enum PickError {
     Failed,
     Deferred,
     Confirmation,
+    Preset,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -56,6 +57,38 @@ pub fn selectable(choice: &Choice) -> bool {
 }
 
 impl Api {
+    /// Never issue config.set without a verified live session: a missing
+    /// session can otherwise be interpreted as a profile-wide change.
+    pub async fn apply_model_preset(
+        &self,
+        session: &str,
+        preset: &crate::config::models::Preset,
+        permit: Option<&super::first_submit::Permit>,
+        current: impl Fn() -> bool,
+    ) -> Result<(), PickError> {
+        if !preset.valid() || !super::saved_history::valid_id(session) || self.profile.is_empty() {
+            return Err(PickError::Preset);
+        }
+        for (key, value) in preset.settings() {
+            if !self.is_active() || !current() {
+                return Err(PickError::Changed);
+            }
+            let mut params =
+                json!({"session_id":session,"profile":self.profile,"key":key,"value":value});
+            if key == "reasoning" {
+                params["scope"] = json!("session");
+            }
+            let result = self
+                .rpc_wire("config.set", params, permit.map(|p| p.preparation()))
+                .await
+                .map_err(|_| PickError::Preset)?;
+            if !setting_confirmed(&result, session, &self.profile, key, value) {
+                return Err(PickError::Preset);
+            }
+        }
+        Ok(())
+    }
+
     pub fn model_connection_proof(&self) -> ConnectionProof {
         ConnectionProof {
             socket: std::sync::Arc::downgrade(&self.inner),
@@ -109,6 +142,21 @@ impl Api {
             .map_err(|_| PickError::Failed)?;
         committed(session, &self.profile, fence, choice, &value)
     }
+}
+
+fn setting_confirmed(reply: &Value, session: &str, profile: &str, key: &str, value: &str) -> bool {
+    reply["key"] == key
+        && reply["value"] == value
+        && reply.get("error").is_none_or(Value::is_null)
+        && reply.get("ok").is_none_or(|v| v == true)
+        && [
+            ("scope", "session"),
+            ("session_id", session),
+            ("profile", profile),
+            ("profile_name", profile),
+        ]
+        .iter()
+        .all(|(k, expected)| reply.get(*k).is_none_or(|v| v == *expected))
 }
 
 fn scoped(value: &Value, id: &str, profile: &str) -> bool {
