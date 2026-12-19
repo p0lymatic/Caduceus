@@ -27,6 +27,53 @@ pub(super) fn messenger(source: &str) -> bool {
     )
 }
 
+type SessionGroups<'a> = BTreeMap<(u8, String), Vec<&'a SessionSummary>>;
+
+/// Project the ordinary sidebar from its already loaded session rows.
+/// The caller uses the same normalized query for the render key and fold state.
+fn session_groups<'a>(
+    sessions: &'a [SessionSummary],
+    desktop: bool,
+    group_projects: bool,
+    pins: Option<&[String]>,
+    active: Option<&str>,
+    query: &str,
+) -> SessionGroups<'a> {
+    let mut groups = SessionGroups::new();
+    for sess in sessions {
+        if !session_eligible(sess, active) {
+            continue;
+        }
+        if !query.is_empty()
+            && ![&sess.title, &sess.stored_id, &sess.preview, &sess.cwd]
+                .iter()
+                .any(|s| s.to_lowercase().contains(query))
+        {
+            continue;
+        }
+        let pinned = sess.pinned || pins.is_some_and(|ids| ids.contains(&sess.stored_id));
+        let (idx, group) = if pinned {
+            (0, "")
+        } else if !desktop {
+            (4, "")
+        } else if group_projects && !sess.cwd.is_empty() {
+            (1, sess.cwd.as_str())
+        } else if sess.source == "cron" {
+            (2, "")
+        } else if messenger(&sess.source) {
+            (3, "")
+        } else {
+            (4, "")
+        };
+        groups.entry((idx, group.into())).or_default().push(sess);
+    }
+    if desktop && query.is_empty() {
+        groups.entry((0, String::new())).or_default();
+        groups.entry((4, String::new())).or_default();
+    }
+    groups
+}
+
 impl MainWindow {
     pub fn refresh_sessions(&self) {
         self.refresh_quick_switch();
@@ -54,80 +101,52 @@ impl MainWindow {
         while let Some(c) = list.first_child() {
             list.remove(&c)
         }
-        let mut groups = BTreeMap::<(u8, String), Vec<&SessionSummary>>::new();
-        if desktop {
-            groups.entry((0, String::new())).or_default();
-        }
-        for sess in &st.sessions {
-            if !session_eligible(sess, active.map(String::as_str)) {
-                continue;
-            }
-            if !query.is_empty()
-                && ![&sess.title, &sess.stored_id, &sess.preview, &sess.cwd]
-                    .iter()
-                    .any(|s| s.to_lowercase().contains(&query))
-            {
-                continue;
-            }
-            let pinned = sess.pinned || pins.is_some_and(|ids| ids.contains(&sess.stored_id));
-            let (idx, group) = if pinned {
-                (0, "")
-            } else if !desktop {
-                (4, "")
-            } else if backend.group_projects && !sess.cwd.is_empty() {
-                (1, sess.cwd.as_str())
-            } else if sess.source == "cron" {
-                (2, "")
-            } else if messenger(&sess.source) {
-                (3, "")
-            } else {
-                (4, "")
-            };
-            groups.entry((idx, group.into())).or_default().push(sess);
-        }
-        if !query.is_empty() {
-            groups.retain(|_, rows| !rows.is_empty());
-            if groups.is_empty() {
-                let panel = gtk4::Box::builder()
-                    .orientation(gtk4::Orientation::Vertical)
-                    .spacing(6)
-                    .margin_start(10)
-                    .margin_end(10)
-                    .margin_top(12)
-                    .margin_bottom(12)
-                    .build();
-                let lab = gtk4::Label::builder()
-                    .label(l.t(
-                        "Ничего не найдено",
-                        "No matching chats",
-                        "Keine passenden Chats",
-                    ))
-                    .wrap(true)
-                    .build();
-                panel.append(&lab);
-                let clear = gtk4::Button::builder()
-                    .label(l.t("Очистить поиск", "Clear search", "Suche leeren"))
-                    .css_classes(["flat"])
-                    .build();
-                let entry = self.inner.search_entry.downgrade();
-                clear.connect_clicked(move |_| {
-                    if let Some(e) = entry.upgrade() {
-                        e.set_text("");
-                        e.grab_focus();
-                    }
-                });
-                panel.append(&clear);
-                list.append(
-                    &gtk4::ListBoxRow::builder()
-                        .child(&panel)
-                        .activatable(false)
-                        .selectable(false)
-                        .build(),
-                );
-                return;
-            }
-        } else if desktop {
-            groups.entry((4, String::new())).or_default();
+        let groups = session_groups(
+            &st.sessions,
+            desktop,
+            backend.group_projects,
+            pins.map(Vec::as_slice),
+            active.map(String::as_str),
+            &query,
+        );
+        if !query.is_empty() && groups.is_empty() {
+            let panel = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .spacing(6)
+                .margin_start(10)
+                .margin_end(10)
+                .margin_top(12)
+                .margin_bottom(12)
+                .build();
+            let lab = gtk4::Label::builder()
+                .label(l.t(
+                    "Ничего не найдено",
+                    "No matching chats",
+                    "Keine passenden Chats",
+                ))
+                .wrap(true)
+                .build();
+            panel.append(&lab);
+            let clear = gtk4::Button::builder()
+                .label(l.t("Очистить поиск", "Clear search", "Suche leeren"))
+                .css_classes(["flat"])
+                .build();
+            let entry = self.inner.search_entry.downgrade();
+            clear.connect_clicked(move |_| {
+                if let Some(e) = entry.upgrade() {
+                    e.set_text("");
+                    e.grab_focus();
+                }
+            });
+            panel.append(&clear);
+            list.append(
+                &gtk4::ListBoxRow::builder()
+                    .child(&panel)
+                    .activatable(false)
+                    .selectable(false)
+                    .build(),
+            );
+            return;
         }
         for ((idx, path), sessions) in groups {
             if desktop {
@@ -507,4 +526,160 @@ pub(super) fn welcome(l: Lang) -> adw::Clamp {
         .vexpand(true)
         .child(&col)
         .build()
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+
+    fn chat(id: &str, source: &str, cwd: &str) -> SessionSummary {
+        SessionSummary {
+            stored_id: id.into(),
+            source: source.into(),
+            cwd: cwd.into(),
+            message_count: 1,
+            ..Default::default()
+        }
+    }
+
+    fn empty_chat(id: &str) -> SessionSummary {
+        SessionSummary {
+            stored_id: id.into(),
+            preview: "  \t\n".into(),
+            ..Default::default()
+        }
+    }
+
+    fn layout<'a>(groups: &'a SessionGroups<'_>) -> Vec<(u8, &'a str, Vec<&'a str>)> {
+        groups
+            .iter()
+            .map(|((kind, path), rows)| {
+                let ids = rows.iter().map(|row| row.stored_id.as_str()).collect();
+                (*kind, path.as_str(), ids)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn desktop_sidebar_keeps_group_keys_order_pins_and_the_empty_current_chat() {
+        let mut pinned = chat("server-pin", "telegram", "/fixture/z");
+        pinned.pinned = true;
+        let mut archived = chat("archived", "gui", "/fixture/a");
+        archived.archived = true;
+        archived.pinned = true;
+        let sessions = [
+            chat("project-z-first", "gui", "/fixture/z"),
+            chat("recent-first", "gui", ""),
+            chat("local-pin", "cron", "/fixture/z"),
+            chat("project-a", "telegram", "/fixture/a"),
+            pinned,
+            chat("project-z-second", "cron", "/fixture/z"),
+            chat("scheduled", "cron", ""),
+            chat("messaging", "telegram", ""),
+            chat("recent-second", "gui", ""),
+            archived,
+            empty_chat("empty-inactive"),
+            empty_chat("empty-current"),
+        ];
+        let pins = ["local-pin".into()];
+        let groups = session_groups(
+            &sessions,
+            true,
+            true,
+            Some(&pins),
+            Some("empty-current"),
+            "",
+        );
+        assert_eq!(
+            layout(&groups),
+            [
+                (0, "", vec!["local-pin", "server-pin"]),
+                (1, "/fixture/a", vec!["project-a"]),
+                (1, "/fixture/z", vec!["project-z-first", "project-z-second"]),
+                (2, "", vec!["scheduled"]),
+                (3, "", vec!["messaging"]),
+                (
+                    4,
+                    "",
+                    vec!["recent-first", "recent-second", "empty-current"]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn classic_sidebar_keeps_pins_but_not_project_or_source_groups() {
+        let sessions = [
+            chat("newest", "gui", ""),
+            chat("project", "gui", "/fixture/z"),
+            chat("scheduled", "cron", ""),
+            chat("local-pin", "telegram", "/fixture/a"),
+            chat("messaging", "telegram", ""),
+        ];
+        let pins = ["local-pin".into()];
+        for group_projects in [false, true] {
+            let groups = session_groups(&sessions, false, group_projects, Some(&pins), None, "");
+            assert_eq!(
+                layout(&groups),
+                [
+                    (0, "", vec!["local-pin"]),
+                    (4, "", vec!["newest", "project", "scheduled", "messaging"]),
+                ]
+            );
+        }
+        assert!(session_groups(&[], false, true, None, None, "").is_empty());
+        assert_eq!(
+            layout(&session_groups(&[], true, true, None, None, "")),
+            [(0, "", Vec::<&str>::new()), (4, "", Vec::<&str>::new())]
+        );
+    }
+
+    #[test]
+    fn sidebar_search_matches_each_whole_literal_field_and_omits_empty_groups() {
+        let mut title = chat("title", "gui", "/fixture/project");
+        title.title = "Открыть КЭШ [A].".into();
+        let mut preview = chat("preview", "gui", "/fixture/project");
+        preview.preview = "Ранее: кэш [A].".into();
+        let mut split = chat("split", "gui", "/fixture/project");
+        split.title = "КЭШ".into();
+        split.preview = "[A].".into();
+        let sessions = [
+            title,
+            chat("id-КЭШ [a].", "gui", "/fixture/project"),
+            preview,
+            chat("cwd", "gui", "/fixture/КЭШ [A]."),
+            split,
+            chat("recent", "gui", ""),
+        ];
+        let query = "кэш [a].";
+        assert_eq!(
+            layout(&session_groups(&sessions, true, true, None, None, query)),
+            [
+                (
+                    1,
+                    "/fixture/project",
+                    vec!["title", "id-КЭШ [a].", "preview"]
+                ),
+                (1, "/fixture/КЭШ [A].", vec!["cwd"]),
+            ]
+        );
+        assert_eq!(
+            layout(&session_groups(&sessions, false, true, None, None, query)),
+            [(4, "", vec!["title", "id-КЭШ [a].", "preview", "cwd"])]
+        );
+        assert!(session_groups(&sessions, true, true, None, None, "кэш a").is_empty());
+        assert_eq!(
+            layout(&session_groups(&sessions, true, true, None, None, "")),
+            [
+                (0, "", vec![]),
+                (
+                    1,
+                    "/fixture/project",
+                    vec!["title", "id-КЭШ [a].", "preview", "split"]
+                ),
+                (1, "/fixture/КЭШ [A].", vec!["cwd"]),
+                (4, "", vec!["recent"]),
+            ]
+        );
+    }
 }
