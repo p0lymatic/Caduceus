@@ -946,6 +946,8 @@ fn desktop_workflows() {
             assert_eq!(requests.lock().unwrap().len(), before_find);
             mw.exercise_reuse_draft(&commands, &event).await;
             assert_eq!(requests.lock().unwrap().len(), before_find);
+            mw.exercise_keyboard_help(&commands).await;
+            assert_eq!(requests.lock().unwrap().len(), before_find);
             mw.exercise_quick_switch(&commands, &event).await;
             assert_eq!(requests.lock().unwrap().len(), before_find);
             // Real gateway events, both shell styles, no keyboard or pointer injection.

@@ -107,6 +107,12 @@ auth_token = ""
 
 For remote gateways, use the gateway's reachable WebSocket URL and configure its token if required. OpenClaw and ACP connections can be configured from the app's connection settings.
 
+## Keyboard shortcuts
+
+In the main window (Desktop or Classic), press **F1** or choose **Keyboard
+shortcuts** from the **Ctrl+K** command palette. The guide shows which keys
+work in the window, the sidebar, the chat search and the message editor.
+
 ## Spotlight
 
 Spotlight is a compact prompt window that can be toggled with `caduceus --spotlight` (also available as `caduceus --toggle-spotlight`). In GNOME, assign that command to **Ctrl+Space** under **Settings → Keyboard → Custom Shortcuts**.

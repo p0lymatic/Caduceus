@@ -204,19 +204,29 @@ fn active_owned_id<'a>(st: &'a AppState, route: &ChatRoute) -> Option<&'a str> {
         .then_some(chat.stored_id.as_str())
 }
 
-fn key_is_enter(key: gdk::Key) -> bool {
-    matches!(
-        key,
-        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
-    )
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModalKey {
+    Enter,
+    Escape,
+    Help,
+}
+
+impl ModalKey {
+    fn from_gdk(key: gdk::Key) -> Option<Self> {
+        match key {
+            gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter => Some(Self::Enter),
+            gdk::Key::Escape => Some(Self::Escape),
+            gdk::Key::F1 => Some(Self::Help),
+            _ => None,
+        }
+    }
 }
 
 /// Closing a keyboard surface on press lets the same held key repeat in
-/// the composer. Match hardware codes, including overlapping Escape and
-/// Return, and keep the modal until all matching releases have arrived.
+/// the composer (or reopen help). Wait for all matching hardware releases.
 #[derive(Default)]
 pub(super) struct KeyHold {
-    down: std::collections::BTreeMap<u32, bool>, // true is Escape
+    down: std::collections::BTreeMap<u32, ModalKey>,
     can_arm: bool,
     dismiss: bool,
 }
@@ -232,18 +242,22 @@ impl KeyHold {
         code: u32,
         mods: gdk::ModifierType,
     ) -> Option<glib::Propagation> {
-        let esc = key == gdk::Key::Escape;
-        if !esc && !key_is_enter(key) {
-            return None;
-        }
+        let kind = ModalKey::from_gdk(key)?;
         let first = !self.held();
         let std::collections::btree_map::Entry::Vacant(slot) = self.down.entry(code) else {
             return Some(glib::Propagation::Stop);
         };
-        slot.insert(esc);
-        if esc {
-            self.defer_close();
-            return Some(glib::Propagation::Stop);
+        slot.insert(kind);
+        match kind {
+            ModalKey::Escape => {
+                self.defer_close();
+                return Some(glib::Propagation::Stop);
+            }
+            ModalKey::Help => {
+                self.cancel_pick();
+                return Some(glib::Propagation::Stop);
+            }
+            ModalKey::Enter => {}
         }
         self.can_arm = first
             && !mods.intersects(
@@ -279,8 +293,8 @@ impl KeyHold {
     }
 
     pub fn release(&mut self, key: gdk::Key, code: u32) -> Option<bool> {
-        let esc = key == gdk::Key::Escape;
-        if (!esc && !key_is_enter(key)) || self.down.get(&code) != Some(&esc) {
+        let kind = ModalKey::from_gdk(key)?;
+        if self.down.get(&code) != Some(&kind) {
             return None;
         }
         self.down.remove(&code);
@@ -708,7 +722,7 @@ impl MainWindow {
             if let Some(v) = down.upgrade() {
                 let action = v.keys.borrow_mut().press(k, code, mods);
                 if let Some(result) = action {
-                    if k == gdk::Key::Escape {
+                    if matches!(k, gdk::Key::Escape | gdk::Key::F1) {
                         v.armed.take();
                     }
                     v.dialog.set_can_close(false);

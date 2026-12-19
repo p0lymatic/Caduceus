@@ -9,6 +9,7 @@ mod model_picker;
 mod quick_switch;
 mod saved_history;
 mod session_menu;
+mod shortcuts;
 mod sidebar;
 #[cfg(test)]
 mod steps_tests;
@@ -1116,6 +1117,7 @@ impl MainWindow {
         mw.inner.model_picker.bind(&mw);
         mw.inner.chat_find.bind(&mw);
         mw.inner.latest_scroll.bind(&mw);
+        shortcuts::bind(&mw);
         mw.connect_signals(
             &new_session_btn,
             &skills_btn,
@@ -1134,7 +1136,9 @@ impl MainWindow {
         shortcut.add_shortcut(gtk4::Shortcut::new(
             gtk4::ShortcutTrigger::parse_string("F9"),
             Some(gtk4::CallbackAction::new(move |_, _| {
-                mw_f9.toggle_sidebar();
+                if !shortcuts::visible(&mw_f9.window) {
+                    mw_f9.toggle_sidebar();
+                }
                 glib::Propagation::Stop
             })),
         ));
@@ -1145,8 +1149,10 @@ impl MainWindow {
             Some(gtk4::CallbackAction::new(move |_, _| {
                 if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
                     let mw = MainWindow { window, inner };
-                    if let Err(e) = mw.new_window(None, None) {
-                        mw.show_error(&e);
+                    if !shortcuts::visible(&mw.window) {
+                        if let Err(e) = mw.new_window(None, None) {
+                            mw.show_error(&e);
+                        }
                     }
                 }
                 glib::Propagation::Stop
@@ -2567,8 +2573,14 @@ impl MainWindow {
         ];
         let quick = gtk4::Button::new();
         let mw = self.clone();
+        let quick_focus = previous.clone();
         quick.connect_clicked(move |_| {
-            mw.open_quick_switch(previous.clone());
+            mw.open_quick_switch(quick_focus.clone());
+        });
+        let help = gtk4::Button::new();
+        let mw = self.clone();
+        help.connect_clicked(move |_| {
+            mw.open_keyboard_help(previous.clone());
         });
         // Closing on a physical key press can send its repeats to the
         // composer or the next modal. The key must actually be released.
@@ -2588,6 +2600,7 @@ impl MainWindow {
             .chain([
                 (quick_switch::title(lang), quick.clone()),
                 (chat_find::title(lang), self.inner.chat_find.button.clone()),
+                (shortcuts::title(lang), help),
             ])
             .chain(routes)
         {
@@ -2644,7 +2657,7 @@ impl MainWindow {
         let queued = pending.clone();
         keys.connect_key_pressed(move |_, key, code, mods| {
             let result = pressed.borrow_mut().press(key, code, mods);
-            if key == gdk::Key::Escape {
+            if matches!(key, gdk::Key::Escape | gdk::Key::F1) {
                 queued.take();
             }
             result.unwrap_or(glib::Propagation::Proceed)
