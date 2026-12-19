@@ -147,16 +147,23 @@ pub fn handle_backend_event(
             main_win.refresh_agents_count();
         }
         BackendEvent::DesktopApi(api) => {
-            {
+            let replaced = {
                 let mut st = state.borrow_mut();
-                if st
+                let replaced = st
                     .desktop_api
                     .as_ref()
-                    .is_none_or(|old| !old.same_connection(&api) || old.profile != api.profile)
-                {
+                    .is_some_and(|old| !old.same_connection(&api) || old.profile != api.profile);
+                if replaced || st.desktop_api.is_none() {
                     st.model_catalogue = ModelCatalogue::Loading;
+                    st.hermes_settings = Default::default();
                 }
                 st.desktop_api = Some(api);
+                replaced
+            };
+            if replaced {
+                // Invalidate immediately. Only ConnectionChanged(Connected)
+                // confirms the new socket has answered its protocol probe.
+                preferences::notify_hermes_config_loaded();
             }
             main_win.sync_inline_viewer();
             main_win.refresh_quick_switch();

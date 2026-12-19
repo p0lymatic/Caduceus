@@ -12,6 +12,13 @@ use tokio::time::timeout;
 
 pub(crate) type Values = BTreeMap<&'static str, Value>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refresh {
+    Idle,
+    Updating,
+    Stale,
+}
+
 #[derive(Default)]
 pub(crate) enum Settings {
     #[default]
@@ -20,6 +27,7 @@ pub(crate) enum Settings {
     Failed,
     Ready {
         values: Values,
+        refresh: Refresh,
         saving: HashSet<&'static str>,
         failed: Option<&'static str>,
     },

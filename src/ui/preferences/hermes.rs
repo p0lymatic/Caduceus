@@ -3,7 +3,7 @@ use crate::{
     desktop_api::{
         settings::{
             fields::{HermesKind, HERMES_SPECS},
-            Settings,
+            Refresh, Settings,
         },
         Api,
     },
@@ -36,9 +36,16 @@ fn refresh(state: &State) {
     };
     {
         let mut st = state.borrow_mut();
-        match &st.hermes_settings {
+        match &mut st.hermes_settings {
             Settings::Loading => return,
-            Settings::Ready { saving, .. } if !saving.is_empty() => return,
+            Settings::Ready {
+                saving, refresh, ..
+            } => {
+                if !saving.is_empty() || *refresh == Refresh::Updating {
+                    return;
+                }
+                *refresh = Refresh::Updating;
+            }
             _ => st.hermes_settings = Settings::Loading,
         }
     }
@@ -49,17 +56,23 @@ fn refresh(state: &State) {
         let Some(state) = weak.upgrade() else { return };
         {
             let mut st = state.borrow_mut();
-            if !current(&st).is_some_and(|a| a.same_connection(&api)) {
+            if !current(&st).is_some_and(|a| a.same_connection(&api) && a.profile == api.profile) {
                 return;
             }
-            st.hermes_settings = match result {
-                Some(values) => Settings::Ready {
+            if let Some(values) = result {
+                st.hermes_settings = Settings::Ready {
                     values,
+                    refresh: Refresh::Idle,
                     saving: Default::default(),
                     failed: None,
-                },
-                None => Settings::Failed,
-            };
+                };
+            } else if let Settings::Ready { refresh, .. } = &mut st.hermes_settings {
+                // A failed manual reload must not destroy the last good view or
+                // unsaved entry text. The snapshot is read-only until retried.
+                *refresh = Refresh::Stale;
+            } else {
+                st.hermes_settings = Settings::Failed;
+            }
         }
         notify_hermes_config_loaded();
     });
@@ -83,7 +96,13 @@ impl Form {
             let Some(api) = current(&st).cloned() else {
                 return;
             };
-            let Settings::Ready { values, saving, .. } = &mut st.hermes_settings else {
+            let Settings::Ready {
+                values,
+                saving,
+                refresh: Refresh::Idle,
+                ..
+            } = &mut st.hermes_settings
+            else {
                 return;
             };
             if values.get(key) == Some(&value) || !saving.insert(key) {
@@ -99,13 +118,16 @@ impl Form {
             let Some(state) = state.upgrade() else { return };
             {
                 let mut st = state.borrow_mut();
-                if !current(&st).is_some_and(|a| a.same_connection(&api)) {
+                if !current(&st)
+                    .is_some_and(|a| a.same_connection(&api) && a.profile == api.profile)
+                {
                     return;
                 }
                 let Settings::Ready {
                     values,
                     saving,
                     failed,
+                    ..
                 } = &mut st.hermes_settings
                 else {
                     return;
@@ -254,6 +276,7 @@ impl Field {
                 values,
                 saving,
                 failed,
+                ..
             } => {
                 let busy = saving.contains(self.key);
                 r.set_sensitive(!busy);
@@ -402,7 +425,15 @@ pub(super) fn page(state: &State, tx: &Sender, l: Lang) -> (adw::PreferencesPage
     let sync = Rc::new(move || {
         let st = form.state.borrow();
         form.syncing.set(true);
-        let loading = matches!(st.hermes_settings, Settings::Loading);
+        let loading = matches!(
+            st.hermes_settings,
+            Settings::Loading
+                | Settings::Ready {
+                    refresh: Refresh::Updating,
+                    ..
+                }
+        ) || (st.connection == ConnectionStatus::Connecting
+            && st.config.active_instance().kind == AgentKind::Hermes);
         let ready = matches!(st.hermes_settings, Settings::Ready { .. });
         spinner.set_spinning(loading);
         spinner.set_visible(loading);
@@ -411,15 +442,32 @@ pub(super) fn page(state: &State, tx: &Sender, l: Lang) -> (adw::PreferencesPage
             !matches!(&st.hermes_settings, Settings::Ready{saving,..} if !saving.is_empty()),
         );
         let title = match &st.hermes_settings {
+            Settings::Disconnected if loading => l.t(
+                "Подключаемся к Hermes…",
+                "Connecting to Hermes…",
+                "Verbindung zu Hermes wird hergestellt…",
+            ),
             Settings::Disconnected => l.t(
                 "Нет подключения к Hermes",
                 "Not connected to Hermes",
                 "Keine Verbindung zu Hermes",
             ),
-            Settings::Loading => l.t(
+            Settings::Loading
+            | Settings::Ready {
+                refresh: Refresh::Updating,
+                ..
+            } => l.t(
                 "Загружаем настройки…",
                 "Loading settings…",
                 "Einstellungen werden geladen…",
+            ),
+            Settings::Ready {
+                refresh: Refresh::Stale,
+                ..
+            } => l.t(
+                "Не удалось обновить настройки. Показаны предыдущие значения.",
+                "Couldn’t refresh settings. Showing previous values.",
+                "Aktualisierung fehlgeschlagen. Die bisherigen Werte werden angezeigt.",
             ),
             Settings::Failed => l.t(
                 "Не удалось загрузить настройки",
@@ -443,6 +491,13 @@ pub(super) fn page(state: &State, tx: &Sender, l: Lang) -> (adw::PreferencesPage
         info.set_subtitle(current(&st).map_or("", |api| &api.profile));
         for group in &groups {
             group.set_visible(ready);
+            group.set_sensitive(matches!(
+                st.hermes_settings,
+                Settings::Ready {
+                    refresh: Refresh::Idle,
+                    ..
+                }
+            ));
         }
         for field in &fields {
             field.sync(&st.hermes_settings);

@@ -51,13 +51,25 @@ fn hermes_preferences_workflow() {
         .build()
         .unwrap();
     let config = Config::default();
+    let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (api, mut calls, mut http) = rt.block_on(async {
         let (captured, hits) = mpsc::unbounded_channel();
+        let unavailable = fail.clone();
         let app = axum::Router::new().fallback(
             move |method: axum::http::Method, uri: axum::http::Uri, body: axum::body::Bytes| {
                 let _ = captured.send((method, uri, body));
-                async {
-                    axum::Json(json!({"agent":{"max_turns":72},"display":{"timestamps":true}}))
+                let down = unavailable.load(std::sync::atomic::Ordering::Relaxed);
+                async move {
+                    if down {
+                        return (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            axum::Json(json!({})),
+                        );
+                    }
+                    (
+                        axum::http::StatusCode::OK,
+                        axum::Json(json!({"agent":{"max_turns":72},"display":{"timestamps":true}})),
+                    )
                 }
             },
         );
@@ -116,6 +128,28 @@ fn hermes_preferences_workflow() {
         assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"config":{"agent":{"max_turns":91}}}));
         assert_eq!(entry("model").text(),"unapplied edit");
         assert!(calls.is_empty() && http.is_empty());
+        fail.store(true, std::sync::atomic::Ordering::Relaxed);
+        refresh(&state);
+        refresh(&state);
+        wait_for(|| !calls.is_empty() && !http.is_empty()).await;
+        assert_eq!(calls.len(),1);
+        assert_eq!(http.try_recv().unwrap().0,"GET");
+        calls.try_recv().unwrap().reply.send(Err("offline".into())).unwrap();
+        wait_for(|| matches!(state.borrow().hermes_settings,Settings::Ready{refresh:Refresh::Stale,..})).await;
+        assert!(!entry("provider").is_sensitive());
+        assert_eq!(entry("provider").text(),"test");
+        assert_eq!(entry("model").text(),"unapplied edit");
+        assert_eq!(number.text(),"91");
+
+        fail.store(false, std::sync::atomic::Ordering::Relaxed);
+        refresh(&state);
+        wait_for(|| !calls.is_empty() && !http.is_empty()).await;
+        assert_eq!(http.try_recv().unwrap().0,"GET");
+        calls.try_recv().unwrap().reply.send(Ok(json!({"config":{"model":{"provider":"updated","default":"fresh"}}}))).unwrap();
+        wait_for(|| entry("provider").is_sensitive()).await;
+        assert_eq!(entry("provider").text(),"updated");
+        assert_eq!(entry("model").text(),"unapplied edit");
+        assert_eq!(number.text(),"72");
         refresh(&state);
         wait_for(|| !calls.is_empty()).await;
         let late = calls.try_recv().unwrap();
