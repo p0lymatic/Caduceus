@@ -8,12 +8,13 @@ on:
 permissions:
   contents: write
 
+env:
+  CADUCEUS_CHANNEL: beta
+
 jobs:
-  release:
+  binary:
     name: Build the beta binary
     runs-on: ubuntu-24.04
-    env:
-      CADUCEUS_CHANNEL: beta
     steps:
       - uses: actions/checkout@v4
 
@@ -33,8 +34,118 @@ jobs:
           cp target/release/caduceus dist/caduceus-linux-x86_64
           chmod 755 dist/caduceus-linux-x86_64
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-binary
+          path: dist/caduceus-linux-x86_64
+          if-no-files-found: error
+
+  deb-and-appimage:
+    name: Build Debian and AppImage packages
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev librsvg2-bin pkg-config
+
+      - name: Build application
+        run: cargo build --release --locked
+
+      - name: Build Debian package
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb --no-build
+          mkdir -p dist
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          cp target/debian/*.deb "dist/Caduceus-${version}.deb"
+
+      - name: Build AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          mkdir -p AppDir/usr/bin dist
+          install -m 755 target/release/caduceus AppDir/usr/bin/caduceus
+          install -Dm 644 assets/poly.caduceus.app-bleeding.svg AppDir/usr/share/icons/hicolor/scalable/apps/poly.caduceus.app.svg
+          install -Dm 644 packaging/poly.caduceus.app.desktop AppDir/usr/share/applications/poly.caduceus.app.desktop
+          install -Dm 755 packaging/poly.caduceus.app.desktop AppDir/poly.caduceus.app.desktop
+          ln -s usr/bin/caduceus AppDir/AppRun
+          rsvg-convert -w 256 -h 256 assets/poly.caduceus.app-bleeding.svg > AppDir/poly.caduceus.app.png
+          ln -s poly.caduceus.app.png AppDir/.DirIcon
+          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          ./appimagetool-x86_64.AppImage -n AppDir "dist/Caduceus-${version}-x86_64.AppImage"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-deb
+          path: dist/*.deb
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-appimage
+          path: dist/*.AppImage
+          if-no-files-found: error
+
+  arch:
+    name: Build Arch Linux package
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - name: Install build tools
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git gtk4 libadwaita pkgconf rust
+
+      - uses: actions/checkout@v4
+
+      - name: Build package
+        run: |
+          useradd --create-home builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          su builder -c '
+            set -e
+            export CADUCEUS_CHANNEL=beta
+            VERSION=$(sed -n "s/^version = \"\\([^\"]*\\)\"/\\1/p" Cargo.toml | head -n 1)
+            mkdir -p package
+            sed "s/^pkgver=.*/pkgver=${VERSION}/" packaging/PKGBUILD > package/PKGBUILD
+            git archive --format=tar.gz --prefix=caduceus/ HEAD > "package/caduceus-${VERSION}.tar.gz"
+            cd package
+            makepkg --noconfirm --clean
+          '
+          mkdir -p dist
+          VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+          ARCH_PACKAGE=$(find package -maxdepth 1 -type f -name 'caduceus-bleeding-edge-*.pkg.tar.zst' ! -name '*-debug-*' | head -n 1)
+          test -n "$ARCH_PACKAGE"
+          cp "$ARCH_PACKAGE" "dist/Caduceus-${VERSION}-ArchLinux.pkg.tar.zst"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-arch
+          path: dist/*.pkg.tar.zst
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs:
+      - binary
+      - deb-and-appimage
+      - arch
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
       - name: Publish the release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/caduceus-linux-x86_64
+          files: dist/*
           generate_release_notes: true
+          fail_on_unmatched_files: true
