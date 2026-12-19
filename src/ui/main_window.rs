@@ -816,8 +816,15 @@ impl MainWindow {
             .vexpand(true)
             .build();
         page_stack.add_named(&content_toolbar, Some("chat"));
+        // The split view can give a closing sidebar zero width for a frame
+        // while changing breakpoints. Clip the pane at its edge instead of
+        // squeezing its toolbar and buttons below their minimum allocations.
+        let sidebar_clip = gtk4::Viewport::builder()
+            .scroll_to_focus(false)
+            .child(&sidebar_shell)
+            .build();
         let main_shell = adw::OverlaySplitView::builder()
-            .sidebar(&sidebar_shell)
+            .sidebar(&sidebar_clip)
             .content(&page_stack)
             .show_sidebar(true)
             .min_sidebar_width(232.)
