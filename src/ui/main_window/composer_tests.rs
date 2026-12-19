@@ -1,4 +1,5 @@
 use super::*;
+use crate::{config::Config, i18n::ResolvedLang as Lang, state::SessionState};
 use std::time::Duration;
 
 impl MainWindow {
@@ -262,4 +263,319 @@ impl MainWindow {
         self.refresh_chat();
         settle().await;
     }
+}
+
+struct ConnectionCopy {
+    lang: Lang,
+    code: &'static str,
+    connecting: &'static str,
+    offline: &'static str,
+    wait_files: &'static str,
+}
+
+const RU: ConnectionCopy = ConnectionCopy {
+    lang: Lang::Ru,
+    code: "ru",
+    connecting: "Подключаемся. Черновик остаётся здесь.",
+    offline: "Нет соединения. Черновик остаётся здесь.",
+    wait_files: "Вложения останутся для следующего сообщения",
+};
+
+const EN: ConnectionCopy = ConnectionCopy {
+    lang: Lang::En,
+    code: "en",
+    connecting: "Connecting. Your draft stays here.",
+    offline: "Offline. Your draft stays here.",
+    wait_files: "Attachments are kept for your next message",
+};
+
+const DE: ConnectionCopy = ConnectionCopy {
+    lang: Lang::De,
+    code: "de",
+    connecting: "Verbindung wird aufgebaut. Dein Entwurf bleibt hier.",
+    offline: "Keine Verbindung. Dein Entwurf bleibt hier.",
+    wait_files: "Anhänge bleiben für deine nächste Nachricht erhalten",
+};
+
+#[test]
+fn composer_connection_copy_distinguishes_waiting_from_loss_without_exposing_errors() {
+    for copy in [RU, EN, DE] {
+        let hint = |status, draft| composer_link_hint(copy.lang, &status, draft);
+        assert_eq!(hint(ConnectionStatus::Connected, true), None);
+        assert_eq!(hint(ConnectionStatus::Connected, false), None);
+        assert_eq!(
+            hint(ConnectionStatus::Connecting, true),
+            Some(copy.connecting)
+        );
+        assert_eq!(
+            hint(ConnectionStatus::Disconnected, true),
+            Some(copy.offline)
+        );
+        assert_eq!(
+            hint(
+                ConnectionStatus::Error("private synthetic transport detail".into()),
+                true
+            ),
+            Some(copy.offline)
+        );
+        assert_eq!(
+            hint(ConnectionStatus::Connecting, false),
+            Some(tr(copy.lang, "connecting"))
+        );
+        assert_eq!(
+            hint(ConnectionStatus::Disconnected, false),
+            Some(tr(copy.lang, "no_connection"))
+        );
+    }
+}
+
+async fn settle_notice() {
+    glib::timeout_future(Duration::from_millis(220)).await;
+}
+
+async fn exercise_connection_notice(
+    mw: &MainWindow,
+    commands: &async_channel::Receiver<UiCommand>,
+) {
+    const ID: &str = "composer-connection-fixture";
+    {
+        let mut st = mw.state().borrow_mut();
+        st.main_session_id = Some(ID.into());
+        st.live_sessions.insert(
+            ID.into(),
+            SessionState {
+                live_id: ID.into(),
+                stored_id: ID.into(),
+                title: "Synthetic composer chat".into(),
+                ..Default::default()
+            },
+        );
+    }
+    mw.inner.shell.set_show_sidebar(false);
+    mw.inner.chat_split.set_show_sidebar(false);
+    let editor = &mw.inner.input_view;
+    let buf = editor.buffer();
+    let note = &mw.inner.attachment_notice;
+    let send = &mw.inner.send_btn;
+    let placeholder = &mw.inner.input_placeholder;
+    let focus = || gtk4::prelude::GtkWindowExt::focus(&mw.window);
+    let text = || buf.text(&buf.start_iter(), &buf.end_iter(), false);
+    let connection = |status| {
+        // Use the ordinary presentation path, not the backend event whose
+        // existing reconnect behavior also fetches the slash catalogue.
+        mw.state().borrow_mut().connection = status;
+        mw.refresh_connection();
+    };
+    let generating = |yes| {
+        mw.state()
+            .borrow_mut()
+            .live_sessions
+            .get_mut(ID)
+            .unwrap()
+            .is_generating = yes;
+        mw.refresh_status_only();
+    };
+    let visible = |expected: Option<&str>| {
+        assert_eq!(note.is_visible(), expected.is_some());
+        assert_eq!(note.text().as_str(), expected.unwrap_or(""));
+        assert!(!note.is_focusable() && !note.is_selectable() && !note.uses_markup());
+    };
+    let tooltip = |expected: &str| assert_eq!(send.tooltip_text().as_deref(), Some(expected));
+    let draft = "Keep the editor draft and selection locally";
+    let assert_draft = || {
+        assert_eq!(text().as_str(), draft);
+        assert_eq!(buf.cursor_position(), 12);
+        assert_eq!(
+            buf.selection_bounds()
+                .map(|(a, b)| (a.offset(), b.offset())),
+            Some((3, 12))
+        );
+        assert!(focus()
+            .is_some_and(|w| w == *editor.upcast_ref::<gtk4::Widget>() || w.is_ancestor(editor)));
+    };
+
+    for (style, width, copy) in [
+        ("desktop", 410, RU),
+        ("classic", 410, DE),
+        ("desktop", 1100, EN),
+        ("classic", 1100, RU),
+    ] {
+        {
+            let mut st = mw.state().borrow_mut();
+            st.config.appearance.ui_style = style.into();
+            st.config.language = copy.code.into();
+            st.connection = ConnectionStatus::Disconnected;
+        }
+        mw.window.set_default_size(width, 640);
+        mw.retranslate();
+        for _ in 0..96 {
+            if (mw.window.width() - width).abs() <= 8 {
+                break;
+            }
+            glib::timeout_future(Duration::from_millis(25)).await;
+        }
+        assert!((mw.window.width() - width).abs() <= 8);
+        settle_notice().await;
+
+        assert_eq!(text().as_str(), "");
+        assert!(placeholder.is_visible() && !send.is_sensitive());
+        tooltip(tr(copy.lang, "no_connection"));
+        visible(None);
+        connection(ConnectionStatus::Connecting);
+        visible(None);
+        mw.refresh_status_only(); // the existing offline status path re-renders controls
+        tooltip(tr(copy.lang, "connecting"));
+        assert!(placeholder.is_visible() && !send.is_sensitive());
+
+        assert!(editor.grab_focus());
+        buf.set_text(draft);
+        buf.select_range(&buf.iter_at_offset(12), &buf.iter_at_offset(3));
+        visible(Some(copy.connecting));
+        tooltip(copy.connecting);
+        assert!(!placeholder.is_visible() && !send.is_sensitive());
+        settle_notice().await;
+        for w in [
+            note.upcast_ref::<gtk4::Widget>(),
+            editor.upcast_ref(),
+            send.upcast_ref(),
+            mw.inner.add_menu_btn.upcast_ref(),
+        ] {
+            assert!(w.is_mapped());
+            let bounds = w.compute_bounds(&mw.window).unwrap();
+            assert!(bounds.width() > 0. && bounds.height() > 0.);
+            assert!(bounds.x() >= 0. && bounds.x() + bounds.width() <= mw.window.width() as f32);
+        }
+        assert_draft();
+        connection(ConnectionStatus::Disconnected);
+        visible(Some(copy.offline));
+        mw.refresh_status_only();
+        tooltip(copy.offline);
+        assert_draft();
+        connection(ConnectionStatus::Error(
+            "synthetic transport detail, not for the draft note".into(),
+        ));
+        visible(Some(copy.offline));
+        assert_draft();
+
+        mw.add_attachment(Attachment {
+            id: "composer-file-fixture".into(),
+            name: "local-fixture.txt".into(),
+            mime: "text/plain".into(),
+            is_image: false,
+            base64_data: "Zml4dHVyZQ==".into(),
+            raw_bytes: b"fixture".to_vec(),
+        });
+        connection(ConnectionStatus::Connected);
+        visible(None); // connection callback, no edit and no transcript reload
+        assert!(
+            !send.is_sensitive(),
+            "a passive connection refresh must not enable Send"
+        );
+        mw.refresh_status_only();
+        assert!(send.is_sensitive() && !mw.inner.stop_btn.is_visible());
+        assert_draft();
+        assert_eq!(
+            mw.inner.pending_attachments.borrow()[0].raw_bytes,
+            b"fixture"
+        );
+
+        // A staged file alone is still a draft, even with the placeholder.
+        buf.set_text("");
+        connection(ConnectionStatus::Connecting);
+        visible(Some(copy.connecting));
+        mw.refresh_status_only();
+        assert!(placeholder.is_visible() && !send.is_sensitive());
+        connection(ConnectionStatus::Disconnected);
+        visible(Some(copy.offline));
+        generating(true);
+        assert!(!send.is_sensitive() && !mw.inner.stop_btn.is_visible());
+        connection(ConnectionStatus::Connected);
+        visible(Some(copy.wait_files));
+        assert!(
+            !mw.inner.stop_btn.is_visible(),
+            "a passive connection refresh must not re-arm Stop"
+        );
+        mw.refresh_status_only();
+        tooltip(copy.wait_files);
+        assert!(mw.inner.stop_btn.is_visible() && !send.is_sensitive());
+        generating(false);
+        visible(None);
+        assert!(send.is_sensitive() && !mw.inner.stop_btn.is_visible());
+
+        // Preserve the connected slash-files message without asking for
+        // suggestions: a slash with arguments does not open that menu.
+        buf.set_text("/fixture with arguments");
+        visible(Some(copy.wait_files));
+        connection(ConnectionStatus::Connecting);
+        visible(Some(copy.connecting));
+        connection(ConnectionStatus::Connected);
+        visible(Some(copy.wait_files));
+        assert_eq!(text().as_str(), "/fixture with arguments");
+        buf.set_text("");
+        connection(ConnectionStatus::Disconnected);
+        visible(Some(copy.offline));
+        let remove = mw
+            .inner
+            .attachments_strip
+            .child_at_index(0)
+            .unwrap()
+            .child()
+            .and_downcast::<gtk4::Box>()
+            .unwrap()
+            .last_child()
+            .and_downcast::<gtk4::Button>()
+            .unwrap();
+        remove.emit_clicked();
+        assert!(mw.inner.pending_attachments.borrow().is_empty());
+        visible(None);
+        assert!(placeholder.is_visible() && !send.is_sensitive());
+        assert!(
+            commands.try_recv().is_err(),
+            "changing local connection hints never queues work"
+        );
+        eprintln!(
+            "{style} {}: {width}px, empty/text/files-only and busy/slash transitions",
+            copy.code
+        );
+    }
+
+    mw.start_local_new_chat();
+    buf.set_text("First local draft");
+    visible(Some(RU.offline));
+    connection(ConnectionStatus::Connected);
+    visible(None);
+    mw.refresh_status_only();
+    assert!(
+        !send.is_sensitive(),
+        "a connected badge does not prove a first-submit route"
+    );
+    assert_eq!(text().as_str(), "First local draft");
+    assert!(commands.try_recv().is_err());
+}
+
+#[test]
+#[ignore = "runs on a private Wayland display using scripts/test-desktop.sh"]
+fn composer_connection_workflows() {
+    assert!(std::env::var("WAYLAND_DISPLAY")
+        .unwrap()
+        .starts_with("caduceus-qa-"));
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .application_id("poly.caduceus.composer-connection-workflows")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let cfg = Config {
+        onboarding_completed: true,
+        language: "ru".into(),
+        ..Default::default()
+    };
+    crate::load_css(&cfg.appearance);
+    let (tx, commands) = async_channel::unbounded();
+    let mw = MainWindow::new(&app, Rc::new(RefCell::new(AppState::new(cfg))), tx);
+    mw.present();
+    glib::MainContext::default().block_on(async {
+        settle_notice().await;
+        exercise_connection_notice(&mw, &commands).await;
+    });
 }

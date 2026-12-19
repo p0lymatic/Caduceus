@@ -79,6 +79,30 @@ fn attachment_chip_labels(name: &str, lang: crate::i18n::ResolvedLang) -> (&str,
     (basename, format!("{action}: {basename}"))
 }
 
+fn composer_link_hint(
+    lang: crate::i18n::ResolvedLang,
+    status: &ConnectionStatus,
+    has_draft: bool,
+) -> Option<&'static str> {
+    match (status, has_draft) {
+        (ConnectionStatus::Connected, _) => None,
+        (ConnectionStatus::Connecting, true) => Some(lang.t(
+            "Подключаемся. Черновик остаётся здесь.",
+            "Connecting. Your draft stays here.",
+            "Verbindung wird aufgebaut. Dein Entwurf bleibt hier.",
+        )),
+        (ConnectionStatus::Disconnected | ConnectionStatus::Error(_), true) => Some(lang.t(
+            "Нет соединения. Черновик остаётся здесь.",
+            "Offline. Your draft stays here.",
+            "Keine Verbindung. Dein Entwurf bleibt hier.",
+        )),
+        (ConnectionStatus::Connecting, false) => Some(tr(lang, "connecting")),
+        (ConnectionStatus::Disconnected | ConnectionStatus::Error(_), false) => {
+            Some(tr(lang, "no_connection"))
+        }
+    }
+}
+
 fn draft_key_for(st: &AppState) -> DraftKey {
     let stored = st
         .main_session_id
@@ -2260,6 +2284,10 @@ impl MainWindow {
         } else {
             self.inner.connection_banner.set_reveal_child(false);
         }
+        drop(st);
+        // Refresh the note even without a chat rebuild or draft edit.
+        // Leave Send and Stop on their existing status-update path.
+        self.refresh_composer_presentation(self.is_current_generating(), false);
     }
 
     /// The socket list is a small readiness response. The dashboard owns the
@@ -2888,13 +2916,47 @@ impl MainWindow {
     }
 
     fn update_send_button(&self, generating: bool) {
-        let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        self.refresh_composer_presentation(generating, true);
+    }
+
+    fn refresh_composer_presentation(&self, generating: bool, update_controls: bool) {
         let buf = self.inner.input_view.buffer();
         let text = buf.text(&buf.start_iter(), &buf.end_iter(), false);
         let has_text = !text.trim().is_empty();
         let has_attachments = !self.inner.pending_attachments.borrow().is_empty();
         let has_input = has_text || has_attachments;
-        if self.inner.opening.get().is_some() {
+        let (lang, connected, link_hint) = {
+            let st = self.inner.state.borrow();
+            let lang = resolve_lang(&st.config.language);
+            (
+                lang,
+                st.connection == ConnectionStatus::Connected,
+                composer_link_hint(lang, &st.connection, has_input),
+            )
+        };
+        let opening = self.inner.opening.get().is_some();
+        let wait_files = lang.t(
+            "Вложения останутся для следующего сообщения",
+            "Attachments are kept for your next message",
+            "Anhänge bleiben für deine nächste Nachricht erhalten",
+        );
+        let notice = if connected {
+            (!opening && has_attachments && (generating || text.trim_start().starts_with('/')))
+                .then_some(wait_files)
+        } else {
+            link_hint.filter(|_| has_input)
+        };
+        let note = &self.inner.attachment_notice;
+        let text_to_show = notice.unwrap_or_default();
+        if note.label().as_str() != text_to_show {
+            note.set_label(text_to_show);
+        }
+        note.set_visible(notice.is_some());
+        if !update_controls {
+            return;
+        }
+
+        if opening {
             self.inner.send_btn.set_sensitive(false);
             self.inner.send_btn.set_tooltip_text(Some(lang.t(
                 "Чат открывается",
@@ -2904,31 +2966,15 @@ impl MainWindow {
             self.inner.stop_btn.set_visible(false);
             return;
         }
-        let connected = self.inner.state.borrow().connection == ConnectionStatus::Connected;
-        let wait_files = lang.t(
-            "Вложения останутся для следующего сообщения",
-            "Attachments are kept for your next message",
-            "Anhänge bleiben für deine nächste Nachricht erhalten",
-        );
-        self.inner
-            .attachment_notice
-            .set_visible(has_attachments && (generating || text.trim_start().starts_with('/')));
-        self.inner.attachment_notice.set_label(wait_files);
         self.inner.stop_btn.set_tooltip_text(Some(tr(lang, "stop")));
         self.inner
             .stop_btn
             .set_visible(connected && generating && has_input);
         if !connected || (generating && has_attachments && !has_text) {
             self.inner.send_btn.set_icon_name("go-next-symbolic");
-            self.inner.send_btn.set_tooltip_text(Some(if connected {
-                wait_files
-            } else {
-                lang.t(
-                    "Нет соединения. Черновик сохранён",
-                    "Offline. Draft kept",
-                    "Offline. Entwurf bleibt erhalten",
-                )
-            }));
+            self.inner
+                .send_btn
+                .set_tooltip_text(Some(link_hint.unwrap_or(wait_files)));
             self.inner.send_btn.remove_css_class("destructive-action");
             self.inner.send_btn.add_css_class("suggested-action");
             self.inner.send_btn.set_sensitive(false);
