@@ -357,6 +357,16 @@ bootstrap answers, along with an available pair in its already loaded profile-sp
 enables a manual pick. Opening, filtering, choosing and resetting create
 nothing and add no RPC, provider probe or inventory refresh.
 
+Local aliases, pins and presets live in `model-presets.toml` in the Caduceus
+configuration directory. Each record belongs to an instance, profile, provider
+and model. A pin keeps the same availability checks as the catalogue row.
+Only the original provider and model ID go to Hermes. Editing the local preset
+does not send a command. An explicit selection applies configured reasoning and
+speed values via session-scoped `config.set` after the model is confirmed.
+An unconfirmed setting stops the first submission before uploads. In an
+existing chat, the confirmed model remains selected and an error is shown if
+a setting fails. Clearing a preset affects future selections.
+
 On explicit Send, the existing first-message create includes that selected
 pair once; the default sends neither option. The same canonical, fresh
 session receipt must attest both the concrete initial route and the frozen

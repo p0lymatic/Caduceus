@@ -129,6 +129,12 @@ For remote gateways, use the gateway's reachable WebSocket URL and configure its
 
 When Caduceus connects to Hermes, it loads the active profile into **Settings → Hermes**. Use the refresh button to pick up changes made elsewhere. If a refresh fails, the last loaded values remain visible and read-only until you retry. Editing the provider or model reveals **Save provider and model**. This changes the default for new chats and leaves running chats alone.
 
+### Model aliases and presets
+
+In the `bleedingedge` build, open the model picker in the composer and click the pencil beside a model. Give it a short alias, pin it to the top, or set its reasoning effort and speed. Search accepts the alias, the original model ID, and the provider name together. **Reset** removes the local preset.
+
+The button shows the model name or alias when known and **Default** while Hermes has no model to report. Selecting a model applies its preset only to that chat. For a new chat, Caduceus waits for Hermes to confirm the model before applying the preset and sending the first message. **Unchanged** leaves that setting alone. Faster tiers may cost more or be unavailable with your provider.
+
 ## Keyboard shortcuts
 
 In the main window (Desktop or Classic), press **F1** or choose **Keyboard
