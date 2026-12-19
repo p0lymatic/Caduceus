@@ -293,6 +293,68 @@ mod tests {
     }
 
     #[test]
+    fn streaming_fence_keeps_code_when_closed() {
+        let open = concat!(
+            "Код ниже.\n\n",
+            "```rust\n",
+            "fn пример() {\n",
+            "    let valeur = \"雪 & 🦊\";\n",
+            "\n",
+            "    // <вывод>\n",
+            "}",
+        );
+        let before = MdBlock::RichText("Код ниже.".into());
+        let code = MdBlock::Code {
+            lang: "rust".into(),
+            code: "fn пример() {\n    let valeur = \"雪 & 🦊\";\n\n    // <вывод>\n}".into(),
+        };
+
+        assert_eq!(parse_markdown_blocks(open), [before.clone(), code.clone()]);
+        // A trailing newline may arrive before the closing fence itself.
+        assert_eq!(
+            parse_markdown_blocks(&format!("{open}\n")),
+            [before.clone(), code.clone()]
+        );
+        assert_eq!(
+            parse_markdown_blocks(&format!("{open}\n```\n\nГотово.")),
+            [before, code, MdBlock::RichText("Готово.".into())]
+        );
+    }
+
+    #[test]
+    fn nested_bullets_preserve_ordered_list_numbering() {
+        let list = "3. First\n   - inner one\n   - inner two\n4. Second\n";
+        assert_eq!(
+            parse_markdown_blocks(list),
+            [MdBlock::RichText(
+                "3. First\n  • inner one\n  • inner two\n4. Second".into()
+            )]
+        );
+    }
+
+    #[test]
+    fn multiline_prose_and_rule_keep_distinct_lines() {
+        let md = concat!(
+            "Первая\n",
+            "вторая  \n",
+            "третья\n",
+            "\n---\n\n",
+            "После черты.\n",
+        );
+        let rendered = parse_markdown_blocks(md);
+        let [MdBlock::RichText(text)] = rendered.as_slice() else {
+            panic!("expected rich text around the divider, got {rendered:?}");
+        };
+        let lines: Vec<_> = text.lines().filter(|line| !line.is_empty()).collect();
+        let [first, second, third, rule, after] = lines.as_slice() else {
+            panic!("expected visible text on either side of the divider, got {lines:?}");
+        };
+        assert_eq!((*first, *second, *third), ("Первая", "вторая", "третья"));
+        assert!(!rule.is_empty() && rule.chars().all(|ch| ch == '─'));
+        assert_eq!(*after, "После черты.");
+    }
+
+    #[test]
     fn test_markdown_blocks_split() {
         let md =
             "# Title\n\nHello **world** `x < 1`.\n\n```rust\nfn main() {}\n```\n\n- one\n- two\n";
