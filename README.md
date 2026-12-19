@@ -1,14 +1,12 @@
 <div align="center">
   <img src="assets/poly.caduceus.app.svg" alt="Caduceus logo" width="112" height="112">
   <h1>Caduceus</h1>
-  <p><strong>A native desktop companion for AI agents — built for GNOME and Wayland.</strong></p>
-
-  <p>
-    <a href="https://github.com/p0lymatic/Caduceus"><img src="https://img.shields.io/badge/platform-Linux-6c8cff?logo=linux&logoColor=white" alt="Linux"></a>
-    <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white" alt="Rust 2021"></a>
-    <a href="https://www.gtk.org/"><img src="https://img.shields.io/badge/GTK-4-4a86cf?logo=gtk&logoColor=white" alt="GTK 4"></a>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="Apache 2.0 license"></a>
-  </p>
+  <strong>A native desktop companion for AI agents — built for GNOME and Wayland.</strong>
+  <br>
+  <a href="https://github.com/p0lymatic/Caduceus"><img src="https://img.shields.io/badge/platform-Linux-6c8cff?logo=linux&logoColor=white" alt="Linux"></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-2021-orange?logo=rust&logoColor=white" alt="Rust 2021"></a>
+  <a href="https://www.gtk.org/"><img src="https://img.shields.io/badge/GTK-4-4a86cf?logo=gtk&logoColor=white" alt="GTK 4"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="Apache 2.0 license"></a>
 </div>
 
 **Caduceus** is a lightweight Rust desktop app for chatting with **Hermes Agent**, **OpenClaw**, and agents that speak **ACP**. It brings a full chat window, a keyboard-first quick launcher, and a click-through pointer overlay together in one native app.
