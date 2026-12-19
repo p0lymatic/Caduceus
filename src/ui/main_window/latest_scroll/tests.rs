@@ -512,6 +512,35 @@ impl MainWindow {
     }
 }
 
+fn quick_child<T: IsA<gtk4::Widget> + Clone + 'static>(root: &impl IsA<gtk4::Widget>) -> Option<T> {
+    let mut child = root.first_child();
+    while let Some(w) = child {
+        if let Some(match_) = w.downcast_ref::<T>() {
+            return Some(match_.clone());
+        }
+        if let Some(inner) = quick_child::<T>(&w) {
+            return Some(inner);
+        }
+        child = w.next_sibling();
+    }
+    None
+}
+
+fn ctrl_p_action(mw: &MainWindow) -> gtk4::ShortcutAction {
+    let controls = mw.window.observe_controllers();
+    (0..controls.n_items())
+        .filter_map(|i| controls.item(i).and_downcast::<gtk4::ShortcutController>())
+        .flat_map(|c| {
+            (0..c.n_items()).filter_map(move |i| c.item(i).and_downcast::<gtk4::Shortcut>())
+        })
+        .find(|s| {
+            s.trigger()
+                .is_some_and(|t| t.to_str().eq_ignore_ascii_case("<Control>p"))
+        })
+        .and_then(|s| s.action())
+        .expect("installed Main Ctrl+P action")
+}
+
 async fn cached_visit_flow(app: &adw::Application, style: &str, locale: &str, width: i32) {
     use crate::{
         config::Config,
@@ -644,19 +673,6 @@ async fn cached_visit_flow(app: &adw::Application, style: &str, locale: &str, wi
         // The real Quick Switch acceptance keeps its modal visible until
         // select_history_with returns. It may remember the old viewport,
         // but the new one can move only after that modal has dismissed.
-        fn list_in(root: &impl IsA<gtk4::Widget>) -> Option<gtk4::ListBox> {
-            let mut child = root.first_child();
-            while let Some(w) = child {
-                if let Ok(list) = w.clone().downcast::<gtk4::ListBox>() {
-                    return Some(list);
-                }
-                if let Some(list) = list_in(&w) {
-                    return Some(list);
-                }
-                child = w.next_sibling();
-            }
-            None
-        }
         mw.refresh_quick_switch();
         let lease =
             crate::desktop_api::sessions::ChatRoute::capture(&api, &mw.state().borrow().config);
@@ -668,7 +684,7 @@ async fn cached_visit_flow(app: &adw::Application, style: &str, locale: &str, wi
         })
         .await;
         let quick = mw.window.visible_dialog().unwrap();
-        let list = list_in(&quick).unwrap();
+        let list = quick_child::<gtk4::ListBox>(&quick).unwrap();
         let row = (0..2)
             .filter_map(|n| list.row_at_index(n))
             .find(|row| {
@@ -691,9 +707,119 @@ async fn cached_visit_flow(app: &adw::Application, style: &str, locale: &str, wi
     adjust.set_value(row_top(&other).unwrap() + 5.); // focus-driven motion, not reader input
     assert!(!s.manual_read.get());
     buf.set_text("Different draft for B");
-    open(A);
+    if width == 410 {
+        open(A);
+    } else {
+        use glib::translate::IntoGlib;
+        use std::{cell::Cell, rc::Rc};
+
+        // Only request focus for this fixture's own private Wayland
+        // toplevel. Never inject global input or override the GTK guard.
+        if !mw.window.is_active() {
+            mw.window.present();
+            if let Some(surface) = mw.window.surface().and_downcast::<gdk::Toplevel>() {
+                surface.focus(gdk::CURRENT_TIME);
+            }
+            settle().await;
+        }
+        if !mw.window.is_active() {
+            mw.open_model_popover(&mw.inner.model_btn);
+            settle().await;
+            assert!(mw.close_model_popover());
+            settle().await;
+        }
+        assert!(
+            mw.window.is_active(),
+            "the private compositor denied normal window activation"
+        );
+        let old_y = adjust.value();
+        assert!(
+            (old_y - first_y).abs() > 50.,
+            "the two positions are distinct"
+        );
+        let ctrl_p = ctrl_p_action(&mw);
+        assert!(ctrl_p.activate(gtk4::ShortcutActionFlags::empty(), &mw.window, None));
+        wait_for("Ctrl+P opened the existing mapped Quick Switch", || {
+            mw.window.visible_dialog().is_some_and(|d| d.is_mapped())
+        })
+        .await;
+        let quick = mw.window.visible_dialog().unwrap();
+        let search = quick_child::<gtk4::SearchEntry>(&quick).unwrap();
+        let list = quick_child::<gtk4::ListBox>(&quick).unwrap();
+        search.set_text(A);
+        let selected = list
+            .selected_row()
+            .expect("filter selected the cached A result");
+        assert!(selected
+            .child()
+            .and_then(|col| col.first_child())
+            .and_downcast::<gtk4::Label>()
+            .is_some_and(|label| label.text() == A));
+
+        // Observe the actual position for the whole interval in which the
+        // old dialog owns the viewport, including the native close signal
+        // after the cached selection has taken effect.
+        let moved = Rc::new(Cell::new(false));
+        let check = moved.clone();
+        let host = mw.window.downgrade();
+        let visible = quick.downgrade();
+        let observed = adjust.connect_value_changed(move |a| {
+            if host
+                .upgrade()
+                .zip(visible.upgrade())
+                .is_some_and(|(host, dialog)| host.visible_dialog().as_ref() == Some(&dialog))
+                && (a.value() - old_y).abs() >= 2.
+            {
+                check.set(true);
+            }
+        });
+        let closed = Rc::new(Cell::new(None));
+        let receipt = closed.clone();
+        let get = weak_main(&mw);
+        let position = adjust.clone();
+        quick.connect_closed(move |_| {
+            let from_a = get().is_some_and(|mw| mw.active_id().as_deref() == Some(A));
+            receipt.set(Some((from_a, position.value())));
+        });
+
+        let controls = quick.observe_controllers();
+        let capture = (0..controls.n_items())
+            .filter_map(|i| controls.item(i).and_downcast::<gtk4::EventControllerKey>())
+            .find(|keys| keys.name().as_deref() == Some("quick-chat-capture"))
+            .unwrap();
+        let enter = gdk::Key::Return.into_glib();
+        let modifiers = gdk::ModifierType::empty();
+        assert!(!capture.emit_by_name::<bool>("key-pressed", &[&enter, &36u32, &modifiers]));
+        search.emit_activate();
+        settle().await;
+        assert_eq!(mw.active_id().as_deref(), Some(B));
+        assert_eq!(mw.window.visible_dialog().as_ref(), Some(&quick));
+        assert!((adjust.value() - old_y).abs() < 2.);
+        assert!(rx.try_recv().is_err() && socket.try_recv().is_err());
+
+        capture.emit_by_name::<()>("key-released", &[&enter, &36u32, &modifiers]);
+        drop(quick);
+        wait_for("cached A selection closed Quick Switch", || {
+            closed.get().is_some() && mw.window.visible_dialog().is_none()
+        })
+        .await;
+        let (selected_a, last_y) = closed.get().unwrap();
+        adjust.disconnect(observed);
+        assert!(selected_a && (last_y - old_y).abs() < 2.);
+        assert!(
+            !moved.get(),
+            "restoration moved the viewport before dismissal"
+        );
+    }
     wait_for("same cached row and inset", || at(&kept, 8.)).await;
     assert!(!s.follow.get() && s.manual_read.get());
+    assert_eq!(buf.text(&buf.start_iter(), &buf.end_iter(), false), DRAFT);
+    assert_eq!(buf.cursor_position(), 8);
+    assert_eq!(
+        mw.inner.pending_attachments.borrow()[0].id,
+        "local-readable-file"
+    );
+    assert!(rx.try_recv().is_err() && socket.try_recv().is_err());
     open(B);
     wait_for("a passive adjustment did not become a bookmark", end).await;
     read(&other, 5.);
