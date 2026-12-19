@@ -191,6 +191,17 @@ fn marked(buffer: &gtk4::TextBuffer) -> Option<(i32, i32, glib::GString)> {
     ))
 }
 
+fn match_start_in_view(view: &gtk4::TextView, offset: i32) -> bool {
+    let spot = view.iter_location(&view.buffer().iter_at_offset(offset));
+    let visible = view.visible_rect();
+    spot.width() > 0
+        && spot.height() > 0
+        && spot.x() < visible.x() + visible.width()
+        && spot.x() + spot.width() > visible.x()
+        && spot.y() < visible.y() + visible.height()
+        && spot.y() + spot.height() > visible.y()
+}
+
 fn open_file(parent: &Page, name: &str, backend: Option<&str>) -> adw::Dialog {
     let file = Artifact {
         kind: Kind::File,
@@ -263,6 +274,10 @@ async fn exercise(mw: &MainWindow, fixture: &Fixture, language: &str, width: i32
         ))
     );
     assert_eq!(status(&dialog).text(), idle_status(l, true));
+    assert_eq!(
+        status(&dialog).accessible_role(),
+        gtk4::AccessibleRole::Status
+    );
     assert!(text.grab_focus());
     buffer.select_range(&buffer.iter_at_offset(5), &buffer.iter_at_offset(1));
     let marks = || {
@@ -307,12 +322,20 @@ async fn exercise(mw: &MainWindow, fixture: &Fixture, language: &str, width: i32
     search_entry.emit_by_name::<()>("activate", &[]);
     let first = marked(&buffer).unwrap();
     assert_eq!(first.2, FIRST);
+    assert_eq!(
+        status(&dialog).text(),
+        l.t(
+            "Совпадение выделено в загруженной части",
+            "Match highlighted in the loaded portion",
+            "Treffer im geladenen Ausschnitt hervorgehoben",
+        )
+    );
     next.emit_clicked();
     let last = marked(&buffer).unwrap();
     assert!(last.0 > first.1 + 100);
     assert_eq!(last.2, LAST);
     wait_for("only text preview scrolled to distant match", || {
-        adjust.value() > 500.
+        adjust.value() > 500. && match_start_in_view(&text, last.0)
     })
     .await;
     let after_outer = outer.vadjustment().value();
@@ -322,10 +345,14 @@ async fn exercise(mw: &MainWindow, fixture: &Fixture, language: &str, width: i32
     );
     next.emit_clicked();
     assert_eq!(marked(&buffer), Some(first.clone()));
+    wait_for("forward wrap shows the first match again", || {
+        adjust.value() < 500. && match_start_in_view(&text, first.0)
+    })
+    .await;
     prev.emit_clicked();
     assert_eq!(marked(&buffer), Some(last.clone()));
     wait_for("backward wrap returns to distant match", || {
-        adjust.value() > 500.
+        adjust.value() > 500. && match_start_in_view(&text, last.0)
     })
     .await;
     let end_scroll = adjust.value();

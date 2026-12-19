@@ -127,10 +127,14 @@ impl PreviewFind {
         row.append(&entry);
         row.append(&prev);
         row.append(&next);
-        let status = caption(idle_status(l, truncated));
-        status.set_single_line_mode(true);
-        status.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        status.add_css_class("workspace-preview-find-status");
+        let status = gtk4::Label::builder()
+            .label(idle_status(l, truncated))
+            .accessible_role(gtk4::AccessibleRole::Status)
+            .xalign(0.)
+            .single_line_mode(true)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .css_classes(["caption", "dim-label", "workspace-preview-find-status"])
+            .build();
         let bar = column(4);
         bar.append(&row);
         bar.append(&status);
@@ -276,7 +280,11 @@ impl View {
             self.current.set(Some((start.offset(), end.offset())));
             text.scroll_to_iter(&mut start, 0.1, false, 0., 0.);
             self.say(if self.truncated {
-                idle_status(l, true)
+                l.t(
+                    "Совпадение выделено в загруженной части",
+                    "Match highlighted in the loaded portion",
+                    "Treffer im geladenen Ausschnitt hervorgehoben",
+                )
             } else {
                 l.t(
                     "Совпадение выделено",
