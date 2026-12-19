@@ -36,7 +36,7 @@ pub(super) struct Motion {
 }
 
 impl Motion {
-    pub fn new(row: &gtk4::Box) -> Self {
+    pub fn new(row: &gtk4::Box, entry: &gtk4::Entry) -> Self {
         let root = gtk4::Overlay::new();
         let canvas = gtk4::DrawingArea::builder()
             .can_target(false)
@@ -57,6 +57,21 @@ impl Motion {
             }
             draw(&s, cr, ww as f64, hh as f64);
         });
+        // GSK's incremental text damage can miss the top scanline of a glyph
+        // at fractional baselines. Redrawing the entry alone gives the same
+        // diff. Invalidate the Cairo node under this strip, never the reply.
+        entry.connect_changed(glib::clone!(
+            #[weak]
+            canvas,
+            move |_| canvas.queue_draw()
+        ));
+        if let Some(text) = entry.delegate().and_downcast::<gtk4::Text>() {
+            text.connect_preedit_changed(glib::clone!(
+                #[weak]
+                canvas,
+                move |_, _| canvas.queue_draw()
+            ));
+        }
         let pointer = gtk4::EventControllerMotion::new();
         let state_move = state.clone();
         let weak = canvas.downgrade();

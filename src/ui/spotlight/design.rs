@@ -337,7 +337,7 @@ impl Strip {
         input_row.append(&entry);
         input_row.append(&screenshot_toggle);
         input_row.append(&send_btn);
-        let motion = motion::Motion::new(&input_row);
+        let motion = motion::Motion::new(&input_row, &entry);
 
         Self {
             input_row,

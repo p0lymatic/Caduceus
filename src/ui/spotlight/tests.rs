@@ -507,6 +507,29 @@ impl SpotlightWindow {
     }
 }
 
+// A static widget snapshot always includes every glyph. Check that edits
+// also invalidate the backing strip when there are no animation ticks.
+async fn check_input_redraw(sp: &SpotlightWindow) {
+    let canvas = sp.inner.motion.root.child().unwrap();
+    let backing = gtk4::WidgetPaintable::new(Some(&canvas));
+    let redrawn = Rc::new(Cell::new(false));
+    let flag = redrawn.clone();
+    backing.connect_invalidate_contents(move |_| flag.set(true));
+    let entry = &sp.inner.entry;
+    let text = entry.delegate().and_downcast::<gtk4::Text>().unwrap();
+    for edit in ["г", "р", "р", "delete", "compose", "clear"] {
+        redrawn.set(false);
+        match edit {
+            "delete" => entry.delete_text(2, 3),
+            "compose" => text.emit_preedit_changed("é"),
+            "clear" => entry.set_text(""),
+            c => text.emit_insert_at_cursor(c),
+        }
+        settle().await;
+        assert!(redrawn.get(), "input strip did not redraw after {edit}");
+    }
+}
+
 #[test]
 #[ignore = "requires a private GTK display"]
 fn spotlight_launch_placement_workflow() {
@@ -535,6 +558,7 @@ fn spotlight_launch_placement_workflow() {
         let card = sp.inner.card.height();
         let width = sp.window.width();
         assert!(height > card && card > 0);
+        check_input_redraw(&sp).await;
         for rise in [90, 160, 0, 60, 0] {
             sp.dismiss();
             settle().await;
