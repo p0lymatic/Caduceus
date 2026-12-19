@@ -71,6 +71,9 @@ pub struct AppearanceConfig {
     /// keeps the original Caduceus layout. Stored as a plain string so older
     /// config files stay forward/backward compatible.
     pub ui_style: String,
+    /// Hex colors for the navigation panel. Empty keeps the GTK theme color.
+    pub panel_bg: String,
+    pub panel_fg: String,
     pub composer_two_row: bool,
     pub composer_show_model: bool,
     pub composer_show_timer: bool,
@@ -91,6 +94,8 @@ impl Default for AppearanceConfig {
             accent_preset: "system".to_string(),
             animations_enabled: true,
             ui_style: "hermes".to_string(),
+            panel_bg: String::new(),
+            panel_fg: String::new(),
             composer_two_row: true,
             composer_show_model: true,
             composer_show_timer: true,

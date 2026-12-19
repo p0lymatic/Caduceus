@@ -260,6 +260,31 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::En => "Overlay MCP token",
             ResolvedLang::De => "Overlay-MCP-Token",
         },
+        "panels" => match lang {
+            ResolvedLang::Ru => "Панели",
+            ResolvedLang::En => "Panels",
+            ResolvedLang::De => "Panels",
+        },
+        "panel_background" => match lang {
+            ResolvedLang::Ru => "Фон панели",
+            ResolvedLang::En => "Panel background",
+            ResolvedLang::De => "Panelhintergrund",
+        },
+        "panel_text" => match lang {
+            ResolvedLang::Ru => "Текст панели",
+            ResolvedLang::En => "Panel text",
+            ResolvedLang::De => "Paneltext",
+        },
+        "system_color" => match lang {
+            ResolvedLang::Ru => "Системный цвет",
+            ResolvedLang::En => "System color",
+            ResolvedLang::De => "Systemfarbe",
+        },
+        "panel_reset" => match lang {
+            ResolvedLang::Ru => "Сбросить цвет панели",
+            ResolvedLang::En => "Reset panel color",
+            ResolvedLang::De => "Panelfarbe zurücksetzen",
+        },
         "composer_two_row" => match lang {
             ResolvedLang::Ru => "Двухстрочная панель ввода",
             ResolvedLang::En => "Two-row composer",

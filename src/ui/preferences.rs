@@ -8,6 +8,16 @@ use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+fn hex(c: &gtk4::gdk::RGBA) -> String {
+    let byte = |x: f32| (x.clamp(0., 1.) * 255.).round() as u8;
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        byte(c.red()),
+        byte(c.green()),
+        byte(c.blue())
+    )
+}
+
 type SyncCallback = (u64, Rc<dyn Fn()>);
 thread_local! {
     static ACTIVE_HERMES_SYNC: RefCell<Option<SyncCallback>> = const { RefCell::new(None) };
@@ -302,6 +312,66 @@ fn open_preferences_inner(
     style_group.add(&anim_row);
     app_page.add(&style_group);
 
+    let panel_group = adw::PreferencesGroup::builder()
+        .title(tr(lang, "panels"))
+        .build();
+    let panel_bg_pick =
+        gtk4::ColorDialogButton::new(Some(gtk4::ColorDialog::builder().with_alpha(false).build()));
+    panel_bg_pick.set_valign(gtk4::Align::Center);
+    let panel_fg_pick =
+        gtk4::ColorDialogButton::new(Some(gtk4::ColorDialog::builder().with_alpha(false).build()));
+    panel_fg_pick.set_valign(gtk4::Align::Center);
+    let panel_bg_auto = Rc::new(Cell::new(cfg.appearance.panel_bg.trim().is_empty()));
+    let panel_fg_auto = Rc::new(Cell::new(cfg.appearance.panel_fg.trim().is_empty()));
+    let initial = |value: &str, fallback: &str| {
+        gtk4::gdk::RGBA::parse(if value.trim().is_empty() {
+            fallback
+        } else {
+            value
+        })
+        .unwrap_or_else(|_| gtk4::gdk::RGBA::parse(fallback).expect("valid fallback"))
+    };
+    panel_bg_pick.set_rgba(&initial(&cfg.appearance.panel_bg, "#f2f5fc"));
+    panel_fg_pick.set_rgba(&initial(&cfg.appearance.panel_fg, "#333846"));
+
+    let panel_bg_row = adw::ActionRow::builder()
+        .title(tr(lang, "panel_background"))
+        .subtitle(if panel_bg_auto.get() {
+            tr(lang, "system_color")
+        } else {
+            ""
+        })
+        .build();
+    let panel_fg_row = adw::ActionRow::builder()
+        .title(tr(lang, "panel_text"))
+        .subtitle(if panel_fg_auto.get() {
+            tr(lang, "system_color")
+        } else {
+            ""
+        })
+        .build();
+    let bg_reset = gtk4::Button::builder()
+        .icon_name("edit-undo-symbolic")
+        .tooltip_text(tr(lang, "panel_reset"))
+        .valign(gtk4::Align::Center)
+        .visible(!panel_bg_auto.get())
+        .css_classes(["flat"])
+        .build();
+    let fg_reset = gtk4::Button::builder()
+        .icon_name("edit-undo-symbolic")
+        .tooltip_text(tr(lang, "panel_reset"))
+        .valign(gtk4::Align::Center)
+        .visible(!panel_fg_auto.get())
+        .css_classes(["flat"])
+        .build();
+    panel_bg_row.add_suffix(&panel_bg_pick);
+    panel_bg_row.add_suffix(&bg_reset);
+    panel_fg_row.add_suffix(&panel_fg_pick);
+    panel_fg_row.add_suffix(&fg_reset);
+    panel_group.add(&panel_bg_row);
+    panel_group.add(&panel_fg_row);
+    app_page.add(&panel_group);
+
     let comp_group = adw::PreferencesGroup::builder()
         .title(tr(lang, "composer"))
         .build();
@@ -386,6 +456,10 @@ fn open_preferences_inner(
         let comp_timer_row = comp_timer_row.clone();
         let comp_ctx_row = comp_ctx_row.clone();
         let comp_max_h_row = comp_max_h_row.clone();
+        let panel_bg_pick = panel_bg_pick.clone();
+        let panel_fg_pick = panel_fg_pick.clone();
+        let panel_bg_auto = panel_bg_auto.clone();
+        let panel_fg_auto = panel_fg_auto.clone();
 
         Rc::new(move |reconnect: bool| {
             let old_lang = resolve_lang(&state.borrow().config.language);
@@ -447,6 +521,16 @@ fn open_preferences_inner(
                     "classic".into()
                 } else {
                     "hermes".into()
+                };
+                st.config.appearance.panel_bg = if panel_bg_auto.get() {
+                    String::new()
+                } else {
+                    hex(&panel_bg_pick.rgba())
+                };
+                st.config.appearance.panel_fg = if panel_fg_auto.get() {
+                    String::new()
+                } else {
+                    hex(&panel_fg_pick.rgba())
                 };
                 st.config.language = langs
                     .get(lang_row.selected() as usize)
@@ -556,6 +640,55 @@ fn open_preferences_inner(
     wire_change!(comp_timer_row, connect_active_notify);
     wire_change!(comp_ctx_row, connect_active_notify);
     wire_change!(comp_max_h_row, connect_value_notify);
+
+    {
+        let cb = save_and_notify.clone();
+        let auto = panel_bg_auto.clone();
+        let row = panel_bg_row.clone();
+        let reset = bg_reset.clone();
+        panel_bg_pick.connect_rgba_notify(move |_| {
+            auto.set(false);
+            row.set_subtitle("");
+            reset.set_visible(true);
+            cb(false);
+        });
+    }
+    {
+        let cb = save_and_notify.clone();
+        let auto = panel_fg_auto.clone();
+        let row = panel_fg_row.clone();
+        let reset = fg_reset.clone();
+        panel_fg_pick.connect_rgba_notify(move |_| {
+            auto.set(false);
+            row.set_subtitle("");
+            reset.set_visible(true);
+            cb(false);
+        });
+    }
+    {
+        let cb = save_and_notify.clone();
+        let auto = panel_bg_auto.clone();
+        let row = panel_bg_row.clone();
+        let reset = bg_reset.clone();
+        bg_reset.connect_clicked(move |_| {
+            auto.set(true);
+            row.set_subtitle(tr(lang, "system_color"));
+            reset.set_visible(false);
+            cb(false);
+        });
+    }
+    {
+        let cb = save_and_notify.clone();
+        let auto = panel_fg_auto.clone();
+        let row = panel_fg_row.clone();
+        let reset = fg_reset.clone();
+        fg_reset.connect_clicked(move |_| {
+            auto.set(true);
+            row.set_subtitle(tr(lang, "system_color"));
+            reset.set_visible(false);
+            cb(false);
+        });
+    }
 
     win.connect_close_request(move |_| {
         ACTIVE_HERMES_SYNC.with(|c| {
