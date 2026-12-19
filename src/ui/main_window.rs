@@ -62,6 +62,22 @@ pub struct MainWindow {
     inner: Rc<MainWindowInner>,
 }
 
+#[cfg(test)]
+impl MainWindow {
+    // Attachment and dialog shortcuts can install other key controllers first.
+    fn chat_keys(&self) -> gtk4::EventControllerKey {
+        let controllers = self.window.observe_controllers();
+        (0..controllers.n_items())
+            .filter_map(|i| {
+                controllers
+                    .item(i)
+                    .and_downcast::<gtk4::EventControllerKey>()
+            })
+            .find(|keys| keys.name().as_deref() == Some("main-chat-keys"))
+            .expect("main chat key controller")
+    }
+}
+
 #[derive(Default)]
 struct Draft {
     text: String,

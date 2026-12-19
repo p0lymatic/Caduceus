@@ -182,10 +182,7 @@ impl MainWindow {
         assert!(out.grab_focus());
         out.emit_clicked();
         assert_eq!(copied.take(), [revised]);
-        let keys = self.window.observe_controllers();
-        let key = (0..keys.n_items())
-            .find_map(|i| keys.item(i).and_downcast::<gtk4::EventControllerKey>())
-            .unwrap();
+        let key = self.chat_keys();
         let escape = gdk::Key::Escape.into_glib();
         assert!(key.emit_by_name::<bool>(
             "key-pressed",

@@ -211,13 +211,7 @@ impl MainWindow {
         assert!(child_with(&self.inner.messages_box, "tool-preview-text").is_some());
 
         let key_command = self.window.observe_controllers();
-        let key = (0..key_command.n_items())
-            .find_map(|i| {
-                key_command
-                    .item(i)
-                    .and_downcast::<gtk4::EventControllerKey>()
-            })
-            .unwrap();
+        let key = self.chat_keys();
         let escape = || {
             key.emit_by_name::<bool>(
                 "key-pressed",

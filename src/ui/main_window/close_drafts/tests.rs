@@ -132,18 +132,6 @@ fn text(mw: &MainWindow) -> String {
         .to_string()
 }
 
-fn keys(mw: &MainWindow) -> gtk4::EventControllerKey {
-    let controls = mw.window.observe_controllers();
-    (0..controls.n_items())
-        .find_map(|i| {
-            controls
-                .item(i)
-                .and_downcast::<gtk4::EventControllerKey>()
-                .filter(|c| c.name().as_deref() == Some("main-chat-keys"))
-        })
-        .unwrap()
-}
-
 fn press(keys: &gtk4::EventControllerKey, key: gdk::Key, code: u32) -> bool {
     keys.emit_by_name::<bool>(
         "key-pressed",
@@ -210,7 +198,7 @@ async fn exercise_desktop(app: &adw::Application) {
         );
         prompt(&mw, 1).await
     };
-    let keys = keys(&mw);
+    let keys = mw.chat_keys();
     // The native response button stays the safe default. A held Return
     // must not reach the composer after that default action closes the alert.
     assert!(!press(&keys, gdk::Key::Return, 36));

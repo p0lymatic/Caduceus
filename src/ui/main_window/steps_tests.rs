@@ -268,10 +268,7 @@ impl MainWindow {
         group_header.emit_clicked();
         settle().await;
         assert!(button(after, "tool-copy-output").grab_focus());
-        let keys = self.window.observe_controllers();
-        let key = (0..keys.n_items())
-            .find_map(|i| keys.item(i).and_downcast::<gtk4::EventControllerKey>())
-            .unwrap();
+        let key = self.chat_keys();
         let escape = || {
             key.emit_by_name::<bool>(
                 "key-pressed",

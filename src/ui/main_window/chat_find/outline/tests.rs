@@ -192,15 +192,7 @@ async fn exercise(mw: &MainWindow, commands: &async_channel::Receiver<UiCommand>
             "outline-draft-file"
         );
     };
-    let events = mw.window.observe_controllers();
-    let keys = (0..events.n_items())
-        .find_map(|i| {
-            events
-                .item(i)
-                .and_downcast::<gtk4::EventControllerKey>()
-                .filter(|c| c.name().as_deref() == Some("main-chat-keys"))
-        })
-        .unwrap();
+    let keys = mw.chat_keys();
     let press = |key: gdk::Key, code: u32| {
         keys.emit_by_name::<bool>(
             "key-pressed",
