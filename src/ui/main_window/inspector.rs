@@ -155,11 +155,17 @@ impl Inspector {
         self.stack.set_visible_child(widget);
     }
 
-    pub fn focus_workspace(&self) {
-        if self.files.is_sensitive() {
-            self.files.grab_focus();
-        } else {
-            self.close.grab_focus();
+    pub fn focus_workspace_return(&self, from: desktop::Route) {
+        let target = match from {
+            desktop::Route::Workspace => Some(&self.files),
+            desktop::Route::Git => Some(&self.changes),
+            _ => None,
+        };
+        let focus = |button: &gtk4::Button| {
+            button.is_mapped() && button.is_sensitive() && button.grab_focus()
+        };
+        if !target.is_some_and(focus) {
+            focus(&self.close);
         }
     }
 

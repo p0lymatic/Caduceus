@@ -324,12 +324,16 @@ impl MainWindow {
             && widget.is_mapped()
     }
 
-    pub(in crate::ui) fn back_to_inspector(&self, widget: &impl IsA<gtk4::Widget>) {
+    pub(in crate::ui) fn back_to_inspector(
+        &self,
+        widget: &impl IsA<gtk4::Widget>,
+        from: desktop::Route,
+    ) {
         if self.inner.inspector.is_pane(widget) {
             self.inner.inspector.show_overview();
             self.inner.workspace_pane.replace(None);
             self.inner.inspector.update(self);
-            self.inner.inspector.focus_workspace();
+            self.inner.inspector.focus_workspace_return(from);
         }
     }
 

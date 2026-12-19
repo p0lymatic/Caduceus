@@ -423,7 +423,7 @@ impl Page {
                 let surface = overlay.downgrade();
                 back.connect_clicked(move |_| {
                     if let Some(surface) = surface.upgrade() {
-                        host.back_to_inspector(&surface);
+                        host.back_to_inspector(&surface, route);
                     }
                 });
                 let host = mw.clone();

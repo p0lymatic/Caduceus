@@ -818,6 +818,201 @@ async fn workspace_flows(
         .all(|(m, url, _)| m == "GET" && url.contains("profile=default")));
 }
 
+const BACK_FOCUS_CHAT: &str = "local-inspector-back-focus-fixture";
+
+fn button_with_tip(root: &impl IsA<gtk4::Widget>, tip: &str) -> Option<gtk4::Button> {
+    descendants::<gtk4::Button>(root)
+        .into_iter()
+        .find(|b| b.is_mapped() && b.tooltip_text().as_deref() == Some(tip))
+}
+
+async fn open_local_workspace_pane(
+    mw: &MainWindow,
+    route: Route,
+) -> (adw::ToastOverlay, gtk4::Button) {
+    // Mount the same Desktop pane as the real open path, without loading
+    // Files or Git: this test is for Back, not for the gateway.
+    let page = Page::workspace(mw, mw.workspace_scope().unwrap(), route);
+    let pane = page.overlay.upgrade().unwrap();
+    let back = mw.lang().t(
+        "Назад в инспектор",
+        "Back to inspector",
+        "Zurück zum Inspektor",
+    );
+    wait_for(|| button_with_tip(&pane, back).is_some()).await;
+    let back = button_with_tip(&pane, back).unwrap();
+    (pane, back)
+}
+
+async fn exercise_inspector_back(mw: &MainWindow, language: &str, width: i32) {
+    mw.state().borrow_mut().config.language = language.into();
+    mw.window().set_default_size(width, 710);
+    mw.retranslate();
+    let editor = || {
+        descendants::<gtk4::TextView>(mw.window())
+            .into_iter()
+            .find(|t| t.is_mapped() && t.is_editable())
+    };
+    wait_for(|| (mw.window().width() - width).abs() <= 8 && editor().is_some()).await;
+    let input = editor().unwrap();
+    let draft = input.buffer();
+    let draft_text = "Keep this local workspace draft";
+    draft.set_text(draft_text);
+    let rail = descendants::<gtk4::Box>(mw.window())
+        .into_iter()
+        .find(|b| b.has_css_class("inspector"))
+        .unwrap();
+    let focused = |button: &gtk4::Button| {
+        gtk4::prelude::RootExt::focus(mw.window()).as_ref() == Some(button.upcast_ref())
+    };
+
+    let mut retired: Option<(adw::ToastOverlay, gtk4::Button)> = None;
+    for route in [Route::Git, Route::Workspace, Route::Git, Route::Workspace] {
+        let (pane, back) = open_local_workspace_pane(mw, route).await;
+        assert!(back.grab_focus());
+        assert!(focused(&back));
+        if let Some((old_pane, old_back)) = retired.take() {
+            assert!(old_pane.parent().is_none());
+            old_back.emit_clicked();
+            assert!(
+                pane.is_mapped() && focused(&back),
+                "a retired pane cannot change focus"
+            );
+        }
+        draft.select_range(&draft.iter_at_offset(7), &draft.iter_at_offset(2));
+        let marks = || {
+            (
+                draft.cursor_position(),
+                draft
+                    .selection_bounds()
+                    .map(|(a, b)| (a.offset(), b.offset())),
+            )
+        };
+        let before = marks();
+        assert_eq!(before, (7, Some((2, 7))));
+        let target = route.label(mw.lang());
+        back.emit_clicked();
+        wait_for(|| button_with_tip(&rail, target).is_some_and(|b| focused(&b))).await;
+        let action = button_with_tip(&rail, target).unwrap();
+        assert!(action.is_sensitive() && focused(&action) && !pane.is_mapped());
+        assert_eq!(marks(), before);
+        retired = Some((pane, back));
+    }
+
+    // A Git target which is unavailable must not silently focus Files.
+    let close_tip = mw.lang().t("Закрыть", "Close", "Schließen");
+    let file_tip = Route::Workspace.label(mw.lang());
+    let git_tip = Route::Git.label(mw.lang());
+    for hidden in [false, true] {
+        let git = button_with_tip(&rail, git_tip).unwrap();
+        let (pane, back) = open_local_workspace_pane(mw, Route::Git).await;
+        if hidden {
+            git.set_visible(false);
+        } else {
+            // Keep the synthetic pane alive for Back but retire its Git
+            // capability so Overview recalculates the button as disabled.
+            mw.state()
+                .borrow_mut()
+                .live_sessions
+                .get_mut(BACK_FOCUS_CHAT)
+                .unwrap()
+                .info["terminal_backend"] = json!("ssh");
+        }
+        assert!(back.grab_focus());
+        back.emit_clicked();
+        wait_for(|| button_with_tip(&rail, close_tip).is_some_and(|b| focused(&b))).await;
+        assert!(!pane.is_mapped());
+        assert!(button_with_tip(&rail, file_tip).unwrap().is_sensitive());
+        if hidden {
+            assert!(button_with_tip(&rail, git_tip).is_none());
+            git.set_visible(true);
+        } else {
+            assert!(!git.is_sensitive());
+            mw.state()
+                .borrow_mut()
+                .live_sessions
+                .get_mut(BACK_FOCUS_CHAT)
+                .unwrap()
+                .info["terminal_backend"] = json!("local");
+        }
+    }
+    assert_eq!(
+        draft
+            .text(&draft.start_iter(), &draft.end_iter(), false)
+            .as_str(),
+        draft_text
+    );
+    assert_eq!(draft.cursor_position(), 7);
+    click(&rail, close_tip);
+    settle().await;
+    eprintln!("{language} {width}px: Git→Git, Files→Files, stale Back inert, unavailable→Close");
+}
+
+#[test]
+#[ignore = "runs on a private Wayland display using scripts/test-desktop.sh"]
+fn inspector_back_focus_workflows() {
+    assert!(std::env::var("WAYLAND_DISPLAY")
+        .unwrap()
+        .starts_with("caduceus-qa-"));
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .application_id("poly.caduceus.inspector-back-focus")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let api_url = format!("ws://{}/api/ws", listener.local_addr().unwrap());
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (rpc, mut requests) = tokio::sync::mpsc::channel::<crate::desktop_api::Rpc>(4);
+    let cfg = Config {
+        onboarding_completed: true,
+        language: "ru".into(),
+        ..Default::default()
+    };
+    crate::load_css(&cfg.appearance);
+    let mut st = AppState::new(cfg);
+    st.connection = ConnectionStatus::Connected;
+    st.desktop_api = {
+        let _runtime = rt.enter();
+        Some(
+            Api::new(
+                &api_url,
+                false,
+                Some("private-fixture".into()),
+                "default",
+                rpc,
+            )
+            .unwrap(),
+        )
+    };
+    st.main_session_id = Some(BACK_FOCUS_CHAT.into());
+    st.live_sessions.insert(
+        BACK_FOCUS_CHAT.into(),
+        SessionState {
+            live_id: BACK_FOCUS_CHAT.into(),
+            stored_id: BACK_FOCUS_CHAT.into(),
+            info: json!({"cwd":"/home/fixture/project","terminal_backend":"local"}),
+            ..Default::default()
+        },
+    );
+    let (tx, commands) = async_channel::unbounded();
+    let mw = MainWindow::new(&app, Rc::new(RefCell::new(st)), tx);
+    mw.present();
+    glib::MainContext::default().block_on(async {
+        exercise_inspector_back(&mw, "ru", 410).await;
+        exercise_inspector_back(&mw, "en", 1100).await;
+        exercise_inspector_back(&mw, "de", 410).await;
+    });
+    assert!(commands.try_recv().is_err() && requests.try_recv().is_err());
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+}
+
 #[test]
 #[ignore = "runs on a private Wayland display using scripts/test-desktop.sh"]
 fn desktop_workflows() {
