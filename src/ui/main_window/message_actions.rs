@@ -43,8 +43,8 @@ impl Target {
                 .as_ref()
                 .is_some_and(|p| p.matches(api))
             || session.stream_loss.is_some()
-            || session.live_id.trim().is_empty()
-            || session.stored_id.trim().is_empty()
+            || !crate::desktop_api::saved_history::valid_id(&session.live_id)
+            || !crate::desktop_api::saved_history::valid_id(&session.stored_id)
             || st.main_session_id.as_ref() != Some(&session.live_id)
         {
             return None;

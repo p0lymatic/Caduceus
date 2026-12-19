@@ -84,7 +84,12 @@ impl MainWindow {
         listener.set_nonblocking(true).unwrap();
         let url = format!("ws://{}/api/ws", listener.local_addr().unwrap());
         let (rpc, mut no_calls) = tokio::sync::mpsc::channel::<crate::desktop_api::Rpc>(4);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let fixture_api = |cfg: &crate::config::Config| {
+            let _context = runtime.enter();
             Api::new(
                 &url,
                 false,

@@ -1106,10 +1106,18 @@ fn resume_owners<'a>(
         .filter(|s| !s.trim().is_empty())?;
     if requested.is_empty()
         || profile.is_some_and(|expected| {
-            [&row["profile"], &row["info"]["profile"]]
-                .iter()
-                .filter_map(|v| v.as_str())
-                .any(|p| !p.is_empty() && p != expected)
+            // Canonical snapshots carry info.profile_name. A later
+            // session.info notification is too late to protect these rows
+            // if the correlated resume already claimed a different owner.
+            [row, &row["info"]].iter().any(|part| {
+                ["profile", "profile_name"]
+                    .iter()
+                    .any(|field| match part.get(field) {
+                        None | Some(Value::Null) => false,
+                        Some(Value::String(p)) => !p.is_empty() && p != expected,
+                        Some(_) => true,
+                    })
+            })
         })
     {
         return None;

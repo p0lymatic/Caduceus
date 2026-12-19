@@ -244,7 +244,7 @@ async fn wire_resume_scopes_projects_dedupes_and_never_resubmits() {
     .await
     .unwrap();
     let mut foreign = snapshot(&req["id"], "next", 3);
-    foreign["result"]["profile"] = json!("other");
+    foreign["result"]["info"]["profile_name"] = json!("other");
     server
         .send(Message::Text(foreign.to_string().into()))
         .await
@@ -290,6 +290,35 @@ async fn wire_resume_scopes_projects_dedupes_and_never_resubmits() {
         None
     )
     .is_none());
+}
+
+#[test]
+fn resume_checks_all_declared_profile_projections_before_exposing_rows() {
+    let base = json!({"session_id":"same","stored_session_id":"same","info": {}});
+    let parse = |row: &Value| resume_identity(row, "same", Some("demo"));
+    assert!(parse(&base).is_some(), "unadvertised legacy profile");
+    for field in ["profile", "profile_name"] {
+        for nested in [false, true] {
+            let mut projected = base.clone();
+            let part = if nested {
+                &mut projected["info"]
+            } else {
+                &mut projected
+            };
+            part[field] = json!("demo");
+            assert!(parse(&projected).is_some());
+            for wrong in [json!("other"), json!(42), json!({"name":"demo"})] {
+                let mut projected = base.clone();
+                let part = if nested {
+                    &mut projected["info"]
+                } else {
+                    &mut projected
+                };
+                part[field] = wrong;
+                assert!(parse(&projected).is_none());
+            }
+        }
+    }
 }
 
 #[test]
