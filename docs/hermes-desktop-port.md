@@ -74,6 +74,20 @@ Legacy gateways returning `inflight` can restore a partial response, error
 and corrections. Committed display text wins over related model-only snapshots.
 This does not implement full canonical owner-event replay or queued-turn recovery.
 
+### Returning to the latest loaded messages
+
+Desktop and Classic show **Jump to latest** above the composer when there is
+content below the viewport. The button jumps to the end of the locally loaded
+transcript and resumes following growth. It works offline and never lists or
+counts unread messages. Spotlight is unchanged.
+
+Scrolling up pauses follow; scrolling back to the bottom or deliberately
+using the button resumes it. A resize or layout clamp does not re-enable
+follow. In the same conversation the reader's visible row and relative
+position survive transcript remounts when that row is still available.
+Find takes over the viewport while active. None of these actions changes or
+sends the draft, its attachments or the profile settings.
+
 ### Finding text in the current chat
 
 Use **Ctrl+F** or **Find in chat** in the chat actions or command palette.

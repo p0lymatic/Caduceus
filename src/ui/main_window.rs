@@ -3,6 +3,7 @@ mod chat_find;
 mod composer_tests;
 mod first_submit;
 mod inspector;
+mod latest_scroll;
 mod message_actions;
 mod model_picker;
 mod saved_history;
@@ -123,7 +124,7 @@ struct MainWindowInner {
     messages_box: gtk4::Box,
     messages_clamp: adw::Clamp,
     messages_scroll: gtk4::ScrolledWindow,
-    auto_scroll: RefCell<bool>,
+    latest_scroll: latest_scroll::Scroll,
     attachments_strip: gtk4::FlowBox,
     attachment_notice: gtk4::Label,
     attachment_disclosure: gtk4::Button,
@@ -494,8 +495,14 @@ impl MainWindow {
         let saved_history = saved_history::Strip::new();
         content_vbox.append(&saved_history.root);
         content_vbox.append(&chat_find.root);
+        let latest_scroll = latest_scroll::Scroll::new(lang);
+        let transcript_overlay = gtk4::Overlay::new();
+        transcript_overlay.set_child(Some(&messages_scroll));
+        transcript_overlay.add_overlay(&latest_scroll.button);
+        transcript_overlay.set_clip_overlay(&latest_scroll.button, true);
+        messages_scroll.set_focusable(true);
         let notices = adw::ToastOverlay::new();
-        notices.set_child(Some(&messages_scroll));
+        notices.set_child(Some(&transcript_overlay));
         content_vbox.append(&notices);
 
         // ── Composer ─────────────────────────────────────────────────────────
@@ -839,7 +846,7 @@ impl MainWindow {
             messages_box,
             messages_clamp,
             messages_scroll,
-            auto_scroll: RefCell::new(true),
+            latest_scroll,
             attachments_strip,
             attachment_notice,
             attachment_disclosure,
@@ -1101,6 +1108,7 @@ impl MainWindow {
         mw.inner.first_submit.bind(&mw);
         mw.inner.model_picker.bind(&mw);
         mw.inner.chat_find.bind(&mw);
+        mw.inner.latest_scroll.bind(&mw);
         mw.connect_signals(
             &new_session_btn,
             &skills_btn,
@@ -1247,6 +1255,7 @@ impl MainWindow {
             .model_btn
             .set_tooltip_text(Some(tr(lang, "select_model")));
         self.translate_chat_find(lang);
+        self.inner.latest_scroll.translate(lang);
         *self.inner.last_chat_sig.borrow_mut() = String::new();
         *self.inner.last_sessions_sig.borrow_mut() = String::new();
         self.refresh_connection();
@@ -1585,17 +1594,6 @@ impl MainWindow {
                     mw_sel.select_history(row.widget_name().as_str());
                 }
             });
-
-        // Track manual scroll to pause auto-scroll
-        let vadj = self.inner.messages_scroll.vadjustment();
-        let inner_scroll = self.inner.clone();
-        vadj.connect_value_changed(move |adj| {
-            if inner_scroll.chat_find.active() {
-                return;
-            }
-            let at_bottom = adj.value() + adj.page_size() >= adj.upper() - 24.0;
-            *inner_scroll.auto_scroll.borrow_mut() = at_bottom;
-        });
 
         // Placeholder visibility, send-button state (steer vs stop), slash popup
         let buf = self.inner.input_view.buffer();
@@ -2043,7 +2041,6 @@ impl MainWindow {
                 return;
             }
             buf.set_text("");
-            *self.inner.auto_scroll.borrow_mut() = true;
             let main_lid = self.inner.state.borrow().main_session_id.clone();
             if let Some(lid) = main_lid {
                 {
@@ -2099,7 +2096,6 @@ impl MainWindow {
             std::mem::take(&mut *self.inner.pending_attachments.borrow_mut())
         };
         self.refresh_attachments_strip();
-        *self.inner.auto_scroll.borrow_mut() = true;
         self.hide_slash_popover();
 
         let user_msg = ChatMessage {
@@ -2885,10 +2881,11 @@ impl MainWindow {
                 .unwrap_or(true);
             if due {
                 *self.inner.stream_render_at.borrow_mut() = Some(now);
+                self.before_latest_layout();
                 render_markdown_into(body_box, &text, lang);
                 self.chat_find_body_changed(body_box);
             }
-            self.scroll_to_bottom_if_enabled();
+            self.request_latest_motion();
             return;
         }
         self.refresh_chat();
@@ -2913,9 +2910,10 @@ impl MainWindow {
         ) {
             let trimmed = text.trim();
             if lbl.label() != trimmed {
+                self.before_latest_layout();
                 lbl.set_label(trimmed);
             }
-            self.scroll_to_bottom_if_enabled();
+            self.request_latest_motion();
             return;
         }
         self.refresh_chat();
@@ -2956,7 +2954,6 @@ impl MainWindow {
         buf.place_cursor(&buf.iter_at_offset(next.cursor));
         self.hide_slash_popover();
         self.refresh_attachments_strip();
-        *self.inner.auto_scroll.borrow_mut() = true;
     }
 
     pub fn refresh_chat(&self) {
@@ -2973,6 +2970,7 @@ impl MainWindow {
 
         let container = &self.inner.messages_box;
         let clear = || {
+            self.before_latest_layout();
             let focus = ToolFocus::park(container, || self.inner.input_view.grab_focus());
             while let Some(c) = container.first_child() {
                 container.remove(&c);
@@ -2986,7 +2984,9 @@ impl MainWindow {
         let st = self.inner.state.borrow();
         let lang = resolve_lang(&st.config.language);
         let desktop = st.config.appearance.ui_style != "classic";
-        let mut mounted = chat_find::Mounted::new(chat_find::TranscriptScope::from_state(&st));
+        let scope = chat_find::TranscriptScope::from_state(&st);
+        let mut mounted = chat_find::Mounted::new(scope.clone());
+        let mut latest_rows = latest_scroll::Mounted::new(scope);
         let Some(sid) = st.main_session_id.clone() else {
             let _ = clear();
             if desktop {
@@ -2995,6 +2995,7 @@ impl MainWindow {
             *self.inner.last_rendered_session.borrow_mut() = None;
             drop(st);
             self.mount_chat_find(mounted);
+            self.mount_latest_rows(latest_rows);
             return;
         };
         let prev_rendered = self.inner.last_rendered_session.borrow().clone();
@@ -3005,6 +3006,7 @@ impl MainWindow {
             let _ = clear();
             drop(st);
             self.mount_chat_find(mounted);
+            self.mount_latest_rows(latest_rows);
             return;
         };
 
@@ -3056,6 +3058,7 @@ impl MainWindow {
                 container.append(&sidebar::welcome(lang));
                 drop(st);
                 self.mount_chat_find(mounted);
+                self.mount_latest_rows(latest_rows);
                 return;
             }
             let lang = resolve_lang(&st.config.language);
@@ -3094,7 +3097,8 @@ impl MainWindow {
             container.append(&empty);
             drop(st);
             self.mount_chat_find(mounted);
-            self.scroll_to_bottom_if_enabled();
+            self.mount_latest_rows(latest_rows);
+            self.request_latest_motion();
             return;
         }
         for (idx, msg) in sess.messages.iter().enumerate() {
@@ -3112,6 +3116,7 @@ impl MainWindow {
             match &msg.role {
                 MessageRole::Notice(n) => {
                     let card = super::widgets::notice_card(n, &msg.text, lang);
+                    latest_rows.add(&msg.id, &card);
                     container.append(&card);
                 }
                 MessageRole::User => {
@@ -3166,6 +3171,7 @@ impl MainWindow {
                         mounted.user(&msg.id, idx, &lbl);
                     }
                     self.message_actions(&row, sess, msg, lang);
+                    latest_rows.add(&msg.id, &row);
                     container.append(&row);
                 }
                 MessageRole::Assistant => {
@@ -3219,6 +3225,7 @@ impl MainWindow {
                     }
                     row.append(&body_box);
                     self.message_actions(&row, sess, msg, lang);
+                    latest_rows.add(&msg.id, &row);
                     container.append(&row);
                 }
             }
@@ -3233,10 +3240,11 @@ impl MainWindow {
         );
         drop(st);
         self.mount_chat_find(mounted);
+        self.mount_latest_rows(latest_rows);
         if let Some(focus) = tool_focus {
             focus.restore(container);
         }
-        self.scroll_to_bottom_if_enabled();
+        self.request_latest_motion();
     }
 
     // ── Context popover (ring click) ────────────────────────────────────
@@ -4143,32 +4151,6 @@ impl MainWindow {
         vbox.append(&hbox);
         dialog.set_child(Some(&vbox));
         dialog.present();
-    }
-
-    fn scroll_to_bottom_if_enabled(&self) {
-        if self.inner.chat_find.active() || !*self.inner.auto_scroll.borrow() {
-            return;
-        }
-        let inner = Rc::downgrade(&self.inner);
-        let window = self.window.downgrade();
-        let serial = self.inner.chat_find.serial.get();
-        let session = self.active_id();
-        glib::idle_add_local_once(move || {
-            let (Some(inner), Some(window)) = (inner.upgrade(), window.upgrade()) else {
-                return;
-            };
-            let mw = MainWindow { inner, window };
-            mw.sync_chat_find();
-            if mw.inner.chat_find.active()
-                || mw.inner.chat_find.serial.get() != serial
-                || mw.active_id() != session
-                || !*mw.inner.auto_scroll.borrow()
-            {
-                return;
-            }
-            let vadj = mw.inner.messages_scroll.vadjustment();
-            vadj.set_value((vadj.upper() - vadj.page_size()).max(0.0));
-        });
     }
 }
 

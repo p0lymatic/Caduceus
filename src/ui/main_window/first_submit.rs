@@ -834,7 +834,6 @@ impl MainWindow {
             });
         }
         self.refresh_attachments_strip();
-        *self.inner.auto_scroll.borrow_mut() = true;
         self.refresh_chat();
         self.refresh_sessions();
         let _ = self.inner.ui_tx.try_send(UiCommand::FetchSessions);

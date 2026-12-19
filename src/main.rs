@@ -308,6 +308,15 @@ const BASE_CSS: &str = r#"
     padding: 6px 10px;
 }
 
+.chat-jump-latest {
+    background: @card_bg_color;
+    border: 1px solid @borders;
+    box-shadow: 0 2px 8px alpha(black, 0.13);
+    min-height: 32px;
+    padding: 2px 12px;
+}
+.chat-jump-latest:hover { background: shade(@card_bg_color, 0.94); }
+
 .chat-find-bar {
     padding: 5px 12px;
     background: @view_bg_color;

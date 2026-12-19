@@ -1,0 +1,345 @@
+use super::*;
+use crate::state::{BackendEvent, SessionState};
+use std::time::Duration;
+
+#[test]
+fn actual_below_fold_not_the_number_of_messages() {
+    let g = Geometry {
+        lower: 10.,
+        upper: 810.,
+        page: 300.,
+        value: 420.,
+    };
+    assert_eq!(g.end(), 510.);
+    assert_eq!(g.gap(), 90.);
+    assert_eq!(g.bound(1000.), 510.);
+    assert_eq!(g.bound(0.), 10.);
+    assert_eq!(Geometry { value: 510., ..g }.gap(), 0.);
+    assert_eq!(
+        Geometry {
+            upper: 210.,
+            value: 10.,
+            ..g
+        }
+        .end(),
+        10.
+    );
+    assert_eq!(Geometry { value: 100., ..g }.extent(), g.extent());
+}
+
+fn chat(id: &str, count: usize, running: bool) -> SessionState {
+    let mut messages = (0..count)
+        .map(|i| {
+            ChatMessage::plain(
+                format!("{id}-row-{i}"),
+                MessageRole::Assistant,
+                format!(
+                    "Row {i}. {}\n\nSecond visible paragraph.",
+                    "A wrapped line preserves a real reading point when the window changes width. "
+                        .repeat(3)
+                ),
+            )
+        })
+        .collect::<Vec<_>>();
+    if running {
+        messages.last_mut().unwrap().is_streaming = true;
+    }
+    let mut s = SessionState {
+        live_id: id.into(),
+        stored_id: id.into(),
+        title: id.into(),
+        messages,
+        ..Default::default()
+    };
+    s.restore_turn(running);
+    s
+}
+
+async fn wait_for(why: &str, cond: impl Fn() -> bool) {
+    for _ in 0..70 {
+        if cond() {
+            return;
+        }
+        glib::timeout_future(Duration::from_millis(25)).await;
+    }
+    assert!(cond(), "{why}");
+}
+
+async fn settle() {
+    glib::timeout_future(Duration::from_millis(240)).await;
+}
+
+impl MainWindow {
+    pub(in crate::ui) async fn exercise_latest_scroll(
+        &self,
+        commands: &async_channel::Receiver<UiCommand>,
+        event: impl Fn(BackendEvent),
+    ) {
+        const A: &str = "latest-fixture-a";
+        const B: &str = "latest-fixture-b";
+        let backup = {
+            let mut s = self.state().borrow_mut();
+            let mut next = AppState::new(s.config.clone());
+            next.connection = ConnectionStatus::Connected;
+            next.config.language = "ru".into();
+            next.config.appearance.ui_style = "desktop".into();
+            next.main_session_id = Some(A.into());
+            next.live_sessions.insert(A.into(), chat(A, 27, true));
+            next.live_sessions.insert(B.into(), chat(B, 19, false));
+            std::mem::replace(&mut *s, next)
+        };
+        let drawers = (
+            self.inner.shell.shows_sidebar(),
+            self.inner.chat_split.shows_sidebar(),
+        );
+        self.inner.shell.set_show_sidebar(false);
+        self.inner.chat_split.set_show_sidebar(false);
+        self.window.set_default_size(410, 640);
+        self.retranslate();
+        let scroll = &self.inner.latest_scroll;
+        let adj = self.inner.messages_scroll.vadjustment();
+        let g = || Geometry::read(&adj).unwrap();
+        let at_end = || Geometry::read(&adj).is_some_and(|g| g.gap() <= END_EPS);
+        let row = |i| {
+            scroll
+                .mounted
+                .borrow()
+                .bounds(i, &self.inner.messages_clamp, &self.inner.messages_box)
+                .unwrap()
+                .0
+        };
+        wait_for(
+            "the selected chat initially shows its last loaded message",
+            || at_end() && Geometry::read(&adj).is_some_and(|g| g.end() > 1000.),
+        )
+        .await;
+        assert!(!scroll.button.is_visible());
+        while commands.try_recv().is_ok() {}
+
+        let buffer = self.inner.input_view.buffer();
+        let draft = "private synthetic draft stays here";
+        buffer.set_text(draft);
+        assert!(self.inner.input_view.grab_focus());
+        buffer.select_range(&buffer.iter_at_offset(12), &buffer.iter_at_offset(3));
+        self.inner.pending_attachments.replace(vec![Attachment {
+            id: "latest-file".into(),
+            name: "fixture-file.txt".into(),
+            mime: "text/plain".into(),
+            base64_data: String::new(),
+            raw_bytes: Vec::new(),
+            is_image: false,
+        }]);
+        self.refresh_attachments_strip();
+        settle().await;
+        let check_draft = || {
+            assert_eq!(
+                buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
+                draft
+            );
+            assert_eq!(buffer.cursor_position(), 12);
+            assert_eq!(
+                buffer
+                    .selection_bounds()
+                    .map(|(a, b)| (a.offset(), b.offset())),
+                Some((3, 12))
+            );
+            assert_eq!(self.inner.pending_attachments.borrow()[0].id, "latest-file");
+        };
+
+        // Move via the native adjustment (as a real scroll-bar would) and
+        // keep the same rendered row while the application accepts deltas.
+        adj.set_value(row(7) + 8.);
+        let y = adj.value();
+        assert!(!scroll.follow.get() && scroll.button.is_visible());
+        assert_eq!(scroll.label.text(), "К последним");
+        let delta = |words: &str| {
+            self.inner.stream_render_at.replace(None);
+            event(BackendEvent::MessageDelta {
+                session_id: A.into(),
+                turn: Default::default(),
+                text: Some(words.into()),
+            });
+        };
+        let upper = g().upper;
+        delta(&format!("\n\n{}", "Live synthetic growth. ".repeat(60)));
+        wait_for("live reply grows against the private event fixture", || {
+            g().upper > upper + 40.
+        })
+        .await;
+        settle().await;
+        assert!(
+            (adj.value() - y).abs() < 2.,
+            "live reply moved someone reading far above"
+        );
+        assert!(!scroll.follow.get() && scroll.button.is_visible());
+
+        // Recreate rows and change heights above the view; numeric Y alone
+        // would show a different message, so assert the actual visible row.
+        {
+            let mut s = self.state().borrow_mut();
+            let chat = s.live_sessions.get_mut(A).unwrap();
+            chat.messages[2].text.push_str(&format!(
+                "\n\n{}",
+                "Extra paragraph above reading. ".repeat(44)
+            ));
+        }
+        self.refresh_chat();
+        wait_for("same row and inset survive recreation", || {
+            (adj.value() - (row(7) + 8.)).abs() < 2. && adj.value() > y + 30.
+        })
+        .await;
+        assert!(!scroll.follow.get());
+
+        for (style, lang, width, title) in [
+            ("desktop", "ru", 410, "К последним"),
+            ("classic", "en", 1100, "Jump to latest"),
+            ("classic", "de", 410, "Zu den neuesten"),
+            ("desktop", "de", 1100, "Zu den neuesten"),
+        ] {
+            {
+                let mut s = self.state().borrow_mut();
+                s.config.appearance.ui_style = style.into();
+                s.config.language = lang.into();
+            }
+            self.window.set_default_size(width, 640);
+            self.retranslate();
+            settle().await;
+            assert_eq!(scroll.label.text(), title);
+            assert!(!scroll.follow.get() && scroll.button.is_mapped());
+            let bounds = scroll.button.compute_bounds(&self.window).unwrap();
+            assert!(bounds.x() >= 0. && bounds.x() + bounds.width() <= self.window.width() as f32);
+            assert!(
+                (adj.value() - (row(7) + 8.)).abs() < 2.,
+                "resize changed the reading row"
+            );
+        }
+        check_draft();
+
+        // Pointer activation must not move GTK focus away from the editor,
+        // alter its selection, or trigger Send/Stop. New deltas then follow.
+        assert!(!scroll.button.gets_focus_on_click());
+        scroll.button.emit_clicked();
+        wait_for("jump brings the viewport to the physical end", || {
+            at_end() && !scroll.button.is_visible()
+        })
+        .await;
+        assert!(scroll.follow.get() && self.inner.input_view.has_focus());
+        check_draft();
+        let upper = g().upper;
+        delta(&format!("\n\n{}", "Followed synthetic tail. ".repeat(80)));
+        wait_for("tail growth remains followed", || {
+            g().upper > upper + 40. && at_end()
+        })
+        .await;
+        assert!(!scroll.button.is_visible());
+
+        // A same-frame wheel request wins over a queued end snap.
+        self.request_latest_motion();
+        self.manual_latest_motion(true);
+        adj.set_value(row(6) + 5.);
+        let y = adj.value();
+        settle().await;
+        assert!(!scroll.follow.get() && (adj.value() - y).abs() < 2.);
+
+        // A geometry clamp is not a user's decision to follow.
+        let original = {
+            let mut s = self.state().borrow_mut();
+            let current = s.live_sessions.get_mut(A).unwrap();
+            std::mem::replace(&mut current.messages, chat(A, 1, false).messages)
+        };
+        self.refresh_chat();
+        wait_for("shorter document has nothing below", || {
+            at_end() && !scroll.button.is_visible()
+        })
+        .await;
+        assert!(!scroll.follow.get());
+        self.state()
+            .borrow_mut()
+            .live_sessions
+            .get_mut(A)
+            .unwrap()
+            .messages = original;
+        self.refresh_chat();
+        wait_for(
+            "growing mounted rows give the shortcut back without following",
+            || scroll.button.is_visible() && g().gap() > SHOW_GAP,
+        )
+        .await;
+        assert!(!scroll.follow.get());
+
+        // Find owns the same viewport. A scheduled bottom motion and a
+        // retained old button signal cannot steal its reading position.
+        adj.set_value(row(5) + 6.);
+        let y = adj.value();
+        scroll.follow.set(true);
+        self.request_latest_motion();
+        assert!(self.open_chat_find());
+        scroll.button.emit_clicked();
+        settle().await;
+        assert!(self.inner.chat_find.active() && !scroll.button.is_visible());
+        assert!(!scroll.follow.get() && (adj.value() - y).abs() < 2.);
+        assert!(self.close_focused_chat_find());
+        assert!(scroll.button.is_visible() && !scroll.follow.get());
+
+        // Keyboard focus lands in a neutral, still-mounted native view
+        // after the button vanishes, not on the busy composer's Stop.
+        assert!(scroll.button.grab_focus());
+        scroll.button.emit_clicked();
+        wait_for("keyboard jump reaches bottom", || {
+            at_end() && !scroll.button.is_visible()
+        })
+        .await;
+        let focused = gtk4::prelude::GtkWindowExt::focus(&self.window).unwrap();
+        assert_eq!(
+            focused,
+            *self.inner.messages_scroll.upcast_ref::<gtk4::Widget>()
+        );
+        assert!(self.is_current_generating());
+        assert!(commands.try_recv().is_err());
+
+        adj.set_value(row(4) + 6.);
+        let epoch = scroll.serial.get();
+        scroll.button.emit_clicked(); // A owns this request only.
+        self.select_history(B);
+        assert_ne!(scroll.serial.get(), epoch);
+        settle().await;
+        wait_for("B lays out on selection", &at_end).await;
+        adj.set_value(row(3) + 4.);
+        let b = adj.value();
+        settle().await;
+        assert!(
+            self.active_id().as_deref() == Some(B)
+                && !scroll.follow.get()
+                && (adj.value() - b).abs() < 2.
+        );
+        let epoch = scroll.serial.get();
+        self.select_history(A);
+        assert_ne!(scroll.serial.get(), epoch);
+        settle().await;
+        assert_eq!(
+            buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
+            draft
+        );
+        assert_eq!(self.inner.pending_attachments.borrow()[0].id, "latest-file");
+        assert!(commands.try_recv().is_err(), "jump and scrolling are local");
+
+        event(BackendEvent::ConnectionChanged(
+            ConnectionStatus::Disconnected,
+        ));
+        settle().await;
+        adj.set_value(row(4) + 6.);
+        assert!(scroll.button.is_visible());
+        scroll.button.emit_clicked();
+        wait_for("offline jump still reaches the local end", || {
+            at_end() && !scroll.button.is_visible()
+        })
+        .await;
+        assert!(commands.try_recv().is_err());
+
+        *self.state().borrow_mut() = backup;
+        self.window.set_default_size(1100, 740);
+        self.inner.shell.set_show_sidebar(drawers.0);
+        self.inner.chat_split.set_show_sidebar(drawers.1);
+        self.retranslate();
+    }
+}

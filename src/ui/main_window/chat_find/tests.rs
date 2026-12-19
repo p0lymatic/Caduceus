@@ -266,8 +266,8 @@ impl MainWindow {
         assert!(self.inner.input_view.grab_focus());
         buffer.select_range(&buffer.iter_at_offset(12), &buffer.iter_at_offset(3));
         check_draft();
-        *self.inner.auto_scroll.borrow_mut() = true;
-        self.scroll_to_bottom_if_enabled(); // This idle must yield to the newly opened finder.
+        self.inner.latest_scroll.follow.set(true);
+        self.request_latest_motion(); // This idle must yield to the newly opened finder.
         assert!(shortcut());
         assert!(f.active() && f.search.is_mapped());
         assert!(!f.counter.is_visible());

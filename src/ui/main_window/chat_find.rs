@@ -28,14 +28,14 @@ impl TranscriptScope {
     }
 }
 
-struct Context {
+pub(super) struct Context {
     transcript: TranscriptScope,
     api: Option<Api>,
     opening_serial: u64,
 }
 
 impl Context {
-    fn same(&self, other: &Self) -> bool {
+    pub(super) fn same(&self, other: &Self) -> bool {
         self.transcript == other.transcript
             && self.opening_serial == other.opening_serial
             && match (&self.api, &other.api) {
@@ -665,7 +665,7 @@ fn focus_in(focus: &gtk4::Widget, ancestor: &impl IsA<gtk4::Widget>) -> bool {
 }
 
 impl MainWindow {
-    fn find_context(&self) -> Option<Context> {
+    pub(super) fn transcript_view_context(&self) -> Option<Context> {
         if self.inner.root_stack.visible_child_name().as_deref() != Some("main")
             || self.inner.page_stack.visible_child_name().as_deref() != Some("chat")
             || self.inner.opening.get().is_some()
@@ -685,7 +685,7 @@ impl MainWindow {
 
     pub(super) fn sync_chat_find(&self) {
         let f = &self.inner.chat_find;
-        let current = self.find_context();
+        let current = self.transcript_view_context();
         let same = match (&*f.context.borrow(), &current) {
             (Some(a), Some(b)) => a.same(b),
             (None, None) => true,
@@ -702,6 +702,7 @@ impl MainWindow {
             .as_ref()
             .is_some_and(|c| f.mounted.borrow().scope.as_ref() == Some(&c.transcript));
         f.button.set_sensitive(enabled);
+        self.sync_latest_scroll();
     }
 
     pub(super) fn translate_chat_find(&self, l: Lang) {
@@ -724,7 +725,7 @@ impl MainWindow {
         f.root.set_visible(true);
         f.button
             .update_state(&[gtk4::accessible::State::Expanded(Some(true))]);
-        *self.inner.auto_scroll.borrow_mut() = false;
+        self.latest_find_started();
         if !f.focus_search() {
             let get = weak_window(self);
             let serial = f.serial.get();
@@ -780,6 +781,7 @@ impl MainWindow {
         for row in &f.mounted.borrow().rows {
             row.projection.take();
         }
+        self.sync_latest_scroll();
     }
 
     pub(super) fn close_focused_chat_find(&self) -> bool {
@@ -996,8 +998,7 @@ impl MainWindow {
                 return;
             }
             if top < adj.value() || (top + height.min(viewport) > adj.value() + viewport) {
-                *mw.inner.auto_scroll.borrow_mut() = false;
-                adj.set_value(
+                mw.latest_find_scroll(
                     (top - 12.).clamp(adj.lower(), (adj.upper() - viewport).max(adj.lower())),
                 );
             }
