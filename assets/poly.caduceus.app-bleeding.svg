@@ -1,91 +1,78 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <defs>
     
-    <linearGradient id="grad-white" x1="36" y1="16" x2="36" y2="108" gradientUnits="userSpaceOnUse">
+    <linearGradient id="grad-white" x1="34" y1="6" x2="34" y2="112" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#FFFFFF" />
-      <stop offset="62%" stop-color="#EDF1F7" />
-      <stop offset="100%" stop-color="#C8D2E1" />
+      <stop offset="65%" stop-color="#EDF1F7" />
+      <stop offset="100%" stop-color="#CDD7E6" />
     </linearGradient>
 
-    <linearGradient id="grad-blood" x1="92" y1="16" x2="92" y2="108" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#E0162B" />
-      <stop offset="50%" stop-color="#B0071A" />
-      <stop offset="100%" stop-color="#69030F" />
+    <linearGradient id="grad-blood" x1="94" y1="6" x2="94" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF2438" />
+      <stop offset="50%" stop-color="#D40A22" />
+      <stop offset="100%" stop-color="#940416" />
     </linearGradient>
 
-    <linearGradient id="grad-blood-tip" x1="64" y1="99" x2="64" y2="116" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#CC0B20" />
-      <stop offset="55%" stop-color="#9E0517" />
-      <stop offset="100%" stop-color="#66020E" />
+    <linearGradient id="grad-blood-tip" x1="64" y1="95" x2="64" y2="124" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E60E27" />
+      <stop offset="60%" stop-color="#B8071C" />
+      <stop offset="100%" stop-color="#8A0414" />
     </linearGradient>
 
     
     <clipPath id="clip-cut-1">
-      <rect x="58" y="61" width="12" height="12" />
+      <rect x="54" y="61" width="20" height="16" />
     </clipPath>
     <clipPath id="clip-cut-2">
-      <rect x="58" y="76" width="12" height="12" />
-    </clipPath>
-    <clipPath id="clip-cut-3">
-      <rect x="58" y="89.5" width="12" height="10.5" />
+      <rect x="54" y="81" width="20" height="16" />
     </clipPath>
 
     
     <clipPath id="clip-over-1">
-      <rect x="52" y="59" width="24" height="16" />
+      <rect x="46" y="57" width="36" height="24" />
     </clipPath>
     <clipPath id="clip-over-2">
-      <rect x="52" y="74" width="24" height="16" />
-    </clipPath>
-    <clipPath id="clip-over-3">
-      <rect x="52" y="87.5" width="24" height="17" />
+      <rect x="46" y="77" width="36" height="24" />
     </clipPath>
 
     
     <g id="wing-l">
-      <path d="M 16,19 C 29,17.5 44,21.5 54,30.5 C 57,33.5 59.5,35 63.5,35 L 63.5,40.2 C 55.5,40.2 48.5,37.5 41.5,33 C 33,27.5 24,23.5 16,19 Z" />
-      <path d="M 22,31 C 32,30.5 42,33.5 53,40 C 45,43 33,40 22,31 Z" />
-      <path d="M 31,41.5 C 38.5,41 45,41.8 52.5,44 C 46.5,47.3 38,46.8 31,41.5 Z" />
+      <path d="M 4,13 C 22,11 44,18 57,29 L 62,31 L 62,39 C 48,39 36,33 24,24 C 16,19 10,16 4,13 Z" />
+      <path d="M 12,31 C 26,31 40,35 55,42 C 44,49 26,46 12,31 Z" />
     </g>
 
     
     <path id="snake-l-path" fill="none" d="
-      M 52,53
-      C 47,53 45,55.5 45,58.5
-      C 45,63.5 55,63.5 64,67
-      C 73,70.5 81,71 81,74.5
-      C 81,78.5 72.5,78.7 64,82
-      C 55.5,85.3 50,85.5 50,88.5
-      C 50,91.8 57,91.5 64,94.5
+      M 45,55
+      C 37,55 33,57 33,61
+      C 33,67 48,65 64,69
+      C 80,73 93,73 93,79
+      C 93,85 80,85 64,89
     " />
 
     <path id="snake-l-head" d="
-      M 50.0,50.8
-      L 48.0,48.6
-      L 52.6,49.4
-      C 55.0,49.2 57.2,49.8 59.2,51.6
-      L 56.5,52.9
-      L 58.4,54.4
-      C 56.6,55.7 54.4,56.0 52.0,55.5
-      L 50.2,55.2
+      M 44,50.5
+      L 40,47.5
+      L 48,49.5
+      C 52,49.5 55.5,51 57.2,53.2
+      L 52.5,55.2
+      L 56.5,57.5
+      C 53,59.5 48.5,60 44,59.5
       Z
     " />
 
     <path id="snake-l-tail" d="
-      M 63.0,96.8
-      L 65.0,92.2
-      C 70.6,94.6 75.4,98.6 73.6,103.4
-      C 71.0,100.4 68.0,98.6 63.0,96.8
+      M 63,84.6
+      C 52,87.5 45,94 44,104
+      C 50,99 56,95.5 65,93.4
       Z
     " />
 
     
-    <path id="staff-shaft" d="M 60.8,34 L 67.2,34 L 65.2,97.5 L 64,108 L 62.8,97.5 Z" />
+    <path id="staff-shaft" d="M 59.2,26 L 68.8,26 L 66.5,95 L 64,110 L 61.5,95 Z" />
     <g id="staff-gem-split">
-      <path d="M 63.1,16.5 L 63.1,31.5 L 56.8,24 Z" />
-      <path d="M 64.9,16.5 L 71.2,24 L 64.9,31.5 Z" />
-      <path d="M 52.8,18.2 L 54.4,19.8 L 52.8,21.4 L 51.2,19.8 Z" />
-      <path d="M 75.2,18.2 L 76.8,19.8 L 75.2,21.4 L 73.6,19.8 Z" />
+      <path d="M 62.2,4 L 62.2,24 L 51,14 Z" />
+      <path d="M 65.8,4 L 77,14 L 65.8,24 Z" />
     </g>
 
     
@@ -97,7 +84,7 @@
       <use href="#wing-l" fill="#FFF" transform="translate(128 0) scale(-1 1)" />
 
       
-      <g fill="none" stroke="#FFF" stroke-width="5" stroke-linecap="round">
+      <g fill="none" stroke="#FFF" stroke-width="9" stroke-linecap="round">
         <use href="#snake-l-path" />
         <use href="#snake-l-path" transform="translate(128 0) scale(-1 1)" />
       </g>
@@ -109,55 +96,42 @@
       </g>
 
       
-      <use href="#staff-shaft" fill="#000" stroke="#000" stroke-width="2.6" stroke-linejoin="round" />
+      <use href="#staff-shaft" fill="#000" stroke="#000" stroke-width="5.2" stroke-linejoin="round" />
       <use href="#staff-shaft" fill="#FFF" />
       <use href="#staff-gem-split" fill="#FFF" />
 
       
-      <rect x="63.25" y="38.5" width="1.5" height="16" rx="0.75" fill="#000" />
-
-      
       <g clip-path="url(#clip-cut-1)" fill="none">
-        <use href="#snake-l-path" stroke="#000" stroke-width="7.6" stroke-linecap="butt" />
+        <use href="#snake-l-path" stroke="#000" stroke-width="14.2" stroke-linecap="butt" />
       </g>
       <g clip-path="url(#clip-over-1)" fill="none">
-        <use href="#snake-l-path" stroke="#FFF" stroke-width="5" stroke-linecap="round" />
+        <use href="#snake-l-path" stroke="#FFF" stroke-width="9" stroke-linecap="round" />
       </g>
 
       
-      <g clip-path="url(#clip-cut-2)" fill="none">
-        <use href="#snake-l-path" stroke="#000" stroke-width="7.6" stroke-linecap="butt" transform="translate(128 0) scale(-1 1)" />
+      <g clip-path="url(#clip-cut-2)">
+        <use href="#snake-l-path" fill="none" stroke="#000" stroke-width="14.2" stroke-linecap="butt" transform="translate(128 0) scale(-1 1)" />
+        <use href="#snake-l-tail" fill="#000" stroke="#000" stroke-width="5.2" stroke-linejoin="round" transform="translate(128 0) scale(-1 1)" />
       </g>
-      <g clip-path="url(#clip-over-2)" fill="none">
-        <use href="#snake-l-path" stroke="#FFF" stroke-width="5" stroke-linecap="round" transform="translate(128 0) scale(-1 1)" />
-      </g>
-
-      
-      <g clip-path="url(#clip-cut-3)">
-        <use href="#snake-l-path" fill="none" stroke="#000" stroke-width="7.6" stroke-linecap="butt" />
-        <use href="#snake-l-tail" fill="#000" stroke="#000" stroke-width="2.6" stroke-linejoin="round" />
-      </g>
-      <g clip-path="url(#clip-over-3)">
-        <use href="#snake-l-path" fill="none" stroke="#FFF" stroke-width="5" stroke-linecap="round" />
-        <use href="#snake-l-tail" fill="#FFF" />
+      <g clip-path="url(#clip-over-2)">
+        <use href="#snake-l-path" fill="none" stroke="#FFF" stroke-width="9" stroke-linecap="round" transform="translate(128 0) scale(-1 1)" />
+        <use href="#snake-l-tail" fill="#FFF" transform="translate(128 0) scale(-1 1)" />
       </g>
 
       
-      <ellipse cx="54.2" cy="51.1" rx="1.35" ry="0.55" transform="rotate(20 54.2 51.1)" fill="#000" />
-      <ellipse cx="73.8" cy="51.1" rx="1.35" ry="0.55" transform="rotate(-20 73.8 51.1)" fill="#000" />
+      <ellipse cx="49.5" cy="52.6" rx="2.0" ry="0.95" transform="rotate(18 49.5 52.6)" fill="#000" />
+      <ellipse cx="78.5" cy="52.6" rx="2.0" ry="0.95" transform="rotate(-18 78.5 52.6)" fill="#000" />
     </mask>
   </defs>
 
-  <g transform="translate(64 62) scale(1.20) translate(-64 -62)">
-    <g mask="url(#caduceus-mask)">
-      
-      <rect x="63.6" y="0" width="64.4" height="128" fill="url(#grad-blood)" />
-      <rect x="0" y="0" width="64" height="128" fill="url(#grad-white)" />
-      
-      <path d="M 62.0,101.2 Q 63.1,99.6 64.1,100.6 L 65.8,99.8 L 65.8,109 L 62.0,109 Z" fill="url(#grad-blood-tip)" />
-    </g>
-
+  <g mask="url(#caduceus-mask)">
     
-    <path d="M 64,109.8 C 64,109.8 66.0,112.4 66.0,113.8 C 66.0,115.0 65.1,115.8 64,115.8 C 62.9,115.8 62.0,115.0 62.0,113.8 C 62.0,112.4 64,109.8 64,109.8 Z" fill="url(#grad-blood-tip)" />
+    <rect x="63.5" y="0" width="64.5" height="128" fill="url(#grad-blood)" />
+    <rect x="0" y="0" width="64" height="128" fill="url(#grad-white)" />
+    
+    <path d="M 60,98 Q 62.5,95.5 64,97.5 Q 65.5,95 68,97 L 68,111 L 60,111 Z" fill="url(#grad-blood-tip)" />
   </g>
+
+  
+  <path d="M 64,111.5 C 64,111.5 68.2,116.5 68.2,119.5 C 68.2,122.0 66.3,123.8 64,123.8 C 61.7,123.8 59.8,122.0 59.8,119.5 C 59.8,116.5 64,111.5 64,111.5 Z" fill="url(#grad-blood-tip)" />
 </svg>
