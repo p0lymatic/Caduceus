@@ -48,13 +48,17 @@ pub(super) fn bind(window: &gtk4::Window, panel: &gtk4::Box) {
         };
         let weak = panel.clone();
         let last = Cell::new(None);
-        let id = clock.connect_after_paint(move |_| {
-            let Some(panel) = weak.upgrade() else { return };
+        // Run after GTK allocated the panel, but before GDK commits this
+        // frame. After paint, the region would wait for the next redraw,
+        // leaving the last row of a newly displayed reply unclickable.
+        let id = clock.connect_local("layout", true, move |_| {
+            let panel = weak.upgrade()?;
             let size = (surface.width(), surface.height(), panel.height());
             if size.0 > 0 && size.2 > 0 && last.replace(Some(size)) != Some(size) {
                 let area = RectangleInt::new(0, 0, size.0, size.1.min(size.2));
                 surface.set_input_region(&Region::create_rectangle(&area));
             }
+            None
         });
         *active.borrow_mut() = Some((clock, id));
     });

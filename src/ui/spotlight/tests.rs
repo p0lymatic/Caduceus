@@ -555,6 +555,9 @@ fn spotlight_launch_placement_workflow() {
                 panel.height()
             );
             assert!(sp.inner.entry.has_focus() || sp.inner.entry.focus_child().is_some());
+            if rise == 160 {
+                check_raised_replies(&sp, height).await;
+            }
         }
 
         // An unrelated preferences change must not clamp a width originally
@@ -580,4 +583,55 @@ fn spotlight_launch_placement_workflow() {
         settle().await;
         sp.window.destroy();
     });
+}
+
+async fn check_raised_replies(sp: &SpotlightWindow, idle: i32) {
+    let panel = sp.window.child().unwrap();
+    let reserved = sp.window.height();
+    let state = &sp.inner.state;
+    let answer = |text: String| {
+        let mut st = state.borrow_mut();
+        st.connection = ConnectionStatus::Connected;
+        st.spotlight_session_id = Some("fixture".into());
+        st.live_sessions.insert(
+            "fixture".into(),
+            SessionState {
+                live_id: "fixture".into(),
+                messages: vec![ChatMessage::plain(
+                    "answer".into(),
+                    MessageRole::Assistant,
+                    text,
+                )],
+                ..Default::default()
+            },
+        );
+        drop(st);
+        sp.refresh_response();
+    };
+    // A short answer uses the transparent area below the input, without
+    // resizing the top-level window or pushing the input up a second time.
+    answer("Готово.".into());
+    settle().await;
+    assert!(panel.height() > idle && panel.height() < reserved);
+    assert_eq!(sp.window.height(), reserved);
+    assert!(sp.inner.copy_btn.is_mapped());
+    crate::ui::test_support::photograph(&sp.window, "spotlight-short-reply");
+
+    // A long answer may outgrow the reserve and must still scroll.
+    answer("Длинный ответ.\n".repeat(90));
+    settle().await;
+    let adjustment = sp.inner.response_scroll.vadjustment();
+    assert!(adjustment.upper() > adjustment.page_size() && adjustment.page_size() > 0.);
+    assert!(panel.height() > reserved && panel.height() <= sp.window.height());
+    crate::ui::test_support::photograph(&sp.window, "spotlight-long-reply");
+    {
+        let mut st = state.borrow_mut();
+        st.live_sessions.remove("fixture");
+        st.spotlight_session_id = None;
+        st.connection = ConnectionStatus::Disconnected;
+    }
+    sp.refresh_response();
+    settle().await;
+    assert_eq!(panel.height(), idle);
+    assert_eq!(sp.window.height(), reserved);
 }
