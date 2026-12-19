@@ -4,6 +4,7 @@ mod composer_tests;
 mod first_submit;
 mod inspector;
 mod latest_scroll;
+mod loaded_start;
 mod message_actions;
 mod model_picker;
 mod quick_switch;
@@ -3156,6 +3157,7 @@ impl MainWindow {
             return;
         };
 
+        let show_loaded_start = loaded_start::restored(&st, sess);
         let reuse = message_actions::Target::from_state(&st, sess).map(Rc::new);
         let same_reuse = match (
             self.inner.draft_reuse.mounted.borrow().as_ref(),
@@ -3170,7 +3172,7 @@ impl MainWindow {
         // (status/usage events also funnel through refresh_chat).
         let sig = {
             let mut h = format!(
-                "{sid}|{desktop}|{:?}|{}|{}|{}",
+                "{sid}|{desktop}|{show_loaded_start}|{:?}|{}|{}|{}",
                 lang,
                 sess.messages.len(),
                 sess.is_generating,
@@ -3258,6 +3260,7 @@ impl MainWindow {
             self.request_latest_motion();
             return;
         }
+        let mut has_loaded_body = false;
         for (idx, msg) in sess.messages.iter().enumerate() {
             let is_last = idx + 1 == msg_count;
             let known_key = format!("{sid}:{}", msg.id);
@@ -3313,6 +3316,7 @@ impl MainWindow {
                                 att_row.insert(&lbl, -1);
                             }
                         }
+                        has_loaded_body |= att_row.first_child().is_some();
                         row.append(&att_row);
                     }
 
@@ -3328,6 +3332,7 @@ impl MainWindow {
                         mounted.user(&msg.id, idx, &lbl);
                         lbl
                     });
+                    has_loaded_body |= body.is_some();
                     let action = body
                         .as_ref()
                         .zip(reuse.as_ref())
@@ -3381,6 +3386,7 @@ impl MainWindow {
                         .css_classes(["assistant-text-body"])
                         .build();
                     render_markdown_into(&body_box, &msg.text, lang);
+                    has_loaded_body |= body_box.first_child().is_some();
                     mounted.assistant(&msg.id, idx, &body_box);
                     if is_last && msg.is_streaming {
                         *self.inner.streaming_body_box.borrow_mut() = Some(body_box.clone());
@@ -3391,6 +3397,12 @@ impl MainWindow {
                     container.append(&row);
                 }
             }
+        }
+
+        if show_loaded_start && has_loaded_body {
+            // Decorative boundary only: never register it as a Find or
+            // reading-position row, or include it in message state.
+            container.prepend(&loaded_start::marker(lang));
         }
 
         self.inner.prompts.append(
