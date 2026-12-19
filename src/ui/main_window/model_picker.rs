@@ -48,6 +48,57 @@ enum Mode {
     Choose,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinkNotice {
+    Connecting,
+    Disconnected,
+    OtherBackend,
+    Unknown,
+}
+
+impl LinkNotice {
+    fn text(self, l: Lang) -> &'static str {
+        match self {
+            Self::Connecting => l.t(
+                "Подключаемся к Hermes. Выбор модели пока недоступен.",
+                "Connecting to Hermes. Model selection is not available yet.",
+                "Verbindung zu Hermes wird aufgebaut. Die Modellwahl ist noch nicht verfügbar.",
+            ),
+            Self::Disconnected => l.t(
+                "Нет соединения с Hermes. Проверьте Настройки → Подключение.",
+                "No connection to Hermes. Check Settings → Connection.",
+                "Keine Verbindung zu Hermes. Prüfe Einstellungen → Verbindung.",
+            ),
+            Self::OtherBackend => l.t(
+                "Этот каталог моделей относится к Hermes.",
+                "This model catalogue is for Hermes.",
+                "Dieser Modellkatalog ist für Hermes.",
+            ),
+            Self::Unknown => l.t(
+                "Выбор модели пока недоступен на этом подключении.",
+                "Model selection is not available on this connection yet.",
+                "Die Modellwahl ist für diese Verbindung noch nicht verfügbar.",
+            ),
+        }
+    }
+}
+
+fn model_link_notice(
+    configured: Option<AgentKind>,
+    status: &ConnectionStatus,
+    mode: Mode,
+) -> Option<LinkNotice> {
+    match (configured, status) {
+        (Some(AgentKind::OpenClaw | AgentKind::Acp), _) => Some(LinkNotice::OtherBackend),
+        (Some(AgentKind::Hermes), ConnectionStatus::Connecting) => Some(LinkNotice::Connecting),
+        (Some(AgentKind::Hermes), ConnectionStatus::Disconnected | ConnectionStatus::Error(_)) => {
+            Some(LinkNotice::Disconnected)
+        }
+        _ if matches!(mode, Mode::Offline | Mode::Unavailable) => Some(LinkNotice::Unknown),
+        _ => None,
+    }
+}
+
 #[derive(PartialEq, Eq)]
 struct RenderKey {
     lang: Lang,
@@ -217,7 +268,7 @@ impl MainWindow {
             return;
         };
         let draft = self.draft_model();
-        let (lang, selected, catalogue, mode, readout) = {
+        let (lang, selected, catalogue, mode, readout, link_notice) = {
             let st = self.state().borrow();
             let lang = resolve_lang(&st.config.language);
             let (provider, model) = st.chat_model();
@@ -269,7 +320,22 @@ impl MainWindow {
                 st.main_session_id.is_some(),
                 confirmed.then_some(&selected),
             );
-            (lang, selected, st.model_catalogue.clone(), mode, readout)
+            let configured = st
+                .config
+                .hermes
+                .instances
+                .iter()
+                .find(|instance| instance.id == st.config.hermes.active_instance_id)
+                .map(|instance| instance.kind);
+            let link_notice = model_link_notice(configured, &st.connection, mode);
+            (
+                lang,
+                selected,
+                st.model_catalogue.clone(),
+                mode,
+                readout,
+                link_notice,
+            )
         };
         update_selection_readout(&view.selection, readout.as_deref());
         let query = view.search.text().trim().to_lowercase();
@@ -283,6 +349,14 @@ impl MainWindow {
             serial: picker.serial.get(),
             error: picker.error.get(),
         };
+        // Changing the explanation alone should leave mounted rows and
+        // their focus alone (e.g. Connecting -> Disconnected is still Offline).
+        let summary = model_summary(&key, link_notice);
+        let text = summary.unwrap_or_default();
+        if view.summary.label().as_str() != text {
+            view.summary.set_label(text);
+        }
+        view.summary.set_visible(summary.is_some());
         if view.rendered.borrow().as_ref() == Some(&key) {
             return;
         }
@@ -462,49 +536,6 @@ impl MainWindow {
         }
         v.search
             .set_placeholder_text(Some(l.t("Найти модель", "Search models", "Modelle suchen")));
-        let status = if let Some(draft) = &key.draft {
-            Some(match draft.mode {
-                DraftModelMode::Choose => l.t(
-                    "Для нового чата. Выбор применяется только при первой отправке.",
-                    "For new chat. The choice is applied only when you first send.",
-                    "Für neuen Chat. Die Auswahl gilt erst beim ersten Senden.",
-                ),
-                DraftModelMode::Unverified => first_submit::model_unverified(l),
-                DraftModelMode::Command if draft.choice.is_some() => first_submit::model_command(l),
-                DraftModelMode::Command => l.t(
-                    "Чат с командой откроется с моделью по умолчанию.",
-                    "A slash command opens the chat with the default model.",
-                    "Ein Slash-Befehl öffnet den Chat mit dem Standardmodell.",
-                ),
-                DraftModelMode::Pending => l.t(
-                    "Модель закреплена для текущей отправки.",
-                    "The model choice is locked for this send.",
-                    "Die Modellauswahl ist für diese Nachricht gesperrt.",
-                ),
-            })
-        } else {
-            key.error.map(|err| error_text(l, err)).or_else(|| match key.mode {
-            Mode::Offline => Some(l.t("Нет соединения с Hermes.", "Hermes is offline.", "Hermes ist offline.")),
-            Mode::Unavailable => Some(l.t(
-                "На этом подключении нет каталога моделей Hermes.",
-                "This connection has no Hermes model catalogue.",
-                "Für diese Verbindung gibt es keinen Hermes-Modellkatalog.",
-            )),
-            Mode::ReadOnly => Some(l.t(
-                "Выбор доступен в открытом чате совместимого Hermes.",
-                "Switch models in an open chat on a compatible Hermes gateway.",
-                "Der Modellwechsel braucht einen offenen Chat auf einem kompatiblen Hermes-Gateway.",
-            )),
-            Mode::Busy => Some(l.t(
-                "После ответа можно сменить модель.", "You can switch models when the response ends.",
-                "Nach der Antwort kann das Modell gewechselt werden.",
-            )),
-            Mode::Pending => Some(pending_text(l)),
-            Mode::Choose => None,
-            })
-        };
-        v.summary.set_visible(status.is_some());
-        v.summary.set_label(status.unwrap_or_default());
         if let Some(draft) = &key.draft {
             v.list.append(&self.model_default_row(l, draft));
         }
@@ -953,6 +984,51 @@ fn note(text: &str) -> gtk4::Label {
         .max_width_chars(40)
         .css_classes(["model-picker-note"])
         .build()
+}
+
+fn model_summary(key: &RenderKey, link_notice: Option<LinkNotice>) -> Option<&'static str> {
+    let l = key.lang;
+    if let Some(notice) = link_notice {
+        return Some(notice.text(l));
+    }
+    if let Some(draft) = &key.draft {
+        return Some(match draft.mode {
+            DraftModelMode::Choose => l.t(
+                "Для нового чата. Выбор применяется только при первой отправке.",
+                "For new chat. The choice is applied only when you first send.",
+                "Für neuen Chat. Die Auswahl gilt erst beim ersten Senden.",
+            ),
+            DraftModelMode::Unverified => first_submit::model_unverified(l),
+            DraftModelMode::Command if draft.choice.is_some() => first_submit::model_command(l),
+            DraftModelMode::Command => l.t(
+                "Чат с командой откроется с моделью по умолчанию.",
+                "A slash command opens the chat with the default model.",
+                "Ein Slash-Befehl öffnet den Chat mit dem Standardmodell.",
+            ),
+            DraftModelMode::Pending => l.t(
+                "Модель закреплена для текущей отправки.",
+                "The model choice is locked for this send.",
+                "Die Modellauswahl ist für diese Nachricht gesperrt.",
+            ),
+        });
+    }
+    key.error
+        .map(|err| error_text(l, err))
+        .or_else(|| {
+            match key.mode {
+        Mode::ReadOnly => Some(l.t(
+            "Выбор доступен в открытом чате совместимого Hermes.",
+            "Switch models in an open chat on a compatible Hermes gateway.",
+            "Der Modellwechsel braucht einen offenen Chat auf einem kompatiblen Hermes-Gateway.",
+        )),
+        Mode::Busy => Some(l.t(
+            "После ответа можно сменить модель.", "You can switch models when the response ends.",
+            "Nach der Antwort kann das Modell gewechselt werden.",
+        )),
+        Mode::Pending => Some(pending_text(l)),
+        Mode::Offline | Mode::Unavailable | Mode::Choose => None,
+    }
+        })
 }
 
 pub(super) fn pending_text(l: Lang) -> &'static str {

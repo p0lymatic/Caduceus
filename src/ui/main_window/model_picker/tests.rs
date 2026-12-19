@@ -488,6 +488,39 @@ impl MainWindow {
     }
 }
 
+#[test]
+fn link_notice_names_hermes_only_when_the_backend_is_configured() {
+    use ConnectionStatus::*;
+    assert_eq!(
+        model_link_notice(Some(AgentKind::Hermes), &Connecting, Mode::Offline),
+        Some(LinkNotice::Connecting),
+    );
+    for state in [Disconnected, Error("not for display".into())] {
+        assert_eq!(
+            model_link_notice(Some(AgentKind::Hermes), &state, Mode::Offline),
+            Some(LinkNotice::Disconnected),
+        );
+    }
+    for kind in [AgentKind::OpenClaw, AgentKind::Acp] {
+        assert_eq!(
+            model_link_notice(Some(kind), &Connected, Mode::Unavailable),
+            Some(LinkNotice::OtherBackend),
+        );
+    }
+    assert_eq!(
+        model_link_notice(Some(AgentKind::Hermes), &Connected, Mode::Unavailable),
+        Some(LinkNotice::Unknown),
+    );
+    assert_eq!(
+        model_link_notice(None, &Connecting, Mode::Offline),
+        Some(LinkNotice::Unknown)
+    );
+    assert_eq!(
+        model_link_notice(Some(AgentKind::Hermes), &Connected, Mode::Choose),
+        None
+    );
+}
+
 const PUNCTUATED: &str = "DeepSeek/DeepSeek-R1.2:Free_Chat+Next";
 
 #[test]
@@ -656,6 +689,150 @@ async fn readout_layout(mw: &MainWindow, style: &str, locale: &str, width: i32) 
     settle().await;
 }
 
+async fn check_model_link_transitions(mw: &MainWindow, view: &Rc<View>, draft_view: bool) {
+    let (connecting, offline, unknown, other) = match mw.lang() {
+        Lang::Ru => (
+            "Подключаемся к Hermes. Выбор модели пока недоступен.",
+            "Нет соединения с Hermes. Проверьте Настройки → Подключение.",
+            "Выбор модели пока недоступен на этом подключении.",
+            "Этот каталог моделей относится к Hermes.",
+        ),
+        Lang::En => (
+            "Connecting to Hermes. Model selection is not available yet.",
+            "No connection to Hermes. Check Settings → Connection.",
+            "Model selection is not available on this connection yet.",
+            "This model catalogue is for Hermes.",
+        ),
+        Lang::De => (
+            "Verbindung zu Hermes wird aufgebaut. Die Modellwahl ist noch nicht verfügbar.",
+            "Keine Verbindung zu Hermes. Prüfe Einstellungen → Verbindung.",
+            "Die Modellwahl ist für diese Verbindung noch nicht verfügbar.",
+            "Dieser Modellkatalog ist für Hermes.",
+        ),
+    };
+    let (api, original, choice) = {
+        let st = mw.state().borrow();
+        let (provider, model) = st.chat_model();
+        (
+            st.desktop_api.clone().unwrap(),
+            st.connection.clone(),
+            (provider.to_owned(), model.to_owned()),
+        )
+    };
+    let plan = mw.draft_model().map(|draft| draft.choice);
+    let query = view.search.text();
+    view.search.set_text("shared");
+    view.search.emit_by_name::<()>("search-changed", &[]);
+    let focus = || gtk4::prelude::GtkWindowExt::focus(&mw.window);
+    let prior_focus = focus();
+    let buffer = mw.inner.input_view.buffer();
+    let draft_text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+    let cursor = buffer.cursor_position();
+    let change = |state, api, kind| {
+        {
+            let mut st = mw.state().borrow_mut();
+            st.connection = state;
+            st.desktop_api = api;
+            if let Some(kind) = kind {
+                let active = st.config.hermes.active_instance_id.clone();
+                st.config
+                    .hermes
+                    .instances
+                    .iter_mut()
+                    .find(|i| i.id == active)
+                    .unwrap()
+                    .kind = kind;
+            }
+        }
+        mw.refresh_model_selector();
+    };
+    let check = |expected| {
+        assert!(view.popover.is_mapped());
+        assert!(Rc::ptr_eq(
+            view,
+            mw.inner.model_picker.view.borrow().as_ref().unwrap()
+        ));
+        assert!(view.summary.is_visible());
+        assert_eq!(view.summary.text(), expected);
+        assert_eq!(view.search.text(), "shared");
+        assert_eq!(focus(), prior_focus);
+        assert_eq!(
+            buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
+            draft_text
+        );
+        assert_eq!(buffer.cursor_position(), cursor);
+    };
+    let rows = || {
+        view.rows
+            .borrow()
+            .iter()
+            .map(|(_, row)| row.clone())
+            .collect::<Vec<_>>()
+    };
+    let default = || {
+        view.list
+            .first_child()
+            .is_some_and(|row| row.has_css_class("model-picker-default"))
+    };
+
+    change(ConnectionStatus::Connecting, None, None);
+    check(connecting);
+    let unchanged = rows();
+    assert_eq!(unchanged.len(), 3);
+    assert!(unchanged.iter().all(|row| !row.is_sensitive()));
+    assert_eq!(default(), draft_view);
+
+    change(ConnectionStatus::Disconnected, None, None);
+    let panel = view.popover.child().unwrap();
+    wait_for(|| {
+        panel.width() > 0
+            && panel.width() <= mw.window.width()
+            && view.summary.compute_bounds(&panel).is_some_and(|bounds| {
+                bounds.width() > 0. && bounds.x() + bounds.width() <= panel.width() as f32 + 1.
+            })
+    })
+    .await;
+    check(offline);
+    assert_eq!(
+        rows(),
+        unchanged,
+        "a passive change of copy does not remount the list"
+    );
+    assert_eq!(default(), draft_view);
+
+    change(
+        ConnectionStatus::Error("private fake error detail".into()),
+        None,
+        None,
+    );
+    check(offline);
+    assert_eq!(rows(), unchanged);
+
+    change(ConnectionStatus::Connected, None, None);
+    check(unknown);
+    assert!(rows().iter().all(|row| !row.is_sensitive()));
+    assert_eq!(default(), draft_view);
+    let mut wrong_profile = api.clone();
+    wrong_profile.profile = "synthetic-other".into();
+    change(ConnectionStatus::Connected, Some(wrong_profile), None);
+    check(unknown);
+
+    change(ConnectionStatus::Connected, None, Some(AgentKind::OpenClaw));
+    check(other);
+
+    change(original, Some(api), Some(AgentKind::Hermes));
+    assert!(rows().iter().any(|row| row.is_sensitive()));
+    {
+        let st = mw.state().borrow();
+        assert_eq!(st.chat_model(), (choice.0.as_str(), choice.1.as_str()));
+    }
+    assert_eq!(mw.draft_model().map(|draft| draft.choice), plan);
+    assert_eq!(default(), draft_view);
+    view.search.set_text(&query);
+    view.search.emit_by_name::<()>("search-changed", &[]);
+    assert_eq!(focus(), prior_focus);
+}
+
 async fn passive_readout(
     mw: &MainWindow,
     commands: &async_channel::Receiver<UiCommand>,
@@ -697,6 +874,8 @@ async fn passive_readout(
         .await;
         settle().await;
         let v = view();
+        check_readout(&v, expected);
+        check_model_link_transitions(mw, &v, false).await;
         check_readout(&v, expected);
         assert!(v.rows.borrow().iter().any(|(c, w)| {
             c.provider == "two" && c.model == "shared" && w.has_css_class("model-picker-current")
@@ -882,6 +1061,8 @@ async fn passive_readout(
     })
     .await;
     let v = view();
+    check_readout(&v, "For new chat: Hermes default");
+    check_model_link_transitions(mw, &v, true).await;
     check_readout(&v, "For new chat: Hermes default");
     let choose = v
         .rows
