@@ -135,6 +135,7 @@ fn candidates(
     for s in sessions {
         let id = s.stored_id.as_str();
         if !crate::desktop_api::saved_history::valid_id(id)
+            || id.trim() != id
             || ids.get(id) != Some(&1)
             || !sidebar::session_eligible(s, active)
         {
@@ -668,6 +669,15 @@ impl MainWindow {
                 mw.refresh_quick_switch();
             }
         });
+        let picked_row = weak.clone();
+        view.list.connect_row_selected(move |_, _| {
+            if let Some(v) = picked_row.upgrade() {
+                let held = v.keys.borrow().held();
+                if held {
+                    v.cancel_pick();
+                }
+            }
+        });
         let act = get.clone();
         let click_v = weak.clone();
         view.list.connect_row_activated(move |_, row| {
@@ -718,7 +728,9 @@ impl MainWindow {
                     if dismiss {
                         v.dialog.close();
                     } else if let Some(p) = p {
-                        mw.activate_quick(&v, p);
+                        if v.selected().as_deref() == Some(p.id.as_str()) {
+                            mw.activate_quick(&v, p);
+                        }
                     }
                 }
             }

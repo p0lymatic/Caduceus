@@ -131,6 +131,7 @@ fn local_display_groups_order_title_only_eligibility_and_no_ambiguous_identity()
             row("dup", "Wrong first", "gui"),
             row("dup", "Wrong second", "gui"),
             row(".", "Invalid id", "gui"),
+            row(" padded", "Whitespace in raw id", "gui"),
             archived,
             SessionSummary {
                 stored_id: "empty".into(),
@@ -402,6 +403,25 @@ impl MainWindow {
         let arrows = test_key(&quick, gtk4::PropagationPhase::Bubble);
         assert!(press(&arrows, gdk::Key::Down, 116));
         assert_eq!(quick.selected().as_deref(), Some(A));
+
+        // A pressed Return is not a promise to pick an earlier highlight.
+        // If a real row selection changes (even A → C → A), require a new key.
+        let (first, last) = {
+            let rows = quick.rows.borrow();
+            (
+                rows.first().unwrap().0.clone(),
+                rows.last().unwrap().0.clone(),
+            )
+        };
+        press(&keys, gdk::Key::Return, 36);
+        quick.search.emit_by_name::<()>("activate", &[]);
+        quick.list.select_row(Some(&last));
+        quick.list.emit_by_name::<()>("row-activated", &[&last]);
+        quick.list.select_row(Some(&first));
+        release(&keys, gdk::Key::Return, 36);
+        assert!(!is_closed());
+        assert_eq!(quick.selected().as_deref(), Some(A));
+        assert!(commands.try_recv().is_err());
 
         // Refocusing the same picker is single-instance. Current selection
         // closes on key release, with no draft, network or history mutation.
