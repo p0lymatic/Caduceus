@@ -159,6 +159,61 @@ fn local_display_groups_order_title_only_eligibility_and_no_ambiguous_identity()
     );
 }
 
+#[test]
+fn title_terms_share_one_bounded_projection_without_reordering_the_rows() {
+    let entry = |id: &str, title: &str, details: &str| Entry {
+        id: id.into(),
+        title: display_title(title, Lang::En),
+        details: details.into(),
+    };
+    let original = vec![
+        entry("pin", "ASUS: кэш, заметки", "Pinned"),
+        entry("messenger", "Заметки ASUS, кэш", "Messaging"),
+        entry("exact", "Локальный кэш ASUS", "Recent"),
+        entry("split-cache", "Кэш", "ASUS"),
+        entry("split-brand", "ASUS", "кэш"),
+        entry("accent", "Straße ↔ Überprüfung", "Recent"),
+        entry("no-accent", "Uberprüfung", "Straße"),
+        entry("literal", "Plan: R&D /review+42_part-3", "Recent"),
+        entry(
+            "private(raw-id)",
+            &format!("{} hidden-tail", "z".repeat(240)),
+            "other-tail",
+        ),
+    ];
+    let run = |query: &str| {
+        let mut rows = original.clone();
+        let best = filter_titles(&mut rows, query.trim());
+        let chosen = best.map(|i| rows[i].id.clone());
+        (rows.into_iter().map(|r| r.id).collect::<Vec<_>>(), chosen)
+    };
+    let check = |q, ids: &[&str], selected: Option<&str>| {
+        let (found, chosen) = run(q);
+        assert_eq!(found, ids);
+        assert_eq!(chosen.as_deref(), selected);
+    };
+    check(" кЭШ aSUS ", &["pin", "messenger", "exact"], Some("exact"));
+    check(
+        "ASUS\u{2003}кэш",
+        &["pin", "messenger", "exact"],
+        Some("pin"),
+    );
+    check("кэш  ASUS", &["pin", "messenger", "exact"], Some("pin"));
+    check(
+        "U\u{308}BERPRÜFUNG\u{00a0}STRAẞE",
+        &["accent"],
+        Some("accent"),
+    );
+    check("Straße Uberprüfung", &[], None);
+    check("/review+42_part-3 r&d", &["literal"], Some("literal"));
+    check("/review42_part-3 r&d", &[], None);
+    check("private(raw-id)", &[], None);
+    check("hidden-tail", &[], None);
+    check("other-tail", &[], None);
+    assert_eq!(run("\u{2003}").0.len(), original.len());
+    assert_eq!(run("\u{2003}").1, None);
+}
+
 async fn settle() {
     glib::timeout_future(Duration::from_millis(210)).await;
 }
@@ -372,6 +427,10 @@ impl MainWindow {
         .await;
         assert_eq!(quick.search.text(), "u\u{308}BERSICHT STRASSE");
         assert_eq!(quick.selected().as_deref(), Some(B));
+        wait_for("the first match is visibly highlighted", || {
+            quick.visible_selection().as_deref() == Some(B)
+        })
+        .await;
         let keys = test_key(&quick, gtk4::PropagationPhase::Capture);
         press(&keys, gdk::Key::Return, 36);
         quick.search.emit_by_name::<()>("activate", &[]);
@@ -403,6 +462,10 @@ impl MainWindow {
         let arrows = test_key(&quick, gtk4::PropagationPhase::Bubble);
         assert!(press(&arrows, gdk::Key::Down, 116));
         assert_eq!(quick.selected().as_deref(), Some(A));
+        wait_for("the arrow-selected row is physically visible", || {
+            quick.visible_selection().as_deref() == Some(A)
+        })
+        .await;
 
         // A pressed Return is not a promise to pick an earlier highlight.
         // If a real row selection changes (even A → C → A), require a new key.
@@ -738,4 +801,359 @@ impl MainWindow {
         self.window.set_default_size(1100, 740);
         self.retranslate();
     }
+}
+
+async fn quick_title_workflow(app: &adw::Application, appearance: &str, locale: &str, width: i32) {
+    use crate::config::Config;
+    use gtk4::gdk::prelude::ToplevelExt;
+
+    const CURRENT: &str = "title-fixture-current";
+    const PIN: &str = "title-fixture-pin";
+    const MESSENGER: &str = "title-fixture-messenger";
+    const EXACT: &str = "title-fixture-exact";
+    const ACCENT: &str = "title-fixture-accent";
+    const PUNCT: &str = "title-fixture-punctuation";
+
+    let mut cfg = Config {
+        onboarding_completed: true,
+        language: locale.into(),
+        ..Default::default()
+    };
+    cfg.appearance.ui_style = appearance.into();
+    let (rpc, mut no_calls) = tokio::sync::mpsc::channel(8);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let api = {
+        let _entered = rt.enter();
+        Api::new("ws://127.0.0.1:39521/api/ws", false, None, "default", rpc)
+            .unwrap()
+            .pin_first_route(&cfg)
+    };
+    let route = ChatRoute::capture(&api, &cfg).unwrap();
+    let mut state = AppState::new(cfg);
+    state.connection = ConnectionStatus::Connected;
+    state.desktop_api = Some(api.clone());
+    state.main_session_id = Some(CURRENT.into());
+    state.live_sessions.insert(
+        CURRENT.into(),
+        SessionState {
+            live_id: CURRENT.into(),
+            stored_id: CURRENT.into(),
+            model_connection: Some(api.model_connection_proof()),
+            messages: vec![ChatMessage::plain(
+                "local-title-fixture-message".into(),
+                MessageRole::User,
+                "This transcript-only-word is not a displayed title.".into(),
+            )],
+            ..Default::default()
+        },
+    );
+    let row = |id: &str, title: &str, source: &str, pinned: bool| SessionSummary {
+        stored_id: id.into(),
+        title: title.into(),
+        source: source.into(),
+        pinned,
+        message_count: 2,
+        ..Default::default()
+    };
+    // Supply the proven already-loaded inventory directly. Filtering
+    // this fixture has no HTTP server and must not ask for a replacement.
+    state.sessions = vec![
+        row(EXACT, "Локальный кэш ASUS", "gui", false),
+        row(CURRENT, "Обычный чат", "gui", false),
+        row(PIN, "ASUS: кэш, заметки", "gui", true),
+        row(MESSENGER, "Заметки ASUS, кэш", "telegram", false),
+        row(ACCENT, "Straße ↔ Überprüfung", "gui", false),
+        row("no-accent", "Uberprüfung Straße", "gui", false),
+        row(PUNCT, "Plan: R&D /review+42_part-3", "gui", false),
+        SessionSummary {
+            preview: "ASUS".into(),
+            model: "hidden model".into(),
+            ..row("split-cache", "Кэш отдельно", "gui", false)
+        },
+        SessionSummary {
+            cwd: "/кэш".into(),
+            ..row("split-brand", "ASUS отдельно", "gui", false)
+        },
+        row(
+            "secret-raw-id",
+            &format!("{} hidden-tail", "z".repeat(240)),
+            "gui",
+            false,
+        ),
+    ];
+    for n in 0..24 {
+        state.sessions.push(row(
+            &format!("overflow-pin-{n}"),
+            &format!("ZX / viewer {n}"),
+            "gui",
+            true,
+        ));
+    }
+    state
+        .sessions
+        .push(row("overflow-exact", "Viewer ZX", "gui", false));
+    let (tx, commands) = async_channel::unbounded();
+    let mw = MainWindow::new(app, Rc::new(RefCell::new(state)), tx);
+    mw.inner.shell.set_show_sidebar(false);
+    mw.inner.chat_split.set_show_sidebar(false);
+    mw.window.set_default_size(width, 700);
+    mw.present();
+    wait_for("the private main window has its target width", || {
+        mw.window.is_mapped() && mw.window.width() == width
+    })
+    .await;
+    mw.refresh_quick_switch();
+    mw.commit_quick_inventory(Some(route.clone()));
+    let buf = mw.inner.input_view.buffer();
+    buf.set_text("A synthetic unsent draft");
+    buf.place_cursor(&buf.iter_at_offset(7));
+    if !mw.window.is_active() {
+        mw.window.present();
+        if let Some(surface) = mw.window.surface().and_downcast::<gdk::Toplevel>() {
+            surface.focus(gdk::CURRENT_TIME);
+        }
+        settle().await;
+    }
+    if !mw.window.is_active() {
+        // The private compositor can need a normal popup focus cycle.
+        // This picker is read-only here: no catalogue/route is requested.
+        mw.open_model_popover(&mw.inner.add_menu_btn);
+        settle().await;
+        assert!(mw.close_model_popover());
+        settle().await;
+    }
+    assert!(
+        mw.window.is_active(),
+        "the private Main window has real foreground focus"
+    );
+    let controls = mw.window.observe_controllers();
+    let ctrl_p = (0..controls.n_items())
+        .filter_map(|i| controls.item(i).and_downcast::<gtk4::ShortcutController>())
+        .flat_map(|c| {
+            (0..c.n_items()).filter_map(move |i| c.item(i).and_downcast::<gtk4::Shortcut>())
+        })
+        .find(|s| {
+            s.trigger()
+                .is_some_and(|t| t.to_str().eq_ignore_ascii_case("<Control>p"))
+        })
+        .and_then(|s| s.action())
+        .unwrap();
+    assert!(ctrl_p.activate(gtk4::ShortcutActionFlags::empty(), &mw.window, None));
+    let q = mw.inner.quick_switch.view.borrow().clone().unwrap();
+    wait_for("Ctrl+P opened a bounded native search entry", || {
+        q.search.compute_bounds(&q.dialog).is_some_and(|r| {
+            q.dialog.is_mapped()
+                && r.width() > 0.
+                && r.x() >= 0.
+                && r.x() + r.width() <= q.dialog.width() as f32
+        })
+    })
+    .await;
+
+    let main_focus = || gtk4::prelude::GtkWindowExt::focus(&mw.window);
+    wait_for(
+        "the existing Quick Switch search keeps keyboard focus",
+        || {
+            main_focus().is_some_and(|w| {
+                w == *q.search.upcast_ref::<gtk4::Widget>() || w.is_ancestor(&q.search)
+            })
+        },
+    )
+    .await;
+    let input_focus = main_focus();
+    let transcript_at = mw.inner.messages_scroll.vadjustment().value();
+    let ids = || {
+        q.rows
+            .borrow()
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect::<Vec<_>>()
+    };
+    let capture = test_key(&q, gtk4::PropagationPhase::Capture);
+    let arrows = test_key(&q, gtk4::PropagationPhase::Bubble);
+    let quiet = || commands.try_recv().is_err();
+    let enter = || {
+        assert!(!press(&capture, gdk::Key::Return, 36));
+        q.search.emit_activate();
+    };
+    let let_go = || release(&capture, gdk::Key::Return, 36);
+
+    assert!(q.selected().is_none());
+    q.search.set_text("ASUS");
+    assert_eq!(q.selected().as_deref(), Some(PIN));
+    assert!(!q.explicit_selection.get());
+    q.search.set_text(" кЭШ aSUS ");
+    assert_eq!(ids(), [PIN, MESSENGER, EXACT]);
+    assert_eq!(q.selected().as_deref(), Some(EXACT));
+    assert!(!q.explicit_selection.get());
+    assert!(press(&arrows, gdk::Key::Up, 111));
+    assert_eq!(q.selected().as_deref(), Some(MESSENGER));
+    q.search.set_text("ASUS\u{2003}кэш");
+    assert_eq!(ids(), [PIN, MESSENGER, EXACT]);
+    assert_eq!(q.selected().as_deref(), Some(MESSENGER));
+    assert!(q.explicit_selection.get());
+    q.search.set_text("локальный");
+    assert_eq!(ids(), [EXACT]);
+    assert_eq!(q.selected().as_deref(), Some(EXACT));
+    assert!(!q.explicit_selection.get());
+
+    q.search.set_text("\u{2003}\u{00a0}");
+    assert!(q.selected().is_none());
+    enter();
+    let_go();
+    assert!(q.dialog.is_mapped() && quiet());
+    for (query, expected) in [
+        ("U\u{0308}BERPRÜFUNG\u{00a0}STRAẞE", Some(ACCENT)),
+        ("/review+42_part-3 r&d", Some(PUNCT)),
+        ("/review42_part-3 r&d", None),
+        ("secret-raw-id", None),
+        ("hidden-tail", None),
+        ("hidden model", None),
+        ("transcript-only-word", None),
+        ("asus кэш отдельно", None),
+    ] {
+        q.search.set_text(query);
+        assert_eq!(q.selected().as_deref(), expected, "{query}");
+        assert_eq!(ids().first().map(String::as_str), expected, "{query}");
+        assert_eq!(ids().len(), usize::from(expected.is_some()), "{query}");
+        assert!(quiet());
+    }
+    q.search.set_text(&"あ".repeat(450));
+    assert!(ids().is_empty());
+    assert_eq!(
+        q.empty.text(),
+        mw.lang()
+            .t("Сократите запрос", "Shorten the search", "Kürze die Suche"),
+    );
+
+    q.search.set_text("viewer zx");
+    let overflow = ids();
+    assert_eq!(overflow.len(), 25);
+    assert_eq!(overflow.first().map(String::as_str), Some("overflow-pin-0"));
+    assert_eq!(overflow.last().map(String::as_str), Some("overflow-exact"));
+    assert_eq!(q.selected().as_deref(), Some("overflow-exact"));
+    wait_for(
+        "the inferred literal choice is shown below the first screen of results",
+        || q.visible_selection().as_deref() == Some("overflow-exact"),
+    )
+    .await;
+    assert_eq!(main_focus(), input_focus);
+    assert!((mw.inner.messages_scroll.vadjustment().value() - transcript_at).abs() < 1.);
+    enter();
+    assert!(
+        q.armed.borrow().is_some(),
+        "the selected result was initially visible"
+    );
+    let range = q.scroll.vadjustment();
+    range.set_value(range.lower());
+    assert!(q.visible_selection().is_none());
+    let_go();
+    assert!(
+        q.dialog.is_mapped() && quiet(),
+        "a row scrolled out of view cannot open on release"
+    );
+    enter();
+    assert!(q.armed.borrow().is_none());
+    let_go();
+    assert!(
+        q.dialog.is_mapped() && quiet(),
+        "Enter cannot arm an offscreen row"
+    );
+
+    const EXACT_QUERY: &str = "кэш ASUS";
+    q.search.set_text(EXACT_QUERY);
+    wait_for("exact default before query ABA", || {
+        q.visible_selection().as_deref() == Some(EXACT)
+    })
+    .await;
+    let stale = q.list.selected_row().unwrap();
+    enter();
+    q.search.set_text("ASUS\u{2003}кэш");
+    assert_eq!(q.selected().as_deref(), Some(PIN));
+    q.search.set_text(EXACT_QUERY);
+    assert_eq!(q.selected().as_deref(), Some(EXACT));
+    assert!(press(&capture, gdk::Key::Return, 36));
+    q.search.emit_activate();
+    let_go();
+    q.list.emit_by_name::<()>("row-activated", &[&stale]);
+    assert!(
+        q.dialog.is_mapped() && quiet(),
+        "a held key or retired row cannot accept query ABA"
+    );
+
+    wait_for("exact default before replacing its inventory", || {
+        q.visible_selection().as_deref() == Some(EXACT)
+    })
+    .await;
+    enter();
+    mw.commit_quick_inventory(None);
+    mw.refresh_quick_switch();
+    assert!(ids().is_empty());
+    mw.commit_quick_inventory(Some(route));
+    mw.refresh_quick_switch();
+    assert_eq!(q.selected().as_deref(), Some(EXACT));
+    let_go();
+    assert!(
+        q.dialog.is_mapped() && quiet(),
+        "an old inventory cannot accept after replacement"
+    );
+    assert_eq!(mw.active_id().as_deref(), Some(CURRENT));
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false),
+        "A synthetic unsent draft"
+    );
+    assert_eq!(buf.cursor_position(), 7);
+    assert!(no_calls.try_recv().is_err());
+
+    // Only a new deliberate Return consumes the default (the third
+    // visible row), through the existing guarded opening command.
+    wait_for("the new inventory has laid out its selected result", || {
+        q.visible_selection().as_deref() == Some(EXACT)
+    })
+    .await;
+    enter();
+    assert!(quiet());
+    let_go();
+    let UiCommand::ResumeSession {
+        stored_id,
+        for_spotlight,
+        guard,
+        ..
+    } = commands.try_recv().expect("one explicit, normal chat open")
+    else {
+        panic!("expected only the existing guarded ResumeSession");
+    };
+    assert_eq!(stored_id, EXACT);
+    assert!(!for_spotlight);
+    assert!(guard.is_some_and(|guard| guard.allows(&api, &mw.state().borrow().config)));
+    wait_for(
+        "only Quick Switch closed after the deliberate choice",
+        || mw.window.visible_dialog().is_none(),
+    )
+    .await;
+    mw.cancel_opening();
+    assert!(quiet() && no_calls.try_recv().is_err());
+    mw.window.destroy();
+}
+
+#[test]
+#[ignore = "runs on a private Wayland display using scripts/test-desktop.sh"]
+fn quick_title_search_workflows() {
+    assert!(std::env::var("WAYLAND_DISPLAY")
+        .unwrap()
+        .starts_with("caduceus-qa-"));
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .application_id("poly.caduceus.private-quick-title-search")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    crate::load_css(&crate::config::Config::default().appearance);
+    glib::MainContext::default().block_on(async {
+        quick_title_workflow(&app, "desktop", "ru", 410).await;
+        quick_title_workflow(&app, "classic", "de", 1100).await;
+    });
 }

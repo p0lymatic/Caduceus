@@ -28,6 +28,7 @@ struct View {
     route: RefCell<Option<ChatRoute>>,
     rendered: RefCell<Option<Rendered>>,
     rows: RefCell<Vec<(gtk4::ListBoxRow, String)>>,
+    explicit_selection: Cell<bool>,
     recursing: Cell<bool>,
     accepted: Cell<bool>,
     keys: RefCell<KeyHold>,
@@ -193,6 +194,31 @@ fn candidates(
         .collect()
 }
 
+// Narrow only the already-projected titles. A contiguous hit still
+// wins the default choice, without moving that row within its group.
+fn filter_titles(rows: &mut Vec<Entry>, query: &str) -> Option<usize> {
+    if query.is_empty() {
+        return None;
+    }
+    let folded = chat_find::fold(query);
+    let terms = folded.split_whitespace().collect::<Vec<_>>();
+    let mut first_contiguous = None;
+    let mut kept = 0;
+    rows.retain(|row| {
+        let title = chat_find::fold(&row.title);
+        let contiguous = title.contains(folded.as_str());
+        let matches = contiguous || terms.iter().all(|term| title.contains(*term));
+        if matches {
+            if contiguous {
+                first_contiguous.get_or_insert(kept);
+            }
+            kept += 1;
+        }
+        matches
+    });
+    first_contiguous.or_else(|| (!rows.is_empty()).then_some(0))
+}
+
 fn active_owned_id<'a>(st: &'a AppState, route: &ChatRoute) -> Option<&'a str> {
     let chat = st
         .main_session_id
@@ -346,7 +372,62 @@ impl View {
         self.keys.borrow_mut().cancel_pick();
     }
 
-    fn move_by(&self, earlier: bool) {
+    fn row_interval(&self, row: &gtk4::ListBoxRow) -> Option<(f64, f64)> {
+        if row.parent().as_ref() != Some(self.list.upcast_ref()) || !row.is_mapped() {
+            return None;
+        }
+        let r = row.compute_bounds(&self.list).filter(|r| r.height() > 0.)?;
+        Some((f64::from(r.y()), f64::from(r.y() + r.height())))
+    }
+
+    fn row_visible(&self, row: &gtk4::ListBoxRow) -> bool {
+        let a = self.scroll.vadjustment();
+        self.scroll.is_mapped()
+            && a.page_size() > 0.
+            && self.row_interval(row).is_some_and(|(top, bottom)| {
+                top >= a.value() - 1. && bottom <= a.value() + a.page_size() + 1.
+            })
+    }
+
+    fn visible_selection(&self) -> Option<String> {
+        let row = self
+            .list
+            .selected_row()
+            .filter(|row| self.row_visible(row))?;
+        self.id(&row)
+    }
+
+    fn reveal_row(&self, row: &gtk4::ListBoxRow) -> bool {
+        if !self.row_visible(row) {
+            if let Some((top, bottom)) = self.row_interval(row) {
+                self.scroll.vadjustment().clamp_page(top, bottom);
+            }
+        }
+        self.row_visible(row)
+    }
+
+    fn reveal_after_layout(self: &Rc<Self>, mw: &MainWindow, row: &gtk4::ListBoxRow, retries: u8) {
+        let get = weak_window(mw);
+        let view = Rc::downgrade(self);
+        row.add_tick_callback(move |row, _| {
+            let (get, view, row) = (get.clone(), view.clone(), row.downgrade());
+            glib::idle_add_local_once(move || {
+                let Some(((mw, v), row)) = get().zip(view.upgrade()).zip(row.upgrade()) else {
+                    return;
+                };
+                if mw.quick_view_active(&v)
+                    && v.list.selected_row().as_ref() == Some(&row)
+                    && !v.reveal_row(&row)
+                    && retries > 0
+                {
+                    v.reveal_after_layout(&mw, &row, retries - 1);
+                }
+            });
+            glib::ControlFlow::Break
+        });
+    }
+
+    fn move_by(self: &Rc<Self>, mw: &MainWindow, earlier: bool) {
         let rows = self.rows.borrow();
         if rows.is_empty() {
             return;
@@ -364,12 +445,10 @@ impl View {
             }
         });
         let (row, _) = &rows[index];
+        self.explicit_selection.set(true);
         self.list.select_row(Some(row));
-        if let Some(bounds) = row.compute_bounds(&self.list).filter(|r| r.height() > 0.) {
-            self.scroll.vadjustment().clamp_page(
-                f64::from(bounds.y()),
-                f64::from(bounds.y() + bounds.height()),
-            );
+        if !self.reveal_row(row) {
+            self.reveal_after_layout(mw, row, 2);
         }
     }
 }
@@ -455,6 +534,7 @@ impl MainWindow {
         let oversized = raw.len() > QUERY_BYTES;
         let query = raw.trim().to_string();
         let mut entries = Vec::new();
+        let mut preferred = None;
         if source.is_some() && !oversized {
             let st = self.state().borrow();
             let active = source
@@ -462,8 +542,7 @@ impl MainWindow {
                 .and_then(|route| active_owned_id(&st, route));
             let h = &st.config.hermes;
             entries = candidates(&st.sessions, h.pins.get(&h.active_instance_id), active, l);
-            let folded = chat_find::fold(&query);
-            entries.retain(|e| chat_find::fold(&e.title).contains(folded.as_str()));
+            preferred = filter_titles(&mut entries, &query);
         }
         let same_token = |prior: Option<&Rc<ChatRoute>>| match (prior, source.as_ref()) {
             (Some(a), Some(b)) => Rc::ptr_eq(a, b),
@@ -474,9 +553,12 @@ impl MainWindow {
             same_token(r.token.as_ref()) && r.lang == l && r.query == query && r.entries == entries
         });
         if !unchanged {
-            // Preserve a selected row on an ordinary refresh, but not a row
-            // pointer or armed activation from another inventory generation.
-            let previous = (!route_changed).then(|| view.selected()).flatten();
+            // An explicit choice can survive filtering; an inferred
+            // highlight must follow the new query's default. No old row
+            // widget or armed activation survives a presentation change.
+            let previous = (!route_changed && view.explicit_selection.get())
+                .then(|| view.selected())
+                .flatten();
             view.cancel_pick();
             while let Some(row) = view.list.first_child() {
                 view.list.remove(&row);
@@ -509,11 +591,18 @@ impl MainWindow {
                 view.list.append(&row);
                 rows.push((row, entry.id.clone()));
             }
-            let selected = previous
+            let chosen = previous
                 .as_ref()
-                .and_then(|p| rows.iter().find(|(_, id)| id == p))
-                .or_else(|| (!query.is_empty()).then(|| rows.first()).flatten());
+                .and_then(|p| rows.iter().find(|(_, id)| id == p));
+            view.explicit_selection.set(chosen.is_some());
+            let selected = chosen.or_else(|| preferred.and_then(|at| rows.get(at)));
             view.list.select_row(selected.map(|(w, _)| w));
+            if let Some((row, _)) = selected {
+                // Token-only matches may precede the same contiguous
+                // default that used to be at the top. Show it without
+                // changing either the result order or keyboard focus.
+                view.reveal_after_layout(self, row, 2);
+            }
             view.rows.replace(rows);
             view.rendered.replace(Some(Rendered {
                 token: source.clone(),
@@ -679,6 +768,7 @@ impl MainWindow {
             route: RefCell::new(self.current_quick_route()),
             rendered: Default::default(),
             rows: Default::default(),
+            explicit_selection: Default::default(),
             recursing: Default::default(),
             accepted: Default::default(),
             keys: Default::default(),
@@ -695,8 +785,12 @@ impl MainWindow {
             }
         });
         let picked_row = weak.clone();
-        view.list.connect_row_selected(move |_, _| {
+        view.list.connect_row_selected(move |_, selected| {
             if let Some(v) = picked_row.upgrade() {
+                if !v.recursing.get() {
+                    v.explicit_selection
+                        .set(selected.and_then(|row| v.id(row)).is_some());
+                }
                 let held = v.keys.borrow().held();
                 if held {
                     v.cancel_pick();
@@ -720,7 +814,9 @@ impl MainWindow {
                 // GTK has let the input method handle Return first. Wait
                 // for release before closing, or repeat can reach Send.
                 if v.keys.borrow_mut().consume_arm() {
-                    let p = v.selected().and_then(|id| v.pick(id));
+                    // Do not arm a keyboard choice until its highlighted
+                    // row is actually visible in this dialog.
+                    let p = v.visible_selection().and_then(|id| v.pick(id));
                     v.armed.replace(p);
                 }
             }
@@ -753,7 +849,7 @@ impl MainWindow {
                     if dismiss {
                         v.dialog.close();
                     } else if let Some(p) = p {
-                        if v.selected().as_deref() == Some(p.id.as_str()) {
+                        if v.visible_selection().as_deref() == Some(p.id.as_str()) {
                             mw.activate_quick(&v, p);
                         }
                     }
@@ -764,15 +860,16 @@ impl MainWindow {
         let navigate = gtk4::EventControllerKey::new();
         navigate.set_name(Some("quick-chat-navigation"));
         let mv = weak.clone();
+        let mv_mw = get.clone();
         navigate.connect_key_pressed(move |_, k, _, mods| {
             if matches!(
                 k,
                 gdk::Key::Up | gdk::Key::Down | gdk::Key::KP_Up | gdk::Key::KP_Down
             ) && !mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK)
             {
-                if let Some(v) = mv.upgrade() {
+                if let Some((mw, v)) = mv_mw().zip(mv.upgrade()) {
                     v.cancel_pick();
-                    v.move_by(matches!(k, gdk::Key::Up | gdk::Key::KP_Up));
+                    v.move_by(&mw, matches!(k, gdk::Key::Up | gdk::Key::KP_Up));
                     return glib::Propagation::Stop;
                 }
             }

@@ -755,6 +755,20 @@ async fn cached_visit_flow(app: &adw::Application, style: &str, locale: &str, wi
             .and_then(|col| col.first_child())
             .and_downcast::<gtk4::Label>()
             .is_some_and(|label| label.text() == A));
+        let results = quick_child::<gtk4::ScrolledWindow>(&quick).unwrap();
+        wait_for(
+            "cached A's chosen row is visible before accepting Enter",
+            || {
+                let a = results.vadjustment();
+                selected.is_mapped()
+                    && selected.compute_bounds(&list).is_some_and(|r| {
+                        r.height() > 0.
+                            && f64::from(r.y()) >= a.value() - 1.
+                            && f64::from(r.y() + r.height()) <= a.value() + a.page_size() + 1.
+                    })
+            },
+        )
+        .await;
 
         // Observe the actual position for the whole interval in which the
         // old dialog owns the viewport, including the native close signal
