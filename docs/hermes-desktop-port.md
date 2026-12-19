@@ -1,8 +1,9 @@
 # Hermes Desktop → GTK
 
-Reference: official `NousResearch/hermes-agent`, `apps/desktop`, checked against
-installed source at revision `a6d60eda2a`. This is a GTK implementation of the
-documented workflows, not an Electron wrapper or a claim of full parity.
+Source reference: official `NousResearch/hermes-agent`, `apps/desktop`, at
+revision `a6d60eda2a`. This pin identifies the source used for comparison, not
+a live-gateway test result. Caduceus is a GTK implementation of these
+workflows, not an Electron wrapper or a claim of full parity.
 
 ## Implemented
 
@@ -24,11 +25,17 @@ documented workflows, not an Electron wrapper or a claim of full parity.
 `cargo test --locked` exercises parsers, scope and protocol invariants. Run
 `bash scripts/test-desktop.sh` for the integrated `desktop_workflows` suite.
 It starts a private Wayland compositor, D-Bus session and XDG directories.
-The suite uses fake gateway responses and a synthetic audio fixture. Tests
-do not move the cursor, inject global input, record the physical microphone,
-or use live accounts. An optional
-`disposable_gateway` test is reserved for a loopback gateway under a throwaway
-Hermes home and validates the real session/file/capability protocol.
+The integrated suite uses a synthetic loopback HTTP server, mocked RPC
+responses and a synthetic audio fixture. The default checks do not inject
+global input, record the physical microphone, or use live accounts.
+
+The ignored `disposable_gateway` integration test is separate and opt-in.
+It requires an isolated Hermes installation, a throwaway Hermes home and an
+explicit loopback port. It is **not read-only**: it creates and imports
+fixture sessions, edits, branches, rewinds and deletes them, and writes a
+fixture artifact. Do not run it against personal or production data.
+Neither the source pin nor the default fixture checks are evidence of a
+current real-gateway pass.
 
 The app never interprets a gateway file path as an app-local file. External
 links are opened only on explicit request; HTML/SVG/code previews use source
@@ -66,6 +73,8 @@ the private session.
 | Start-of-loaded marker and reading position | `loaded_start_workflows` | Ordinary |
 | Loaded message outline, row navigation and focus | `chat_outline_workflows` | Ordinary |
 | Draft notice while connecting or offline | `composer_connection_workflows` | Ordinary |
+| Warning before closing a main window with drafts | `draft_close_workflows` | Ordinary |
+| Focusing the message box from the command palette | `composer_focus_workflows` | Accessibility |
 | Local file drops, multi-file chooser and attachment feedback | `attachment_feedback_workflows` | Ordinary |
 | Confirming or canceling removal of all draft attachments | `attachment_clear_workflows` | Ordinary |
 | Attachment-chip names and removal | `attachment_chip_workflows` | Accessibility |
@@ -119,6 +128,26 @@ foreground conversation; the previous draft remains associated with its chat.
 Legacy gateways returning `inflight` can restore a partial response, error
 and corrections. Committed display text wins over related model-only snapshots.
 This does not implement full canonical owner-event replay or queued-turn recovery.
+
+### Closing a window with drafts
+
+A normal close of a main window in Desktop or Classic warns if any draft
+in that window, including one in a different chat, has unsent text or staged
+attachments. The localized dialog shows only the count: these drafts are
+kept in memory. **Cancel** or Escape keeps the window open; **Close window**
+closes only this window, without saving or sending a draft. If the drafts
+change while the prompt is open, close again to review. Hide-on-close windows
+and Spotlight do not show this confirmation.
+
+### Focusing the message box
+
+In Desktop and Classic, choose **Focus message box** from the **Ctrl+K**
+command palette. Click it or press and release Return to focus the current
+editable message box, including when offline. This preserves the draft,
+attachments, caret, selection, open Find and reading position. The action
+is not offered when a narrow drawer covers the composer or when another
+action such as opening a chat or confirming attachment removal is pending.
+It does not send anything or contact the gateway.
 
 ### Quickly switching chats
 
@@ -437,8 +466,9 @@ It instruments only Caduceus and runs unit tests plus the integrated
 file-by-file report, LLVM summary JSON and LCOV. Requires Mutter,
 GTK/libadwaita development libraries, Python 3 and matching `llvm-cov`/`llvm-profdata` (`rustup component add
 llvm-tools-preview` or compatible system LLVM). No external provider, mic, or
-real gateway is required. Live-gateway checks remain opt-in. Totals include
-compiled test code under `src/`: line coverage is **not** feature parity.
+real gateway is required. The opt-in `disposable_gateway` test is not part
+of this coverage run. Totals include compiled test code under `src/`: line
+coverage is **not** feature parity.
 The same report is an artifact of the GitHub workflow for `overhaul`.
 
 ## Not yet equivalent to upstream
