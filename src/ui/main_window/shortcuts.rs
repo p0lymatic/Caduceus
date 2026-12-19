@@ -52,6 +52,11 @@ fn focus(window: &adw::ApplicationWindow) -> Option<gtk4::Widget> {
     gtk4::prelude::GtkWindowExt::focus(window)
 }
 
+fn selectable_label(w: &gtk4::Widget) -> bool {
+    w.downcast_ref::<gtk4::Label>()
+        .is_some_and(gtk4::Label::is_selectable)
+}
+
 pub(super) fn bind(mw: &MainWindow, keys: &gtk4::EventControllerKey) {
     let held = Rc::new(RefCell::new(HelpKey::default()));
     let down = held.clone();
@@ -380,17 +385,27 @@ impl MainWindow {
                                 .is_some_and(|r| r == *window.upcast_ref::<gtk4::Root>())
                     }) {
                         if focus(&window).as_ref() != Some(&prior) {
-                            chat_find::focus_without_selecting(prior);
+                            if selectable_label(&prior) {
+                                // GtkWindow::set_focus calls the label's
+                                // grab_focus and selects its entire text.
+                                // GtkRoot sets focus without changing it.
+                                gtk4::prelude::RootExt::set_focus(&window, Some(&prior));
+                            } else {
+                                chat_find::focus_without_selecting(prior);
+                            }
                         }
                     }
                 }
             });
         });
-        // Adwaita otherwise restores a GtkText using ordinary grab_focus,
-        // which selects all in e.g. Find. Let it remember no entry; restore
-        // the original widget yourself without altering its selection marks.
+        // Adwaita's ordinary restoration can select all in Find and
+        // selectable transcript labels. Clear the captured focus first,
+        // then return to the exact widget without changing its selection.
         if focus(&self.window).is_some_and(|w| {
-            w.is::<gtk4::Text>() || w.is::<gtk4::Entry>() || w.is::<gtk4::SearchEntry>()
+            w.is::<gtk4::Text>()
+                || w.is::<gtk4::Entry>()
+                || w.is::<gtk4::SearchEntry>()
+                || selectable_label(&w)
         }) {
             gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk4::Widget>);
         }

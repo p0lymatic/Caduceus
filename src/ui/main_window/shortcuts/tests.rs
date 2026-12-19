@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::{Attachment, UiCommand};
+use crate::state::{Attachment, ChatMessage, MessageRole, UiCommand};
 use glib::translate::IntoGlib;
 use std::cell::Cell;
 use std::time::Duration;
@@ -418,6 +418,63 @@ impl MainWindow {
             query_range
         );
         assert!(self.close_focused_chat_find());
+
+        // The transcript is selectable too. Using normal GtkLabel grab_focus
+        // would select the whole reply and publish a new GTK PRIMARY selection.
+        const REPLY_ID: &str = "keyboard-help-reply";
+        const REPLY: &str = "A selectable assistant reply for the private keyboard help fixture.";
+        let live_id = self.active_id().unwrap();
+        self.state()
+            .borrow_mut()
+            .live_sessions
+            .get_mut(&live_id)
+            .unwrap()
+            .messages
+            .push(ChatMessage {
+                id: REPLY_ID.into(),
+                role: MessageRole::Assistant,
+                text: REPLY.into(),
+                thinking: String::new(),
+                thinking_duration_s: None,
+                tools: Vec::new(),
+                attachments: Vec::new(),
+                is_streaming: false,
+            });
+        self.refresh_chat();
+        settle().await;
+        let label = find::<gtk4::Label>(self.inner.messages_box.upcast_ref(), &|w| {
+            w.is_selectable() && w.text() == REPLY
+        })
+        .expect("actual displayed assistant label");
+        assert!(label.grab_focus());
+        label.select_region(3, 10);
+        settle().await;
+        let selected = || (label.selection_bounds(), primary.get(), clipboard.get());
+        let mark = selected();
+        assert_eq!(mark.0, Some((3, 10)));
+        f1();
+        let dialog = open().unwrap();
+        let help_keys = key_controller(&dialog, "keyboard-help-capture");
+        assert!(press(&help_keys, gdk::Key::Escape, 9, mods));
+        release(&help_keys, gdk::Key::Escape, 9);
+        let same_label = || closed() && focus(&self.window).as_ref() == Some(label.upcast_ref());
+        wait_for("F1 restores the selected reply label", same_label).await;
+        settle().await;
+        assert_eq!(selected(), mark);
+        let help = via_palette(self).await;
+        assert!(help.close());
+        wait_for("palette help restores the selected reply label", same_label).await;
+        settle().await;
+        assert_eq!(selected(), mark);
+        assert!(editor.grab_focus());
+        self.state()
+            .borrow_mut()
+            .live_sessions
+            .get_mut(&live_id)
+            .unwrap()
+            .messages
+            .retain(|m| m.id != REPLY_ID);
+        self.refresh_chat();
         assert!(commands.try_recv().is_err());
 
         primary_clip.disconnect(primary_signal);
