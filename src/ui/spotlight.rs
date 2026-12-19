@@ -440,6 +440,17 @@ impl SpotlightWindow {
         }
     }
 
+    /// Test-only hooks for the private marketing snapshot flow.
+    #[cfg(test)]
+    pub(crate) fn window_for_test(&self) -> &gtk4::Window {
+        &self.window
+    }
+
+    #[cfg(test)]
+    pub(crate) fn select_design_for_test(&self, id: &str) {
+        self.select_design(id);
+    }
+
     pub fn present(&self) {
         if let Some(editor) = self.inner.editor.upgrade() {
             editor.present();

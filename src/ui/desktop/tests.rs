@@ -1498,3 +1498,289 @@ fn desktop_workflows() {
         mw.window().close();
     });
 }
+
+fn marketing_chart() -> String {
+    use base64::Engine as _;
+    use image::{ImageFormat, Rgba, RgbaImage};
+    let (w, h) = (760u32, 420u32);
+    let mut img = RgbaImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let t = y as f32 / h as f32;
+            img.put_pixel(
+                x,
+                y,
+                Rgba([
+                    (18. + 14. * t) as u8,
+                    (24. + 18. * t) as u8,
+                    (44. + 30. * t) as u8,
+                    255,
+                ]),
+            );
+        }
+    }
+    for (i, value) in [0.32f32, 0.55, 0.44, 0.72, 0.61, 0.84, 0.93]
+        .iter()
+        .enumerate()
+    {
+        let bw = 62;
+        let x = 56 + i as u32 * 96;
+        let bh = (*value * 300.) as u32;
+        for y in (h - 60 - bh)..(h - 60) {
+            for xx in x..(x + bw) {
+                let alpha = 0.55 + 0.45 * (y as f32 / h as f32);
+                img.put_pixel(xx, y, Rgba([255, (120. + 80. * alpha) as u8, 40, 255]));
+            }
+        }
+    }
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut png, ImageFormat::Png)
+        .unwrap();
+    format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(png.into_inner())
+    )
+}
+
+#[test]
+#[ignore = "marketing snapshots; runs on a private Wayland display"]
+fn marketing_shots() {
+    use crate::state::{
+        ChatMessage, ContextUsage, MessageRole, ToolCallItem, ToolRunScope, ToolStatus,
+    };
+
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .application_id("poly.caduceus.marketing")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+
+    let mut config = Config {
+        onboarding_completed: true,
+        language: "en".into(),
+        ..Default::default()
+    };
+    config.appearance.ui_style = "hermes".into();
+    config.appearance.animations_enabled = false;
+    crate::load_css(&config.appearance);
+
+    let mut st = AppState::new(config);
+    st.connection = ConnectionStatus::Connected;
+    st.connection_note = "Hermes gateway".into();
+    st.current_model = "Hermes 4".into();
+    st.current_provider = "Nous Research".into();
+    for (i, (title, preview)) in [
+        (
+            "Launch the Caduceus beta",
+            "Release checklist and open questions",
+        ),
+        (
+            "Polish the Spotlight launcher",
+            "Seven designs, one shortcut",
+        ),
+        ("Review gateway latency", "p95 down to 180 ms"),
+        ("Draft the 1.0 announcement", "Short, concrete, no hype"),
+        ("Fix CI on Arch Linux", "makepkg LTO and the ring linker"),
+        ("Summarize user feedback", "What people ask for first"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        st.sessions.push(SessionSummary {
+            stored_id: format!("demo-{i}"),
+            title: (*title).into(),
+            preview: (*preview).into(),
+            started_at: 1_797_700_000. - i as f64 * 3600.,
+            message_count: 8 + i,
+            source: "gui".into(),
+            cwd: "~/Caduceus".into(),
+            ..Default::default()
+        });
+    }
+
+    let chart = marketing_chart();
+    let user = ChatMessage::plain(
+        "m1".into(),
+        MessageRole::User,
+        "We’re nearly at 1.0. What should ship in the beta?".into(),
+    );
+    let mut assistant = ChatMessage::plain(
+        "m2".into(),
+        MessageRole::Assistant,
+        format!(
+            "Here’s the short list I’d ship.\n\n\
+             - **Native GTK4 shell** with the Hermes workspace and command palette\n\
+             - **Spotlight** with seven designs and screenshot handoff\n\
+             - **Panel colors** and instant language switching\n\
+             - **In-chat images**, approvals, and background jobs\n\n\
+             All 163 tests pass, and the gateway is healthy.\n\n\
+             ![Release throughput]({chart})"
+        ),
+    );
+    assistant.tools.push(ToolCallItem {
+        tool_id: "tool-1".into(),
+        run_scope: ToolRunScope::Live,
+        name: "bash".into(),
+        args_text: "{\n  \"command\": \"cargo test --release\"\n}".into(),
+        result_text: Some("test result: ok. 163 passed; 0 failed".into()),
+        status: ToolStatus::Done,
+        duration_s: Some(42.3),
+    });
+
+    st.live_sessions.insert(
+        "spot".into(),
+        SessionState {
+            live_id: "spot".into(),
+            stored_id: "spot".into(),
+            title: "Spotlight brief".into(),
+            messages: vec![
+                ChatMessage::plain(
+                    "s1".into(),
+                    MessageRole::User,
+                    "Summarize Caduceus 1.0 in one line.".into(),
+                ),
+                ChatMessage::plain(
+                    "s2".into(),
+                    MessageRole::Assistant,
+                    "A native GTK4 desktop for Hermes Agent — fast, quiet, and yours. Now in beta."
+                        .into(),
+                ),
+            ],
+            ..Default::default()
+        },
+    );
+    st.main_session_id = Some("demo".into());
+    st.live_sessions.insert(
+        "demo".into(),
+        SessionState {
+            live_id: "demo".into(),
+            stored_id: "demo".into(),
+            title: "Launch the Caduceus beta".into(),
+            info: serde_json::json!({
+                "cwd": "~/Caduceus",
+                "model": "Hermes 4",
+                "terminal_backend": "local"
+            }),
+            messages: vec![user, assistant],
+            context_usage: ContextUsage {
+                used_tokens: 41_200,
+                max_tokens: 100_000,
+                percent: 41,
+            },
+            last_turn_duration_s: Some(4.2),
+            ..Default::default()
+        },
+    );
+
+    let st = Rc::new(RefCell::new(st));
+    let (tx, _commands) = async_channel::unbounded();
+    let mw = MainWindow::new(&app, st.clone(), tx.clone());
+    mw.window().set_default_size(1280, 820);
+    mw.present();
+
+    glib::MainContext::default().block_on(async {
+        settle().await;
+        mw.refresh_connection();
+        mw.refresh_appearance();
+        mw.refresh_sessions();
+        mw.refresh_chat();
+        mw.refresh_status_only();
+        mw.refresh_usage();
+        settle().await;
+        shot(&mw, "marketing-chat-light");
+
+        let theme = adw::StyleManager::default();
+        theme.set_color_scheme(adw::ColorScheme::ForceDark);
+        settle().await;
+        shot(&mw, "marketing-chat-dark");
+        theme.set_color_scheme(adw::ColorScheme::ForceLight);
+
+        mw.window().set_default_size(560, 760);
+        settle().await;
+        shot(&mw, "marketing-chat-narrow");
+
+        mw.window().set_default_size(1280, 820);
+        st.borrow_mut().main_session_id = None;
+        settle().await;
+        mw.refresh_chat();
+        settle().await;
+        shot(&mw, "marketing-welcome");
+
+        st.borrow_mut().main_session_id = Some("demo".into());
+        mw.window().set_default_size(1280, 820);
+        settle().await;
+        st.borrow_mut().live_sessions.insert(
+            "type".into(),
+            SessionState {
+                live_id: "type".into(),
+                stored_id: "type".into(),
+                title: "What’s new in 1.0".into(),
+                info: serde_json::json!({
+                    "cwd": "~/Caduceus",
+                    "model": "Hermes 4",
+                    "terminal_backend": "local"
+                }),
+                messages: vec![
+                    ChatMessage::plain(
+                        "t1".into(),
+                        MessageRole::User,
+                        "What’s new in Caduceus 1.0?".into(),
+                    ),
+                    ChatMessage::plain("t2".into(), MessageRole::Assistant, String::new()),
+                ],
+                ..Default::default()
+            },
+        );
+        st.borrow_mut().main_session_id = Some("type".into());
+        mw.refresh_chat();
+        settle().await;
+        let full = "Caduceus 1.0 brings a native GTK4 workspace for Hermes Agent, a Spotlight that opens in a keystroke, custom panel colors, and a calmer chat. It is ready for beta.";
+        let words: Vec<&str> = full.split_whitespace().collect();
+        for step in 0..=30 {
+            let cut = words.len() * step / 30;
+            st.borrow_mut()
+                .live_sessions
+                .get_mut("type")
+                .unwrap()
+                .messages[1]
+                .text = words[..cut].join(" ");
+            mw.refresh_chat();
+            settle().await;
+            shot(&mw, &format!("marketing-type-{step:02}"));
+        }
+        st.borrow_mut().main_session_id = Some("demo".into());
+        mw.refresh_chat();
+        settle().await;
+
+        st.borrow_mut().config.appearance.panel_bg = "#1b2233".into();
+        st.borrow_mut().config.appearance.panel_fg = "#e9eefb".into();
+        crate::apply_appearance_css(&st.borrow().config.appearance);
+        mw.refresh_appearance();
+        settle().await;
+        shot(&mw, "marketing-chat-panels");
+        st.borrow_mut().config.appearance.panel_bg.clear();
+        st.borrow_mut().config.appearance.panel_fg.clear();
+        crate::apply_appearance_css(&st.borrow().config.appearance);
+        mw.refresh_appearance();
+        settle().await;
+
+        st.borrow_mut().spotlight_session_id = Some("spot".into());
+        mw.refresh_chat();
+        let sp = crate::ui::spotlight::SpotlightWindow::new(&app, st.clone(), tx.clone());
+        sp.toggle();
+        settle().await;
+        sp.refresh_response();
+        settle().await;
+        for design in ["minimal", "glass", "paper"] {
+            sp.select_design_for_test(design);
+            settle().await;
+            photograph(
+                sp.window_for_test(),
+                &format!("marketing-spotlight-{design}"),
+            );
+        }
+        mw.window().close();
+    });
+}
