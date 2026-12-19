@@ -5,10 +5,22 @@ use super::{
     *,
 };
 use crate::i18n::ResolvedLang as Lang;
-use std::cell::Cell;
+use std::{
+    cell::Cell,
+    time::{Duration, Instant},
+};
 
 const SHOW_GAP: f64 = 20.;
 const END_EPS: f64 = 1.;
+// GTK may animate an explicit wheel/key/scrollbar movement over frames.
+const MANUAL_SETTLE: Duration = Duration::from_millis(650);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Motion {
+    Earlier,
+    Later,
+    Scrollbar,
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Geometry {
@@ -118,6 +130,7 @@ pub(super) struct Scroll {
     serial: Cell<u64>,
     explicit: Cell<bool>,
     moving: Cell<bool>,
+    manual: Cell<Option<Instant>>,
     reflow: Cell<bool>,
     geometry: Cell<Option<Geometry>>,
     reading: RefCell<Option<Reading>>,
@@ -150,6 +163,7 @@ impl Scroll {
             serial: Default::default(),
             explicit: Default::default(),
             moving: Default::default(),
+            manual: Default::default(),
             reflow: Default::default(),
             geometry: Default::default(),
             reading: Default::default(),
@@ -215,7 +229,11 @@ impl Scroll {
         scroll.connect_scroll(move |_, _, dy| {
             if dy != 0. {
                 if let Some(mw) = wheel() {
-                    mw.manual_latest_motion(dy < 0.);
+                    mw.manual_latest_motion(if dy < 0. {
+                        Motion::Earlier
+                    } else {
+                        Motion::Later
+                    });
                 }
             }
             glib::Propagation::Proceed
@@ -236,19 +254,25 @@ impl Scroll {
                 )
             {
                 if let Some(mw) = key() {
-                    mw.manual_latest_motion(up);
+                    mw.manual_latest_motion(if up { Motion::Earlier } else { Motion::Later });
                 }
             }
             glib::Propagation::Proceed
         });
         mw.inner.messages_scroll.add_controller(keys);
+        let focus = get.clone();
+        mw.window.connect_focus_widget_notify(move |_| {
+            if let Some(mw) = focus() {
+                mw.inner.latest_scroll.manual.set(None);
+            }
+        });
         // Observe an explicit scrollbar interaction without claiming its
         // GTK gesture or synthesizing any device input.
         let press = gtk4::GestureClick::new();
         press.set_propagation_phase(gtk4::PropagationPhase::Capture);
         press.connect_pressed(move |_, _, _, _| {
             if let Some(mw) = get() {
-                mw.manual_latest_motion(false);
+                mw.manual_latest_motion(Motion::Scrollbar);
             }
         });
         mw.inner.messages_scroll.vscrollbar().add_controller(press);
@@ -288,6 +312,7 @@ impl MainWindow {
         let same_owner = *s.owner.borrow() == owner;
         if !same || !same_owner {
             s.invalidate();
+            s.manual.set(None);
             s.explicit.set(false);
             s.context.replace(shown);
             if !same_owner {
@@ -356,6 +381,7 @@ impl MainWindow {
             self.remember_latest_reading();
         }
         s.reflow.set(true);
+        s.manual.set(None);
     }
 
     pub(super) fn mount_latest_rows(&self, rows: Mounted) {
@@ -369,6 +395,7 @@ impl MainWindow {
         s.invalidate();
         s.follow.set(false);
         s.explicit.set(false);
+        s.manual.set(None);
         s.reflow.set(false);
         self.remember_latest_reading();
         self.update_latest_button();
@@ -390,7 +417,7 @@ impl MainWindow {
         }
     }
 
-    fn manual_latest_motion(&self, ups: bool) {
+    fn manual_latest_motion(&self, motion: Motion) {
         let s = &self.inner.latest_scroll;
         if !self.latest_interactive() {
             return;
@@ -398,9 +425,20 @@ impl MainWindow {
         s.invalidate();
         s.explicit.set(false);
         s.reflow.set(false);
-        if ups {
+        if motion == Motion::Earlier {
+            s.manual.set(None);
             s.follow.set(false);
             self.remember_latest_reading();
+        } else {
+            s.manual.set(Some(Instant::now() + MANUAL_SETTLE));
+            if motion == Motion::Later
+                && Geometry::read(&self.inner.messages_scroll.vadjustment())
+                    .is_some_and(|g| g.gap() <= END_EPS)
+            {
+                // Scrollbar/GTK doesn't signal when End or a wheel-down
+                // action lands where we already are after a layout clamp.
+                s.follow.set(true);
+            }
         }
     }
 
@@ -422,7 +460,12 @@ impl MainWindow {
                 {
                     s.invalidate();
                     s.explicit.set(false);
-                    s.follow.set(new.gap() <= END_EPS);
+                    let user = s.manual.get().is_some_and(|until| Instant::now() <= until);
+                    s.follow
+                        .set(new.gap() <= END_EPS && (s.follow.get() || user));
+                    if s.follow.get() {
+                        s.manual.set(None);
+                    }
                     self.remember_latest_reading();
                 }
             }
@@ -439,6 +482,7 @@ impl MainWindow {
         s.invalidate();
         s.follow.set(true);
         s.explicit.set(true);
+        s.manual.set(None);
         s.reading.take();
         self.request_latest_motion();
     }

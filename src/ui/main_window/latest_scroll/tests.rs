@@ -241,7 +241,7 @@ impl MainWindow {
 
         // A same-frame wheel request wins over a queued end snap.
         self.request_latest_motion();
-        self.manual_latest_motion(true);
+        self.manual_latest_motion(Motion::Earlier);
         adj.set_value(row(6) + 5.);
         let y = adj.value();
         settle().await;
@@ -291,10 +291,19 @@ impl MainWindow {
         assert!(self.close_focused_chat_find());
         settle().await;
         assert!(scroll.button.is_visible() && !scroll.follow.get());
+        // A stock focus-driven adjustment may reach the end without
+        // asking to follow. Explicit wheel-down/End then has no numeric
+        // change to observe, but must re-arm even in that case.
+        adj.set_value(g().end());
+        assert!(!scroll.follow.get() && !scroll.button.is_visible());
+        self.manual_latest_motion(Motion::Later);
+        assert!(scroll.follow.get() && !scroll.button.is_visible());
+        adj.set_value(row(5) + 6.);
+        self.manual_latest_motion(Motion::Scrollbar);
         adj.set_value(g().end());
         assert!(
-            scroll.follow.get() && !scroll.button.is_visible(),
-            "a later explicit scrollbar position must rearm, even after Find reflow"
+            scroll.follow.get(),
+            "an actual scrollbar move to the end re-arms"
         );
         adj.set_value(row(5) + 6.);
         assert!(!scroll.follow.get() && scroll.button.is_visible());
