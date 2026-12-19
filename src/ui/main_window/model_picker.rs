@@ -60,6 +60,27 @@ struct RenderKey {
     error: Option<PickError>,
 }
 
+// These tokens must all match the same displayed pair. A provider can
+// satisfy some of them for every one of its rows; the remainder is checked
+// against each model separately, without splitting model-ID punctuation.
+fn terms_missing_from_provider<'a>(terms: &[&'a str], slug: &str, name: &str) -> Vec<&'a str> {
+    let slug = slug.to_lowercase();
+    let name = name.to_lowercase();
+    terms
+        .iter()
+        .copied()
+        .filter(|term| !slug.contains(*term) && !name.contains(*term))
+        .collect()
+}
+
+fn model_contains_terms(model: &str, terms: &[&str]) -> bool {
+    if terms.is_empty() {
+        return true;
+    }
+    let model = model.to_lowercase();
+    terms.iter().all(|term| model.contains(*term))
+}
+
 enum RowAction {
     Draft(u64, Option<Choice>),
     Live(u64, Choice),
@@ -513,6 +534,7 @@ impl MainWindow {
             }
             ModelCatalogue::Ready(catalogue) => catalogue,
         };
+        let terms: Vec<_> = key.query.split_whitespace().collect();
         let mut displayed = 0;
         let mut total = 0;
         let mut matches = 0;
@@ -521,12 +543,11 @@ impl MainWindow {
                          authenticated: Option<bool>,
                          models: &[String],
                          unavailable: Option<&HashSet<String>>| {
-            let provider_match = name.to_lowercase().contains(&key.query)
-                || provider.to_lowercase().contains(&key.query);
+            let remaining = terms_missing_from_provider(&terms, provider, name);
             total += models.len();
             let mut first = true;
             for model in models {
-                if !provider_match && !model.to_lowercase().contains(&key.query) {
+                if !model_contains_terms(model, &remaining) {
                     continue;
                 }
                 matches += 1;

@@ -488,6 +488,55 @@ impl MainWindow {
     }
 }
 
+const PUNCTUATED: &str = "DeepSeek/DeepSeek-R1.2:Free_Chat+Next";
+
+#[test]
+fn filter_terms_all_match_one_pair_and_remain_literal() {
+    let matches = |query: &str, slug, name, model| {
+        let lower = query.trim().to_lowercase();
+        let terms: Vec<_> = lower.split_whitespace().collect();
+        model_contains_terms(model, &terms_missing_from_provider(&terms, slug, name))
+    };
+    let pair = |query| matches(query, "openrouter", "Open Router", PUNCTUATED);
+    for query in [
+        "",
+        "\t \u{2003}",
+        "DeepSeek",
+        "Open Router",
+        "OpenRouter DeepSeek",
+        " DeepSeek\u{00a0}\u{2003}OPENROUTER\t",
+        "Router openrouter deepseek",
+        "deepseek deepseek",
+        "deepseek/deepseek-r1.2:free_chat+next",
+        "FREE_CHAT+NEXT OPENROUTER",
+    ] {
+        assert!(pair(query), "{query:?}");
+    }
+    for query in [
+        "otherprovider deepseek",
+        "openrouter/deepseek-r1.2",
+        "deepseek/deepseek-r1.2:free-chat+next",
+        "deepseek/deepseek-r1.2:free_chat-next",
+        "deepseek/r1.2",
+        "deepseek unavailable",
+    ] {
+        assert!(!pair(query), "{query:?}");
+    }
+    assert!(matches("ПРОВАЙДЕР модель", "ru", "Провайдер", "Модель/v1"));
+    assert!(!matches(
+        "openrouter deepseek",
+        "direct",
+        "Direct",
+        PUNCTUATED
+    ));
+    assert!(
+        !["deepseek-chat", "qwen-coder"]
+            .into_iter()
+            .any(|model| matches("deepseek coder", "openrouter", "Open Router", model)),
+        "different models cannot supply each other's terms",
+    );
+}
+
 #[test]
 fn passive_caption_uses_only_a_complete_chat_pair_or_a_local_draft_plan() {
     let choice = Choice {
@@ -663,6 +712,38 @@ async fn passive_readout(
             .iter()
             .all(|(c, w)| c.provider == "one" && !w.has_css_class("model-picker-current")));
         check_readout(&v, expected);
+        search("shared");
+        assert_eq!(
+            v.rows
+                .borrow()
+                .iter()
+                .map(|(c, _)| c.provider.as_str())
+                .collect::<Vec<_>>(),
+            ["one", "two", "unavailable"],
+        );
+        for query in ["SECOND shared", "  SHARED\u{00a0}\u{2003} second\t"] {
+            search(query);
+            assert_eq!(v.search.text(), query, "search keeps the typed input");
+            let rows = v.rows.borrow();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                (rows[0].0.provider.as_str(), rows[0].0.model.as_str()),
+                ("two", "shared")
+            );
+            assert!(rows[0].1.has_css_class("model-picker-current"));
+        }
+        search("another SERVICE");
+        {
+            let rows = v.rows.borrow();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(
+                (rows[0].0.provider.as_str(), rows[0].0.model.as_str()),
+                ("one", "another")
+            );
+            assert!(!rows[0].1.has_css_class("model-picker-current"));
+        }
+        assert_eq!(mw.state().borrow().chat_model(), ("two", "shared"));
+        assert!(picker.pending.borrow().is_none());
         search("no matches in this catalogue");
         assert!(v.rows.borrow().is_empty());
         check_readout(&v, expected);
@@ -682,6 +763,8 @@ async fn passive_readout(
     install(readout_inventory(json!([
         {"slug":"many","name":"Many models","authenticated":true,"models":top},
         {"slug":"two","name":"Second service","authenticated":true,"models":["shared"]},
+        {"slug":"openrouter","name":"Open Router","authenticated":true,"models":[PUNCTUATED]},
+        {"slug":"direct","name":"Direct","authenticated":true,"models":[PUNCTUATED]},
     ])));
     mw.inner.model_btn.emit_clicked();
     wait_for(|| {
@@ -695,7 +778,39 @@ async fn passive_readout(
     let v = view();
     assert_eq!(v.rows.borrow().len(), 140);
     assert!(v.rows.borrow().iter().all(|(c, _)| c.provider == "many"));
+    let ordered = v
+        .rows
+        .borrow()
+        .iter()
+        .map(|(c, _)| c.clone())
+        .collect::<Vec<_>>();
     check_readout(&v, "Current chat: two · shared");
+    assert!(label_in(&v.list, "Narrow your search to see more models."));
+    for query in [
+        "OPENROUTER deepseek",
+        "deepseek/deepseek-r1.2:free_chat+next OPENROUTER",
+    ] {
+        search(query);
+        let rows = v.rows.borrow();
+        assert_eq!(rows.len(), 1, "filter runs before the initial 140-row cap");
+        assert_eq!(
+            (rows[0].0.provider.as_str(), rows[0].0.model.as_str()),
+            ("openrouter", PUNCTUATED)
+        );
+        assert!(!rows[0].1.has_css_class("model-picker-current"));
+        assert!(!label_in(&v.list, "Narrow your search to see more models."));
+    }
+    search("deepseek/deepseek-r1.2:free-chat+next");
+    assert!(v.rows.borrow().is_empty() && label_in(&v.list, "No matching models."));
+    search("models   MANY");
+    assert_eq!(
+        v.rows.borrow().iter().map(|(c, _)| c).collect::<Vec<_>>(),
+        ordered.iter().collect::<Vec<_>>()
+    );
+    assert!(label_in(&v.list, "Narrow your search to see more models."));
+    check_readout(&v, "Current chat: two · shared");
+    assert_eq!(mw.state().borrow().chat_model(), ("two", "shared"));
+    assert!(picker.pending.borrow().is_none());
     for (pending, message) in [
         (ModelCatalogue::Loading, "Loading models…"),
         (
@@ -780,6 +895,10 @@ async fn passive_readout(
     check_readout(&v, "For new chat: two · shared");
     search("no matching draft model");
     assert!(v.rows.borrow().is_empty());
+    assert!(v
+        .list
+        .first_child()
+        .is_some_and(|row| row.has_css_class("model-picker-default")));
     check_readout(&v, "For new chat: two · shared");
     assert_eq!(
         draft.text(&draft.start_iter(), &draft.end_iter(), false),
