@@ -92,6 +92,22 @@ subscription-loss event. Leaving the view, switching chat/owner, or closing
 the preview prevents a delayed response from opening or replacing a view,
 even when the user has since returned to the original chat.
 
+## Model picker
+
+The Desktop and Classic picker share the gateway's initial model catalogue,
+distinguish loading/empty/error/no matches and preserve the search while the
+catalogue arrives. Checkmarks use the active chat's provider and model together,
+not the profile's default. Opening and filtering do not refresh inventory.
+
+A pick in an idle LOCAL chat confirmed by a canonical Hermes gateway reads
+that exact session's mutation fence, then makes at most one session-scoped
+atomic model change. It never writes the profile's default, credentials, or
+provider configuration. The requested provider and model must be confirmed by
+the owner's exact committed receipt; stale replies, refusals, deferred picks
+and confirmation requests cannot optimistically replace the active model.
+The composer keeps text and files while a pick is pending.
+Legacy gateways and non-Hermes connections do not make a guessed write.
+
 ## Workspace and Git review
 
 A Desktop chat with a known workspace can open Files or Git next to its

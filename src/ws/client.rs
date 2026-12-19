@@ -9,10 +9,9 @@ use crate::protocol::{
     build_session_create, build_session_delete, build_session_interrupt, build_session_list,
     build_session_resume, build_session_steer, build_session_title, build_skills_manage,
     build_skills_reload, build_slash_exec, parse_commands_catalog, parse_connection_frames,
-    parse_context_usage, parse_mcp_servers_list, parse_model_options, parse_model_options_full,
-    parse_plugins_list, parse_session_list, parse_skills_list, parse_skills_search,
-    parse_tools_map, parse_transcript_messages, GatewayEvent, IncomingFrame, JsonRpcRequest,
-    ServerRequest,
+    parse_context_usage, parse_mcp_servers_list, parse_plugins_list, parse_session_list,
+    parse_skills_list, parse_skills_search, parse_tools_map, parse_transcript_messages,
+    GatewayEvent, IncomingFrame, JsonRpcRequest, ServerRequest,
 };
 use crate::screenshot;
 use crate::state::{Attachment, BackendEvent, ConnectionStatus, UiCommand};
@@ -82,7 +81,9 @@ enum PendingRpc {
     HermesConfigSet {
         key: String,
     },
-    ModelOptions,
+    ModelOptions {
+        owner: Option<crate::desktop_api::Api>,
+    },
     CommandsCatalog,
     SessionCompress {
         session_id: String,
@@ -539,6 +540,9 @@ where
     let mut verified = false;
     let verify_deadline = tokio::time::sleep(Duration::from_secs(8));
     tokio::pin!(verify_deadline);
+    let model_deadline = tokio::time::sleep(Duration::from_secs(15));
+    tokio::pin!(model_deadline);
+    let mut model_request = Some(next_id("models"));
 
     let send_rpc = |mut req: JsonRpcRequest,
                     kind: PendingRpc,
@@ -568,8 +572,10 @@ where
         &out_tx,
     );
     send_rpc(
-        build_model_options(&next_id("models")),
-        PendingRpc::ModelOptions,
+        build_model_options(model_request.as_deref().unwrap()),
+        PendingRpc::ModelOptions {
+            owner: desktop.clone(),
+        },
         &mut pending,
         &out_tx,
     );
@@ -621,6 +627,15 @@ where
                 pending.retain(|_, rpc| !matches!(rpc, PendingRpc::Desktop(reply) if reply.is_closed()));
                 send_rpc(build_ping(&next_id("ping")), PendingRpc::Ping, &mut pending, &out_tx);
             }
+            _ = &mut model_deadline, if model_request.is_some() => {
+                if let Some(PendingRpc::ModelOptions { owner }) =
+                    model_request.take().and_then(|id| pending.remove(&id))
+                {
+                    let _ = ev_tx.send(BackendEvent::ModelCatalogue {
+                        owner, state: crate::state::ModelCatalogue::Failed,
+                    }).await;
+                }
+            }
             _ = &mut verify_deadline, if !verified => {
                 tracing::warn!("Hermes RPC verification timed out");
                 let _ = ev_tx
@@ -638,6 +653,11 @@ where
                             eprintln!("[WS <-] {} bytes", s.len());
                         }
                         for frame in parse_connection_frames(s, &mut generations) {
+                            if let IncomingFrame::Response { id, .. } = &frame {
+                                if model_request.as_ref() == Some(id) {
+                                    model_request = None;
+                                }
+                            }
                             handle_incoming_frame(
                                 frame,
                                 &mut pending,
@@ -808,11 +828,21 @@ where
                                 );
                             }
                             UiCommand::FetchModels => {
+                                // Preferences already has an explicit refresh path;
+                                // opening/searching the composer picker never adds one.
+                                if let Some(stale) = model_request.take() {
+                                    pending.remove(&stale);
+                                }
+                                let id = next_id("models");
                                 send_rpc(
-                                    build_model_options(&next_id("models")),
-                                    PendingRpc::ModelOptions,
+                                    build_model_options(&id),
+                                    PendingRpc::ModelOptions { owner: desktop.clone() },
                                     &mut pending,
                                     &out_tx,
+                                );
+                                model_request = Some(id);
+                                model_deadline.as_mut().reset(
+                                    tokio::time::Instant::now() + Duration::from_secs(15)
                                 );
                             }
                             UiCommand::FetchHermesConfig => {
@@ -1172,6 +1202,14 @@ async fn handle_incoming_frame(
                             .await;
                     }
                     PendingRpc::Ping | PendingRpc::Capabilities => {}
+                    PendingRpc::ModelOptions { owner } => {
+                        let _ = ev_tx
+                            .send(BackendEvent::ModelCatalogue {
+                                owner,
+                                state: crate::state::ModelCatalogue::Failed,
+                            })
+                            .await;
+                    }
                     PendingRpc::SessionCreate {
                         for_spotlight: true,
                         ..
@@ -1477,22 +1515,14 @@ async fn handle_incoming_frame(
                         })
                         .await;
                 }
-                PendingRpc::ModelOptions => {
-                    let (current_model, models) = parse_model_options(&val);
-                    let _ = ev_tx
-                        .send(BackendEvent::ModelsLoaded {
-                            current_model,
-                            models,
+                PendingRpc::ModelOptions { owner } => {
+                    let state = crate::protocol::model_picker::catalogue(&val)
+                        .map(|catalogue| {
+                            crate::state::ModelCatalogue::Ready(std::sync::Arc::new(catalogue))
                         })
-                        .await;
-                    let (current_provider, current_model_full, providers) =
-                        parse_model_options_full(&val);
+                        .unwrap_or(crate::state::ModelCatalogue::Failed);
                     let _ = ev_tx
-                        .send(BackendEvent::ProvidersLoaded {
-                            current_provider,
-                            current_model: current_model_full,
-                            providers,
-                        })
+                        .send(BackendEvent::ModelCatalogue { owner, state })
                         .await;
                 }
                 PendingRpc::CommandsCatalog => {

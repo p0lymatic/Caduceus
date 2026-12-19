@@ -65,6 +65,7 @@ impl MainWindow {
         self.inner.opening_serial.set(selection);
         self.inner.opening.set(Some(selection));
         self.refresh_saved_history();
+        self.refresh_model_selector();
         let st = self.state().borrow();
         let name = st
             .sessions
@@ -101,6 +102,7 @@ impl MainWindow {
         }
         self.inner.opening_banner.set_revealed(false);
         self.refresh_saved_history();
+        self.refresh_model_selector();
         self.inner.input_view.set_editable(true);
         self.inner.add_menu_btn.set_sensitive(true);
         self.refresh_workspace();
@@ -122,16 +124,6 @@ impl MainWindow {
         if let Some(lid) = cached {
             self.cancel_opening();
             self.state().borrow_mut().main_session_id = Some(lid.clone());
-            let mut s = self.state().borrow_mut();
-            if let Some(info) = s.live_sessions.get(&lid).map(|s| s.info.clone()) {
-                if let Some(model) = info["model"].as_str() {
-                    s.current_model = model.into()
-                }
-                if let Some(provider) = info["provider"].as_str() {
-                    s.current_provider = provider.into()
-                }
-            }
-            drop(s);
             self.refresh_chat();
             self.refresh_model_selector();
         } else {

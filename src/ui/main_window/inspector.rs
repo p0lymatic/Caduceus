@@ -236,11 +236,9 @@ impl Inspector {
         self.title.set_label(Self::label(l));
         self.close
             .set_tooltip_text(Some(l.t("Закрыть", "Close", "Schließen")));
-        self.model.set_text(if st.current_model.is_empty() {
-            model
-        } else {
-            &st.current_model
-        });
+        let (_, selected) = st.chat_model();
+        self.model
+            .set_text(if selected.is_empty() { model } else { selected });
         self.cwd.set_text(&workspace.0);
         self.cwd.set_visible(!workspace.0.is_empty());
         let context = session.map(|s| &s.context_usage);

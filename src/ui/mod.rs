@@ -14,7 +14,7 @@ mod wordmark;
 
 use crate::state::{
     AgentStatus, AppState, BackendEvent, CaptureTarget, ChatMessage, ConnectionStatus, MessageRole,
-    SavedIdentity, SessionState, StreamLoss, UiCommand,
+    ModelCatalogue, SavedIdentity, SessionState, StreamLoss, UiCommand,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -41,11 +41,32 @@ pub fn handle_backend_event(
         }
         BackendEvent::SessionsChanged => main_win.reload_history(),
         BackendEvent::SessionInfo { session_id, data } => {
+            let holds_projection = main_win.has_local_model_pick(&session_id);
             let mut st = state.borrow_mut();
             let current = st.main_session_id.as_deref() == Some(&session_id);
+            let foreign_profile = current
+                && data["profile_name"].as_str().is_some_and(|p| {
+                    let active = st.config.active_instance();
+                    p != if active.profile.is_empty() {
+                        "default"
+                    } else {
+                        active.profile.as_str()
+                    }
+                });
             let Some(sess) = st.live_sessions.get_mut(&session_id) else {
                 return;
             };
+            let canonical = sess.info["desktop_protocol"] == "hermes-gateway-v1"
+                || data["desktop_protocol"] == "hermes-gateway-v1";
+            if foreign_profile
+                || (canonical
+                    && data["revision"]
+                        .as_u64()
+                        .zip(sess.info["revision"].as_u64())
+                        .is_some_and(|(new, current)| new < current))
+            {
+                return;
+            }
             let mut changed = false;
             if let Some(n) = data["execution_generation"].as_u64() {
                 if n < sess.execution_generation {
@@ -57,24 +78,36 @@ pub fn handle_backend_event(
                 sess.title = title.into()
             }
             changed |= sess.restore_prompts(&data);
+            // The canonical owner may publish session.info before replying
+            // to our picker. Keep its non-model fences, but let the exact
+            // correlated receipt confirm our current projection.
+            let keep_model = holds_projection
+                || (data["operation"] == "model" && data.get("status").is_some())
+                || (canonical
+                    && sess.info["revision"].is_u64()
+                    && (data["revision"].as_u64().is_none()
+                        || data["execution_generation"].as_u64().is_none()));
+            if !keep_model
+                && data.get("model").is_some()
+                && data.get("provider").is_none()
+                && data["model"] != sess.info["model"]
+            {
+                if let Some(info) = sess.info.as_object_mut() {
+                    info.remove("provider");
+                }
+            }
             if let Some(fields) = data.as_object() {
                 for (k, v) in fields {
-                    if !matches!(k.as_str(), "prompts" | "open_requests") {
+                    if !matches!(k.as_str(), "prompts" | "open_requests")
+                        && !(keep_model && matches!(k.as_str(), "model" | "provider"))
+                    {
                         sess.info[k] = v.clone()
                     }
                 }
             }
             let spot = st.spotlight_session_id.as_deref() == Some(&session_id);
-            if current {
-                if let Some(model) = data["model"].as_str().filter(|s| !s.is_empty()) {
-                    st.current_model = model.into()
-                }
-                if let Some(provider) = data["provider"].as_str().filter(|s| !s.is_empty()) {
-                    st.current_provider = provider.into()
-                }
-                if data.get("tools").is_some() {
-                    st.agent_tools = crate::protocol::parse_tools_map(data.get("tools"));
-                }
+            if current && data.get("tools").is_some() {
+                st.agent_tools = crate::protocol::parse_tools_map(data.get("tools"));
             }
             drop(st);
             if changed && spot {
@@ -110,7 +143,18 @@ pub fn handle_backend_event(
             main_win.refresh_agents_count();
         }
         BackendEvent::DesktopApi(api) => {
-            state.borrow_mut().desktop_api = Some(api);
+            {
+                let mut st = state.borrow_mut();
+                if st
+                    .desktop_api
+                    .as_ref()
+                    .is_none_or(|old| !old.same_connection(&api) || old.profile != api.profile)
+                {
+                    st.model_catalogue = ModelCatalogue::Loading;
+                }
+                st.desktop_api = Some(api);
+            }
+            main_win.refresh_model_selector();
             main_win.refresh_workspace();
             main_win.refresh_saved_history();
         }
@@ -125,6 +169,7 @@ pub fn handle_backend_event(
                     // most recent session again.
                     st.auto_resume_attempted = false;
                     st.desktop_api = None;
+                    st.model_catalogue = ModelCatalogue::Loading;
                     st.rosters.clear();
                     for session in st.live_sessions.values_mut() {
                         if lost_link && session.saved_identity.is_some() {
@@ -147,7 +192,6 @@ pub fn handle_backend_event(
             if connected {
                 // Slash popup + model/provider menus are fed by Hermes.
                 let _ = ui_tx.send_blocking(UiCommand::FetchCommandsCatalog);
-                let _ = ui_tx.send_blocking(UiCommand::FetchModels);
             }
         }
         BackendEvent::ConnectionNote(note) => {
@@ -620,37 +664,34 @@ pub fn handle_backend_event(
             main_win.refresh_connection();
             main_win.refresh_welcome_icons();
         }
-        BackendEvent::ModelsLoaded {
-            current_model,
-            models,
+        BackendEvent::ModelCatalogue {
+            owner,
+            state: catalogue,
         } => {
             {
                 let mut st = state.borrow_mut();
-                if !current_model.is_empty() {
-                    st.current_model = current_model;
+                let active = st.config.active_instance();
+                let profile = if active.profile.is_empty() {
+                    "default"
+                } else {
+                    active.profile.as_str()
+                };
+                if active.kind != crate::config::AgentKind::Hermes
+                    || !owner.as_ref().is_some_and(|owner| {
+                        owner.profile == profile
+                            && owner.is_active()
+                            && st.desktop_api.as_ref().is_some_and(|api| {
+                                api.same_connection(owner) && api.profile == owner.profile
+                            })
+                    })
+                {
+                    return;
                 }
-                if !models.is_empty() {
-                    st.available_models = models;
+                if let ModelCatalogue::Ready(value) = &catalogue {
+                    st.current_model.clone_from(&value.preferred.model);
+                    st.current_provider.clone_from(&value.preferred.provider);
                 }
-            }
-            main_win.refresh_model_selector();
-        }
-        BackendEvent::ProvidersLoaded {
-            current_provider,
-            current_model,
-            providers,
-        } => {
-            {
-                let mut st = state.borrow_mut();
-                if !current_provider.is_empty() {
-                    st.current_provider = current_provider;
-                }
-                if !current_model.is_empty() {
-                    st.current_model = current_model;
-                }
-                if !providers.is_empty() {
-                    st.available_providers = providers;
-                }
+                st.model_catalogue = catalogue;
             }
             main_win.refresh_model_selector();
         }

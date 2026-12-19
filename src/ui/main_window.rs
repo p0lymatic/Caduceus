@@ -2,6 +2,7 @@
 mod composer_tests;
 mod inspector;
 mod message_actions;
+mod model_picker;
 mod saved_history;
 mod session_menu;
 mod sidebar;
@@ -61,6 +62,7 @@ struct MainWindowInner {
     opening: std::cell::Cell<Option<u64>>,
     opening_banner: adw::Banner,
     saved_history: saved_history::Strip,
+    model_picker: model_picker::Picker,
     draft_key: RefCell<Option<DraftKey>>,
     drafts: RefCell<HashMap<DraftKey, Draft>>,
     state: Rc<RefCell<AppState>>,
@@ -761,6 +763,7 @@ impl MainWindow {
             opening: Default::default(),
             opening_banner,
             saved_history,
+            model_picker: Default::default(),
             draft_key: RefCell::new(None),
             drafts: RefCell::new(HashMap::new()),
             state: state.clone(),
@@ -989,6 +992,9 @@ impl MainWindow {
             if key != gdk::Key::Escape || m.window.visible_dialog().is_some() {
                 return glib::Propagation::Proceed;
             }
+            if m.close_model_popover() {
+                return glib::Propagation::Stop;
+            }
             if m.inner.search_toggle_btn.is_active()
                 && m.inner.shell.shows_sidebar()
                 && gtk4::prelude::GtkWindowExt::focus(&m.window).is_some_and(|w| {
@@ -1071,6 +1077,7 @@ impl MainWindow {
         });
 
         mw.inner.saved_history.bind(&mw);
+        mw.inner.model_picker.bind(&mw);
         mw.connect_signals(
             &new_session_btn,
             &skills_btn,
@@ -1219,16 +1226,29 @@ impl MainWindow {
     }
 
     pub fn refresh_model_selector(&self) {
+        self.refresh_model_picker();
         let st = self.inner.state.borrow();
         let lang = resolve_lang(&st.config.language);
-        let label = if st.current_model.trim().is_empty() {
-            tr(lang, "model").to_string()
+        let (provider, model) = st.chat_model();
+        let label = if model.is_empty() {
+            tr(lang, "model")
         } else {
-            st.current_model.clone()
+            model
         };
-        self.inner.model_lbl.set_label(&label);
-        self.inner.status.model_label.set_label(&label);
-        self.inner.status.model.set_tooltip_text(Some(&label));
+        let details = if provider.is_empty() || model.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{provider} · {model}")
+        };
+        let tooltip = if self.model_pick_pending() {
+            format!("{details}\n{}", model_picker::pending_text(lang))
+        } else {
+            format!("{} · {details}", tr(lang, "select_model"))
+        };
+        self.inner.model_lbl.set_label(label);
+        self.inner.status.model_label.set_label(label);
+        self.inner.model_btn.set_tooltip_text(Some(&tooltip));
+        self.inner.status.model.set_tooltip_text(Some(&tooltip));
     }
 
     pub(super) fn lang(&self) -> crate::i18n::ResolvedLang {
@@ -1969,7 +1989,7 @@ impl MainWindow {
             return;
         }
 
-        if !has_input {
+        if !has_input || self.model_pick_pending() {
             return;
         }
 
@@ -2037,6 +2057,7 @@ impl MainWindow {
     }
 
     pub fn refresh_connection(&self) {
+        self.refresh_model_selector();
         self.refresh_saved_history();
         self.refresh_workspace();
         let st = self.inner.state.borrow();
@@ -2732,12 +2753,16 @@ impl MainWindow {
             self.inner.send_btn.set_sensitive(true);
         } else {
             self.inner.send_btn.set_icon_name("go-next-symbolic");
-            self.inner.send_btn.set_tooltip_text(Some(tr(lang, "send")));
+            let picking = self.model_pick_pending();
+            self.inner.send_btn.set_tooltip_text(Some(if picking {
+                model_picker::pending_text(lang)
+            } else {
+                tr(lang, "send")
+            }));
             self.inner.send_btn.remove_css_class("destructive-action");
             self.inner.send_btn.add_css_class("suggested-action");
-            // An empty composer has nothing to send: dim the button
-            // instead of offering a dead primary action.
-            self.inner.send_btn.set_sensitive(has_input);
+            // Keep the draft and wait for an explicitly selected route.
+            self.inner.send_btn.set_sensitive(has_input && !picking);
         }
     }
 
@@ -2847,6 +2872,7 @@ impl MainWindow {
     }
 
     pub fn refresh_chat(&self) {
+        self.refresh_model_selector();
         self.refresh_saved_history();
         self.refresh_agents_count();
         self.sync_draft();
@@ -3150,12 +3176,11 @@ impl MainWindow {
                     }
                 })
                 .unwrap_or_else(|| format!("{}: 0%", tr(lang, "context_label")));
-            let model = if st.current_provider.is_empty() {
-                st.current_model.clone()
-            } else if st.current_model.is_empty() {
-                st.current_provider.clone()
-            } else {
-                format!("{} / {}", st.current_provider, st.current_model)
+            let (provider, model) = st.chat_model();
+            let model = match (provider, model) {
+                ("", model) => model.to_owned(),
+                (p, "") => p.to_owned(),
+                (p, m) => format!("{p} / {m}"),
             };
             (usage, model, st.main_session_id.clone())
         };
@@ -3549,245 +3574,6 @@ impl MainWindow {
             }),
         ));
 
-        pop.set_child(Some(&vbox));
-        pop.popup();
-    }
-
-    fn open_model_popover(&self, anchor: &gtk4::Button) {
-        let pop = gtk4::Popover::new();
-        pop.set_parent(anchor);
-
-        let vbox = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(6)
-            .margin_start(8)
-            .margin_end(8)
-            .margin_top(8)
-            .margin_bottom(8)
-            .width_request(300)
-            .build();
-
-        let lang = resolve_lang(&self.inner.state.borrow().config.language);
-        let search = gtk4::SearchEntry::builder()
-            .placeholder_text(tr(lang, "search_placeholder"))
-            .build();
-        vbox.append(&search);
-
-        let list_box = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(2)
-            .build();
-        let scroll = gtk4::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk4::PolicyType::Never)
-            .vscrollbar_policy(gtk4::PolicyType::Automatic)
-            .max_content_height(280)
-            .propagate_natural_height(true)
-            .child(&list_box)
-            .build();
-        vbox.append(&scroll);
-
-        let render_models = {
-            let state = self.inner.state.clone();
-            let ui_tx = self.inner.ui_tx.clone();
-            let pop_r = pop.clone();
-            let list_box = list_box.clone();
-            let search = search.clone();
-            let mw = self.clone();
-            Rc::new(move || {
-                while let Some(c) = list_box.first_child() {
-                    list_box.remove(&c);
-                }
-                let q = search.text().trim().to_lowercase();
-                let (cur, models, cur_provider, providers) = {
-                    let st = state.borrow();
-                    (
-                        st.current_model.clone(),
-                        st.available_models.clone(),
-                        st.current_provider.clone(),
-                        st.available_providers.clone(),
-                    )
-                };
-
-                let make_row = |label_text: &str,
-                                sub: Option<&str>,
-                                selected: bool,
-                                dim: bool,
-                                on_click: Rc<dyn Fn()>|
-                 -> gtk4::Button {
-                    let row_box = gtk4::Box::builder()
-                        .orientation(gtk4::Orientation::Horizontal)
-                        .spacing(8)
-                        .build();
-                    let mut lbl_b = gtk4::Label::builder()
-                        .label(label_text)
-                        .xalign(0.0)
-                        .hexpand(true)
-                        .ellipsize(gtk4::pango::EllipsizeMode::End);
-                    if dim {
-                        lbl_b = lbl_b.css_classes(["dim-label"]);
-                    }
-                    let lbl = lbl_b.build();
-                    row_box.append(&lbl);
-                    if let Some(sub) = sub {
-                        if !sub.is_empty() {
-                            row_box.append(
-                                &gtk4::Label::builder()
-                                    .label(sub)
-                                    .css_classes(["dim-label", "caption"])
-                                    .build(),
-                            );
-                        }
-                    }
-                    if selected {
-                        row_box.append(&gtk4::Image::from_icon_name("object-select-symbolic"));
-                    }
-                    let btn = gtk4::Button::builder()
-                        .child(&row_box)
-                        .css_classes(["flat"])
-                        .build();
-                    btn.connect_clicked(move |_| on_click());
-                    btn
-                };
-
-                // Provider section (from Hermes model.options providers).
-                if !providers.is_empty() {
-                    list_box.append(
-                        &gtk4::Label::builder()
-                            .label(tr(lang, "provider"))
-                            .xalign(0.0)
-                            .margin_top(4)
-                            .margin_bottom(2)
-                            .css_classes(["dim-label", "caption"])
-                            .build(),
-                    );
-                    for prov in &providers {
-                        if !q.is_empty()
-                            && !prov.name.to_lowercase().contains(&q)
-                            && !prov.slug.to_lowercase().contains(&q)
-                        {
-                            continue;
-                        }
-                        let slug = prov.slug.clone();
-                        let name = prov.name.clone();
-                        let is_cur = slug == cur_provider;
-                        let sub = if prov.authenticated {
-                            String::new()
-                        } else {
-                            tr(lang, "no_key").to_string()
-                        };
-                        let pop_c = pop_r.clone();
-                        let tx_c = ui_tx.clone();
-                        let st_c = state.clone();
-                        let mw_c = mw.clone();
-                        let slug_c = slug.clone();
-                        list_box.append(&make_row(
-                            &name,
-                            Some(&sub),
-                            is_cur,
-                            !prov.authenticated,
-                            Rc::new(move || {
-                                pop_c.popdown();
-                                st_c.borrow_mut().current_provider = slug_c.clone();
-                                mw_c.refresh_model_selector();
-                                let _ = tx_c.send_blocking(UiCommand::SetHermesConfig {
-                                    key: "provider".to_string(),
-                                    value: serde_json::json!(slug_c),
-                                });
-                                let _ = tx_c.send_blocking(UiCommand::FetchModels);
-                            }),
-                        ));
-                    }
-                    list_box.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
-                }
-
-                // Models, grouped by provider when Hermes provided groups.
-                let group_models = |models_in: &[String],
-                                    provider_slug: &str,
-                                    provider_name: &str,
-                                    list_box: &gtk4::Box| {
-                    let mut any = false;
-                    for m in models_in {
-                        if !q.is_empty()
-                            && !m.to_lowercase().contains(&q)
-                            && !provider_name.to_lowercase().contains(&q)
-                        {
-                            continue;
-                        }
-                        if !any {
-                            list_box.append(
-                                &gtk4::Label::builder()
-                                    .label(provider_name)
-                                    .xalign(0.0)
-                                    .margin_top(6)
-                                    .margin_bottom(2)
-                                    .css_classes(["dim-label", "caption"])
-                                    .build(),
-                            );
-                            any = true;
-                        }
-                        let pop_c = pop_r.clone();
-                        let tx_c = ui_tx.clone();
-                        let st_c = state.clone();
-                        let mw_c = mw.clone();
-                        let m_c = m.clone();
-                        let slug_c = provider_slug.to_string();
-                        list_box.append(&make_row(
-                            m,
-                            None,
-                            *m == cur,
-                            false,
-                            Rc::new(move || {
-                                pop_c.popdown();
-                                {
-                                    let mut st = st_c.borrow_mut();
-                                    st.current_model = m_c.clone();
-                                    if !slug_c.is_empty() {
-                                        st.current_provider = slug_c.clone();
-                                    }
-                                }
-                                mw_c.refresh_model_selector();
-                                if !slug_c.is_empty() {
-                                    let _ = tx_c.send_blocking(UiCommand::SetHermesConfig {
-                                        key: "provider".to_string(),
-                                        value: serde_json::json!(slug_c),
-                                    });
-                                }
-                                let _ = tx_c.send_blocking(UiCommand::SetHermesConfig {
-                                    key: "model".to_string(),
-                                    value: serde_json::json!(m_c),
-                                });
-                            }),
-                        ));
-                    }
-                };
-
-                if !providers.is_empty() && providers.iter().any(|pr| !pr.models.is_empty()) {
-                    for prov in &providers {
-                        group_models(&prov.models, &prov.slug, &prov.name, &list_box);
-                    }
-                    // Models outside any provider group (defensive merge).
-                    let grouped: std::collections::HashSet<&str> = providers
-                        .iter()
-                        .flat_map(|pr| pr.models.iter().map(|m| m.as_str()))
-                        .collect();
-                    let rest: Vec<String> = models
-                        .into_iter()
-                        .filter(|m| !grouped.contains(m.as_str()))
-                        .collect();
-                    if !rest.is_empty() {
-                        group_models(&rest, "", tr(lang, "models"), &list_box);
-                    }
-                } else {
-                    group_models(&models, "", tr(lang, "models"), &list_box);
-                }
-            })
-        };
-
-        let rm = render_models.clone();
-        search.connect_search_changed(move |_| rm());
-
-        render_models();
-        let _ = self.inner.ui_tx.send_blocking(UiCommand::FetchModels);
         pop.set_child(Some(&vbox));
         pop.popup();
     }

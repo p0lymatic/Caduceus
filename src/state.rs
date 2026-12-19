@@ -126,14 +126,25 @@ pub struct ChatMessage {
     pub is_streaming: bool,
 }
 
-#[derive(Debug, Clone)]
-pub struct ProviderOption {
-    pub slug: String,
-    pub name: String,
-    pub models: Vec<String>,
-    pub is_current: bool,
-    pub authenticated: bool,
+#[derive(Clone, Debug, Default)]
+pub enum ModelCatalogue {
+    #[default]
+    Loading,
+    Ready(std::sync::Arc<crate::protocol::model_picker::Catalogue>),
+    Failed,
 }
+
+impl PartialEq for ModelCatalogue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Loading, Self::Loading) | (Self::Failed, Self::Failed) => true,
+            (Self::Ready(a), Self::Ready(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ModelCatalogue {}
 
 #[derive(Debug, Clone)]
 pub struct SlashCommand {
@@ -383,14 +394,9 @@ pub enum BackendEvent {
         ok: bool,
         message: String,
     },
-    ModelsLoaded {
-        current_model: String,
-        models: Vec<String>,
-    },
-    ProvidersLoaded {
-        current_provider: String,
-        current_model: String,
-        providers: Vec<ProviderOption>,
+    ModelCatalogue {
+        owner: Option<crate::desktop_api::Api>,
+        state: ModelCatalogue,
     },
     CommandsCatalogLoaded(Vec<SlashCommand>),
     SlashOutput {
@@ -464,9 +470,8 @@ pub struct AppState {
     pub skill_search_results: Vec<SkillSearchHit>,
     pub hermes_remote_config: serde_json::Value,
     pub current_model: String,
-    pub available_models: Vec<String>,
+    pub model_catalogue: ModelCatalogue,
     pub current_provider: String,
-    pub available_providers: Vec<ProviderOption>,
     pub slash_commands: Vec<SlashCommand>,
     pub mcp_servers: Vec<McpServerRow>,
     pub plugins: Vec<PluginRow>,
@@ -478,6 +483,28 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// The connection-wide catalogue can describe a draft's default. It
+    /// doesn't say what a different or already-open chat is actually using.
+    pub fn model_for(&self, session: Option<&str>) -> (&str, &str) {
+        use crate::protocol::model_picker::safe_id;
+        match session {
+            None => (&self.current_provider, &self.current_model),
+            Some(id) => {
+                let info = self.live_sessions.get(id).map(|s| &s.info);
+                let field = |key| {
+                    info.and_then(|v| v[key].as_str())
+                        .filter(|s| safe_id(s))
+                        .unwrap_or_default()
+                };
+                (field("provider"), field("model"))
+            }
+        }
+    }
+
+    pub fn chat_model(&self) -> (&str, &str) {
+        self.model_for(self.main_session_id.as_deref())
+    }
+
     pub fn new(config: Config) -> Self {
         Self {
             config,
@@ -493,9 +520,8 @@ impl AppState {
             skill_search_results: Vec::new(),
             hermes_remote_config: serde_json::Value::Null,
             current_model: String::new(),
-            available_models: Vec::new(),
+            model_catalogue: ModelCatalogue::Loading,
             current_provider: String::new(),
-            available_providers: Vec::new(),
             slash_commands: Vec::new(),
             mcp_servers: Vec::new(),
             plugins: Vec::new(),

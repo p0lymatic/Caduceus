@@ -1,11 +1,11 @@
 use crate::state::{
-    ChatMessage, ContextUsage, FrameOrder, McpServerRow, MessageRole, PluginRow, ProviderOption,
-    SessionSummary, SkillCategory, SkillSearchHit, SlashCommand, ToolCallItem, ToolRunScope,
-    ToolUpdate, TurnStamp,
+    ChatMessage, ContextUsage, FrameOrder, McpServerRow, MessageRole, PluginRow, SessionSummary,
+    SkillCategory, SkillSearchHit, SlashCommand, ToolCallItem, ToolRunScope, ToolUpdate, TurnStamp,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub mod model_picker;
 mod tool_status;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -973,123 +973,8 @@ pub fn parse_tools_map(val: Option<&Value>) -> Vec<(String, Vec<String>)> {
     out
 }
 
-pub fn parse_model_options(val: &Value) -> (String, Vec<String>) {
-    let current = val
-        .get("current")
-        .or_else(|| val.get("current_model"))
-        .or_else(|| val.get("model"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    let mut models: Vec<String> = Vec::new();
-    let mut push_unique = |m: &str| {
-        let trimmed = m.trim();
-        if !trimmed.is_empty() && !models.iter().any(|x| x == trimmed) {
-            models.push(trimmed.to_string());
-        }
-    };
-
-    if !current.is_empty() {
-        push_unique(&current);
-    }
-
-    if let Some(providers) = val.get("providers").and_then(|v| v.as_array()) {
-        for p in providers {
-            if let Some(feat) = p.get("featured_models").and_then(|v| v.as_array()) {
-                for m in feat {
-                    if let Some(s) = m.as_str() {
-                        push_unique(s);
-                    }
-                }
-            }
-            if let Some(arr) = p.get("models").and_then(|v| v.as_array()) {
-                for m in arr.iter().take(40) {
-                    if let Some(s) = m.as_str() {
-                        push_unique(s);
-                    }
-                }
-            }
-        }
-    }
-
-    (current, models)
-}
-
 pub fn build_model_options(id: &str) -> JsonRpcRequest {
     JsonRpcRequest::new(id, "model.options", json!({}))
-}
-
-pub fn parse_model_options_full(val: &Value) -> (String, String, Vec<ProviderOption>) {
-    let current_model = val
-        .get("model")
-        .or_else(|| val.get("current_model"))
-        .or_else(|| val.get("current"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let current_provider = val
-        .get("provider")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    let mut providers = Vec::new();
-    if let Some(arr) = val.get("providers").and_then(|v| v.as_array()) {
-        for p in arr {
-            let slug = p
-                .get("slug")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let name = p
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&slug)
-                .to_string();
-            if slug.is_empty() && name.is_empty() {
-                continue;
-            }
-            let is_current = p
-                .get("is_current")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let authenticated = p
-                .get("authenticated")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-
-            let mut models = Vec::new();
-            let mut push_unique = |m: &str| {
-                let t = m.trim();
-                if !t.is_empty() && !models.iter().any(|x| x == t) {
-                    models.push(t.to_string());
-                }
-            };
-            if let Some(feat) = p.get("featured_models").and_then(|v| v.as_array()) {
-                for m in feat {
-                    if let Some(s) = m.as_str() {
-                        push_unique(s);
-                    }
-                }
-            }
-            if let Some(all) = p.get("models").and_then(|v| v.as_array()) {
-                for m in all {
-                    if let Some(s) = m.as_str() {
-                        push_unique(s);
-                    }
-                }
-            }
-            providers.push(ProviderOption {
-                slug,
-                name,
-                models,
-                is_current,
-                authenticated,
-            });
-        }
-    }
-    (current_provider, current_model, providers)
 }
 
 pub fn build_session_compress(id: &str, session_id: &str) -> JsonRpcRequest {

@@ -583,3 +583,102 @@ async fn wire_tool_verdict_fences_and_stop_ack_remain_distinct() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn wire_model_catalogue_loads_once_and_failures_stay_scoped() {
+    use crate::state::ModelCatalogue;
+    use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+    let (a, b) = tokio::io::duplex(128 * 1024);
+    let sock = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+    let mut server = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+    let (cmd, rx) = async_channel::unbounded();
+    let (events, received) = async_channel::unbounded();
+    let (tx, rpc_rx) = mpsc::channel(16);
+    let api = Api::new("ws://127.0.0.1:9/api/ws", false, None, "demo", tx).unwrap();
+    let owner = api.clone();
+    let worker = tokio::spawn(async move {
+        handle_connection(
+            sock,
+            &mut Config::default(),
+            false,
+            &rx,
+            &events,
+            rpc_rx,
+            Some(owner),
+        )
+        .await
+    });
+    let mut routes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while routes.len() < 7 {
+            let frame = server.next().await.unwrap().unwrap();
+            let req: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            let method = req["method"].as_str().unwrap();
+            assert!(!matches!(method, "config.set" | "session.mutate" | "prompt.submit"));
+            routes.push(method.to_owned());
+            let response = if method == "model.options" {
+                assert_eq!(req["params"], json!({}));
+                json!({"jsonrpc":"2.0","id":req["id"],"error":{"code":-32014,"message":"synthetic unavailable"}})
+            } else {
+                json!({"jsonrpc":"2.0","id":req["id"],"result":{"sessions":[],"servers":[],"plugins":[]}})
+            };
+            server.send(Message::Text(response.to_string().into())).await.unwrap();
+        }
+    }).await.unwrap();
+    assert_eq!(routes.iter().filter(|x| *x == "model.options").count(), 1);
+    let next = || async {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match received.recv().await.unwrap() {
+                    BackendEvent::ModelCatalogue { owner, state } => break (owner.unwrap(), state),
+                    BackendEvent::BackendError { message, .. } => {
+                        panic!("a catalogue failure is not a turn error: {message}")
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap()
+    };
+    let (owner, state) = next().await;
+    assert!(owner.same_connection(&api));
+    assert_eq!(owner.profile, "demo");
+    assert!(matches!(state, ModelCatalogue::Failed));
+    // Preferences can already explicitly refresh; superseded inventory
+    // results never replace a newer read even if the old response arrives last.
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        cmd.send(UiCommand::FetchModels).await.unwrap();
+        let frame = tokio::time::timeout(Duration::from_secs(3), server.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let req: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+        assert_eq!(req["method"], "model.options");
+        ids.push(req["id"].clone());
+    }
+    for (id, model) in [(ids[1].clone(), "new"), (ids[0].clone(), "stale")] {
+        server
+            .send(Message::Text(
+                json!({"jsonrpc":"2.0","id":id,"result":{"model":model,"providers":[]}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+    }
+    let (_, state) = next().await;
+    let ModelCatalogue::Ready(cat) = state else {
+        panic!("expected a validated result")
+    };
+    assert_eq!(cat.preferred.model, "new");
+    assert!(cat.providers.is_empty());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), received.recv())
+            .await
+            .is_err()
+    );
+    worker.abort();
+}
