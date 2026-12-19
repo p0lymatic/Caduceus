@@ -9,7 +9,7 @@ documented workflows, not an Electron wrapper or a claim of full parity.
 | Area | Native workflow |
 | --- | --- |
 | Chat | Desktop and Classic shells share the original composer, attachments, drafts, model picker, streaming, thinking, tools, approvals and clarification cards. |
-| Navigation | Full-width status strip, responsive sidebars, workspace/project grouping, Ctrl+K, archive, search, pins and history. |
+| Navigation | Full-width status strip, responsive sidebars, workspace/project grouping, Ctrl+K, a loaded-message outline, archive, search, pins and history. |
 | Sessions | Codex/Claude/JSON imports with preview, durable row history, branches and revision-checked edits. |
 | Operations | Scheduled jobs, templates, run history, inbox, platform settings, pairing, webhooks, profiles, agents, logs, metrics and update checks. |
 | Spotlight | Seven presets in both themes; Ctrl+, or the leading icon opens the chooser and native design editor. Three-state local preview, named preset copies, rename/reset/delete, and TOML import/export; Apply changes the existing window without discarding the draft. |
@@ -64,7 +64,10 @@ the private session.
 | Code wrapping and its toggle state | `code_wrap_workflows` | Accessibility |
 | Long-code disclosure and Find skipping hidden lines | `code_fold_workflows` | Accessibility |
 | Start-of-loaded marker and reading position | `loaded_start_workflows` | Ordinary |
-| Local file drops, chooser and attachment feedback | `attachment_feedback_workflows` | Ordinary |
+| Loaded message outline, row navigation and focus | `chat_outline_workflows` | Ordinary |
+| Draft notice while connecting or offline | `composer_connection_workflows` | Ordinary |
+| Local file drops, multi-file chooser and attachment feedback | `attachment_feedback_workflows` | Ordinary |
+| Confirming or canceling removal of all draft attachments | `attachment_clear_workflows` | Ordinary |
 | Attachment-chip names and removal | `attachment_chip_workflows` | Accessibility |
 | Composer menu labels across locale changes | `composer_menu_localization_workflows` | Ordinary |
 | Model picker selection readout | `model_picker_selection_workflows` | Accessibility |
@@ -95,10 +98,14 @@ messages are never branch targets.
 The original native composer serves both shells. During a response an explicit
 Stop coexists with a text correction: the correction and slash-command protocols
 have no file argument, so unsent files stay with the chat draft. At most two file
-chips appear initially; a counted disclosure reaches every attachment. Offline
-submission does not clear a draft. The desktop sidebar filters the current list
-and keeps cross-history search separate. Its per-chat menu is reachable with
-Menu/Shift+F10 or the labeled row button. The current embedded page is marked.
+chips appear initially; a counted disclosure reaches every attachment. If
+there is text or an attachment in the draft, a note in the composer
+distinguishes connecting from offline and says the draft stays here. This
+describes the open draft, not disk persistence or automatic delivery.
+
+The desktop sidebar filters the current list and keeps cross-history search
+separate. Its per-chat menu is reachable with Menu/Shift+F10 or the labeled row
+button. The current embedded page is marked.
 
 At compact widths only one drawer covers chat. Header and footer overflow menus
 invoke the same actions as the wide controls. The private GTK suite checks
@@ -124,6 +131,18 @@ Use the arrows and Return to pick a row, or Escape to close without opening
 anything. The current chat simply closes the picker. A different chat opens
 through the usual selection workflow. Opening and filtering the picker
 do not contact the gateway. Drafts remain with their conversations.
+
+### Jumping to a user message
+
+In Desktop and Classic, choose **Messages in this chat** from the **Ctrl+K**
+command palette. The outline shows shortened first lines from up to 120
+already displayed user messages, in chat order. It does not show assistant
+replies or gateway notices, or fetch older messages.
+
+Opening the outline does not move the chat. Click a row or press Return on
+it to jump to that message; Escape closes the list without a jump. These
+actions leave the draft and its attachments alone. The outline does not
+cover an open Find panel; **Ctrl+F** still opens Find separately.
 
 ### Reusing a message in the current draft
 
@@ -232,9 +251,9 @@ even when the user has since returned to the original chat.
 
 ## Attaching files to a draft
 
-Drop one local file into the composer, or use **Files** to select several.
-The chooser takes at most eight files per confirmation and adds up to 32 MiB
-of new file data. Choosing more than eight adds none; otherwise readable files
+Drop one local file into the composer, or open **+ → Files** to select
+several. One chooser confirmation can add at most eight files and 32 MiB of
+new file data. Choosing more than eight adds none; otherwise readable files
 that fit are attached in chooser order, with one result for the whole selection.
 Files are not truncated to fit. This is a chooser limit, not a limit on the
 draft; the strip still starts out showing two chips.
@@ -246,9 +265,16 @@ The **+** menu follows language changes when it is reopened.
 Hover an attachment chip for its full filename. Its existing keyboard-focusable
 **Remove** button announces the full filename to assistive technology.
 
+With two staged attachments, use **Remove all attachments** beside the
+chips. With more than two, first expand the counted disclosure. The inline
+confirmation shows how many files would be removed. Choose **Cancel** to
+keep them, or **Remove all** to clear just this draft's attachments. Changing
+chats or changing the attachment list cancels the confirmation. The draft
+text, other drafts, and files on disk stay unchanged.
+
 The [scoped GTK checks](#scoped-gtk-checks) cover file selection and feedback,
-accessible chip names, and translated **+** menu labels. The menu-label
-check does not activate either item.
+confirmed removal, accessible chip names, and translated **+** menu labels.
+The menu-label check does not activate either item.
 
 ## First message in a new Hermes chat
 
