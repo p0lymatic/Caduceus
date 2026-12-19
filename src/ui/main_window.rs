@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod attachment_chip_tests;
 mod attachment_ingress;
 mod chat_find;
 #[cfg(test)]
@@ -64,6 +66,17 @@ struct Draft {
 use crate::desktop_api::first_submit::DraftOwner;
 
 type DraftKey = (DraftOwner, Option<String>);
+
+fn attachment_chip_labels(name: &str, lang: crate::i18n::ResolvedLang) -> (&str, String) {
+    // The local picker already stores a basename. Keep presentation
+    // path-free even if an attachment has a path-shaped display name.
+    let basename = std::path::Path::new(name)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or_else(|| lang.t("Файл", "File", "Datei"));
+    let action = lang.t("Убрать вложение", "Remove attachment", "Anhang entfernen");
+    (basename, format!("{action}: {basename}"))
+}
 
 fn draft_key_for(st: &AppState) -> DraftKey {
     let stored = st
@@ -1915,11 +1928,13 @@ impl MainWindow {
             .attachments_scroll
             .set_max_content_height(if expanded { 140 } else { 100 });
         for att in atts.iter().take(if expanded { count } else { 2 }) {
+            let (basename, remove_label) = attachment_chip_labels(&att.name, lang);
             let chip = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Horizontal)
                 .spacing(6)
                 .valign(gtk4::Align::Center)
                 .css_classes(["attachment-chip"])
+                .tooltip_text(basename)
                 .build();
 
             if att.is_image {
@@ -1937,7 +1952,7 @@ impl MainWindow {
             }
 
             let lbl = gtk4::Label::builder()
-                .label(&att.name)
+                .label(basename)
                 .max_width_chars(20)
                 .ellipsize(gtk4::pango::EllipsizeMode::Middle)
                 .css_classes(["attachment-name"])
@@ -1948,14 +1963,11 @@ impl MainWindow {
             rm_icon.set_pixel_size(12);
             let rm_btn = gtk4::Button::builder()
                 .child(&rm_icon)
-                .tooltip_text(format!(
-                    "{}: {}",
-                    lang.t("Убрать вложение", "Remove attachment", "Anhang entfernen"),
-                    att.name
-                ))
+                .tooltip_text(&remove_label)
                 .valign(gtk4::Align::Center)
                 .css_classes(["flat", "circular", "attachment-remove"])
                 .build();
+            rm_btn.update_property(&[gtk4::accessible::Property::Label(&remove_label)]);
             let mw_rm = self.clone();
             let att_id = att.id.clone();
             rm_btn.connect_clicked(move |_| {

@@ -192,11 +192,19 @@ draft; the strip still starts out showing two chips.
 A read failure does not alter text or existing attachments, or put a dropped
 path into the editor. Cancel is silent, and choosing or dropping files never
 uploads a file or sends a message. **Send** remains a separate action.
+Hover an attachment chip for its full filename. Its existing keyboard-focusable
+**Remove** button announces the full filename to assistive technology.
 
 The synthetic file and chooser check runs separately on the private display:
 
 ```sh
 bash scripts/test-desktop.sh cargo test --locked attachment_feedback_workflows -- --ignored --test-threads=1
+```
+
+The chip-label check uses GTK's private test accessibility context:
+
+```sh
+bash scripts/test-desktop.sh env GTK_A11Y=test cargo test --locked attachment_chip_workflows -- --ignored --test-threads=1
 ```
 
 ## First message in a new Hermes chat
