@@ -69,6 +69,7 @@ type Rows = Vec<(Choice, gtk4::Button)>;
 struct View {
     popover: gtk4::Popover,
     search: gtk4::SearchEntry,
+    selection: gtk4::Label,
     summary: gtk4::Label,
     list: gtk4::Box,
     rows: RefCell<Rows>,
@@ -195,7 +196,7 @@ impl MainWindow {
             return;
         };
         let draft = self.draft_model();
-        let (lang, selected, catalogue, mode) = {
+        let (lang, selected, catalogue, mode, readout) = {
             let st = self.state().borrow();
             let lang = resolve_lang(&st.config.language);
             let (provider, model) = st.chat_model();
@@ -231,8 +232,25 @@ impl MainWindow {
                 Some(draft) => draft.choice.clone().unwrap_or_default(),
                 None => selected,
             };
-            (lang, selected, st.model_catalogue.clone(), mode)
+            // A confirmed chat pair belongs to this exact configured
+            // route and socket. The existing row checkmark still uses its
+            // own projection; the readout never uses the catalogue fallback.
+            let confirmed = owner.as_ref().is_some_and(|o| {
+                o.api.is_first_route(
+                    &DraftOwner::from_config(&st.config),
+                    &active.ws_url,
+                    &active.auth_token,
+                )
+            });
+            let readout = selection_readout(
+                lang,
+                draft.as_ref(),
+                st.main_session_id.is_some(),
+                confirmed.then_some(&selected),
+            );
+            (lang, selected, st.model_catalogue.clone(), mode, readout)
         };
+        update_selection_readout(&view.selection, readout.as_deref());
         let query = view.search.text().trim().to_lowercase();
         let key = RenderKey {
             lang,
@@ -294,6 +312,16 @@ impl MainWindow {
             .build();
         search.add_css_class("model-picker-search");
         content.append(&search);
+        let selection = gtk4::Label::builder()
+            .css_classes(["caption", "model-picker-selection"])
+            .use_markup(false)
+            .xalign(0.)
+            .single_line_mode(true)
+            .ellipsize(gtk4::pango::EllipsizeMode::Middle)
+            .max_width_chars(32)
+            .visible(false)
+            .build();
+        content.append(&selection);
         let summary = note("");
         summary.add_css_class("model-picker-status");
         summary.set_visible(false);
@@ -310,6 +338,7 @@ impl MainWindow {
         let view = Rc::new(View {
             popover: popover.clone(),
             search: search.clone(),
+            selection,
             summary,
             list,
             rows: Default::default(),
@@ -844,6 +873,52 @@ impl MainWindow {
         self.refresh_model_selector();
         self.refresh_status_only();
     }
+}
+
+fn selection_readout(
+    l: Lang,
+    draft: Option<&DraftModel>,
+    has_chat: bool,
+    confirmed: Option<&Choice>,
+) -> Option<String> {
+    let pair = |choice: &Choice| format!("{} · {}", choice.provider, choice.model);
+    if let Some(draft) = draft {
+        let detail = draft
+            .choice
+            .as_ref()
+            .map(pair)
+            .unwrap_or_else(|| first_submit::model_default(l).into());
+        return Some(format!("{}: {detail}", first_submit::model_for_new_chat(l)));
+    }
+    if !has_chat {
+        return None;
+    }
+    let Some(choice) = confirmed.filter(|c| !c.provider.is_empty() && !c.model.is_empty()) else {
+        return Some(
+            l.t(
+                "Текущая модель не подтверждена",
+                "Current model not confirmed",
+                "Aktuelles Modell nicht bestätigt",
+            )
+            .into(),
+        );
+    };
+    let title = l.t("В этом чате", "Current chat", "In diesem Chat");
+    Some(format!("{title}: {}", pair(choice)))
+}
+
+fn update_selection_readout(label: &gtk4::Label, readout: Option<&str>) {
+    if label.text().as_str() == readout.unwrap_or_default() {
+        return;
+    }
+    label.set_label(readout.unwrap_or_default());
+    label.set_tooltip_text(readout);
+    if let Some(text) = readout {
+        label.update_property(&[gtk4::accessible::Property::Label(text)]);
+    } else {
+        label.reset_property(gtk4::AccessibleProperty::Label);
+    }
+    label.set_visible(readout.is_some());
 }
 
 fn note(text: &str) -> gtk4::Label {

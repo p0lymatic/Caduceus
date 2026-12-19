@@ -487,3 +487,375 @@ impl MainWindow {
         rt.shutdown_background();
     }
 }
+
+#[test]
+fn passive_caption_uses_only_a_complete_chat_pair_or_a_local_draft_plan() {
+    let choice = Choice {
+        provider: "two".into(),
+        model: "shared".into(),
+    };
+    let default = DraftModel {
+        serial: 1,
+        choice: None,
+        mode: DraftModelMode::Choose,
+    };
+    let manual = DraftModel {
+        choice: Some(choice.clone()),
+        ..default.clone()
+    };
+    let partial = Choice {
+        provider: "".into(),
+        model: "shared".into(),
+    };
+    for (l, live, unknown, planned, unset) in [
+        (
+            Lang::Ru,
+            "В этом чате: two · shared",
+            "Текущая модель не подтверждена",
+            "Для нового чата: two · shared",
+            "Для нового чата: По умолчанию в Hermes",
+        ),
+        (
+            Lang::En,
+            "Current chat: two · shared",
+            "Current model not confirmed",
+            "For new chat: two · shared",
+            "For new chat: Hermes default",
+        ),
+        (
+            Lang::De,
+            "In diesem Chat: two · shared",
+            "Aktuelles Modell nicht bestätigt",
+            "Für neuen Chat: two · shared",
+            "Für neuen Chat: Hermes-Standard",
+        ),
+    ] {
+        assert_eq!(
+            selection_readout(l, None, true, Some(&choice)).as_deref(),
+            Some(live)
+        );
+        assert_eq!(
+            selection_readout(l, None, true, Some(&partial)).as_deref(),
+            Some(unknown)
+        );
+        assert_eq!(
+            selection_readout(l, None, true, None).as_deref(),
+            Some(unknown)
+        );
+        assert!(selection_readout(l, None, false, Some(&choice)).is_none());
+        assert_eq!(
+            selection_readout(l, Some(&default), false, None).as_deref(),
+            Some(unset)
+        );
+        assert_eq!(
+            selection_readout(l, Some(&manual), false, None).as_deref(),
+            Some(planned)
+        );
+    }
+}
+
+fn readout_inventory(providers: Value) -> ModelCatalogue {
+    ModelCatalogue::Ready(Arc::new(
+        model_picker::catalogue(&json!({
+            "model":"profile-not-a-session", "provider":"preferred-only", "providers":providers,
+        }))
+        .unwrap(),
+    ))
+}
+
+fn check_readout(view: &View, text: &str) {
+    assert!(view.selection.is_mapped());
+    assert_eq!(view.selection.text().as_str(), text);
+    assert_eq!(view.selection.tooltip_text().as_deref(), Some(text));
+    assert!(gtk4::test_accessible_has_property(
+        &view.selection,
+        gtk4::AccessibleProperty::Label
+    ));
+    assert!(!view.selection.is_selectable() && !view.selection.is_focusable());
+    assert!(!view.selection.uses_markup());
+    let panel = view.popover.child().unwrap();
+    assert_eq!(
+        view.search.next_sibling().as_ref(),
+        Some(view.selection.upcast_ref())
+    );
+    assert!(view.selection.is_ancestor(&panel));
+}
+
+async fn check_readout_layout(view: &View, width: i32) {
+    let panel = view.popover.child().unwrap();
+    // Fresh popovers are mapped before the native surface allocates their
+    // labels. Check real bounds once both have a settled allocation.
+    wait_for(|| {
+        panel.width() > 0
+            && panel.width() <= width
+            && view.selection.compute_bounds(&panel).is_some_and(|bounds| {
+                bounds.width() > 0. && bounds.x() + bounds.width() <= panel.width() as f32 + 1.
+            })
+    })
+    .await;
+}
+
+async fn readout_layout(mw: &MainWindow, style: &str, locale: &str, width: i32) {
+    {
+        let mut st = mw.state().borrow_mut();
+        st.config.appearance.ui_style = style.into();
+        st.config.language = locale.into();
+    }
+    mw.window.set_default_size(width, 640);
+    mw.retranslate();
+    wait_for(|| (mw.window.width() - width).abs() <= 8).await;
+    settle().await;
+}
+
+async fn passive_readout(
+    mw: &MainWindow,
+    commands: &async_channel::Receiver<UiCommand>,
+    rpc: &mut tokio::sync::mpsc::Receiver<crate::desktop_api::Rpc>,
+) {
+    mw.inner.shell.set_show_sidebar(false);
+    mw.inner.chat_split.set_show_sidebar(false);
+    let picker = &mw.inner.model_picker;
+    let view = || picker.view.borrow().clone().unwrap();
+    let draft = mw.inner.input_view.buffer();
+    let resident = "Keep the local draft unchanged";
+    draft.set_text(resident);
+    let install = |data| {
+        mw.state().borrow_mut().model_catalogue = data;
+        mw.refresh_model_selector();
+    };
+    let search = |q: &str| {
+        let v = view();
+        v.search.set_text(q);
+        v.search.emit_by_name::<()>("search-changed", &[]);
+    };
+    for (style, locale, width, expected) in [
+        ("desktop", "ru", 410, "В этом чате: two · shared"),
+        ("classic", "de", 410, "In diesem Chat: two · shared"),
+        ("desktop", "en", 1100, "Current chat: two · shared"),
+        ("classic", "en", 1100, "Current chat: two · shared"),
+    ] {
+        readout_layout(mw, style, locale, width).await;
+        install(catalog());
+        assert!(mw.inner.model_btn.is_mapped());
+        mw.inner.model_btn.emit_clicked();
+        wait_for(|| {
+            picker
+                .view
+                .borrow()
+                .as_ref()
+                .is_some_and(|v| v.popover.is_mapped())
+        })
+        .await;
+        settle().await;
+        let v = view();
+        check_readout(&v, expected);
+        assert!(v.rows.borrow().iter().any(|(c, w)| {
+            c.provider == "two" && c.model == "shared" && w.has_css_class("model-picker-current")
+        }));
+        assert!(!v.rows.borrow().iter().any(|(c, w)| {
+            c.provider == "one" && c.model == "shared" && w.has_css_class("model-picker-current")
+        }));
+        search("First service");
+        assert_eq!(v.search.text(), "First service");
+        assert!(v
+            .rows
+            .borrow()
+            .iter()
+            .all(|(c, w)| c.provider == "one" && !w.has_css_class("model-picker-current")));
+        check_readout(&v, expected);
+        search("no matches in this catalogue");
+        assert!(v.rows.borrow().is_empty());
+        check_readout(&v, expected);
+        install(readout_inventory(json!([])));
+        assert!(v.rows.borrow().is_empty());
+        check_readout(&v, expected);
+        assert!(gtk4::prelude::GtkWindowExt::focus(&mw.window)
+            .is_some_and(|focus| focus == *v.search.upcast_ref::<gtk4::Widget>()
+                || focus.is_ancestor(&v.search)));
+        check_readout_layout(&v, width).await;
+        assert!(mw.close_model_popover());
+        wait_for(|| picker.view.borrow().is_none()).await;
+    }
+
+    // The pinned current pair is still present above an active 140-row cap.
+    let top: Vec<_> = (0..142).map(|i| format!("item-{i}")).collect();
+    install(readout_inventory(json!([
+        {"slug":"many","name":"Many models","authenticated":true,"models":top},
+        {"slug":"two","name":"Second service","authenticated":true,"models":["shared"]},
+    ])));
+    mw.inner.model_btn.emit_clicked();
+    wait_for(|| {
+        picker
+            .view
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.selection.is_mapped())
+    })
+    .await;
+    let v = view();
+    assert_eq!(v.rows.borrow().len(), 140);
+    assert!(v.rows.borrow().iter().all(|(c, _)| c.provider == "many"));
+    check_readout(&v, "Current chat: two · shared");
+    for (pending, message) in [
+        (ModelCatalogue::Loading, "Loading models…"),
+        (
+            ModelCatalogue::Failed,
+            "Could not load the model catalogue.",
+        ),
+    ] {
+        install(pending);
+        assert!(v.rows.borrow().is_empty() && label_in(&v.list, message));
+        check_readout(&v, "Current chat: two · shared");
+    }
+
+    {
+        let mut st = mw.state().borrow_mut();
+        st.live_sessions.get_mut(FIRST).unwrap().info = json!({
+            "desktop_protocol":"hermes-gateway-v1",
+            "profile_name":"default",
+            "source":"gui",
+            "model":"unsafely-unpaired",
+        });
+    }
+    mw.refresh_model_selector();
+    check_readout(&v, "Current model not confirmed");
+    assert_eq!(
+        draft.text(&draft.start_iter(), &draft.end_iter(), false),
+        resident
+    );
+
+    let model = format!("{} · literal <&>", "雪-UTF8-".repeat(38));
+    {
+        let mut st = mw.state().borrow_mut();
+        st.live_sessions.get_mut(FIRST).unwrap().info = info("two", &model, 4, 2);
+    }
+    mw.refresh_model_selector();
+    settle().await;
+    check_readout(&v, &format!("Current chat: two · {model}"));
+    check_readout_layout(&v, 1100).await;
+    assert!(v.selection.layout().is_ellipsized());
+    assert!(v
+        .selection
+        .tooltip_markup()
+        .unwrap()
+        .contains("&lt;&amp;&gt;"));
+
+    // A replacement for this session without the original socket proof
+    // must not retain an old caption even when its model strings are valid.
+    {
+        let mut st = mw.state().borrow_mut();
+        st.live_sessions.get_mut(FIRST).unwrap().model_connection = None;
+    }
+    mw.refresh_model_selector();
+    check_readout(&v, "Current model not confirmed");
+    assert!(mw.close_model_popover());
+    wait_for(|| picker.view.borrow().is_none()).await;
+
+    // Model selection here is a local plan for the first send, not a
+    // model.mutate or prompt action. Catalogue defaults are never echoed as
+    // a known current pair.
+    mw.start_local_new_chat();
+    draft.set_text("Separate provisional draft");
+    install(catalog());
+    mw.inner.model_btn.emit_clicked();
+    wait_for(|| {
+        picker
+            .view
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.selection.is_mapped())
+    })
+    .await;
+    let v = view();
+    check_readout(&v, "For new chat: Hermes default");
+    let choose = v
+        .rows
+        .borrow()
+        .iter()
+        .find(|(c, _)| c.provider == "two" && c.model == "shared")
+        .map(|(_, row)| row.clone())
+        .unwrap();
+    assert!(choose.is_sensitive());
+    choose.emit_clicked();
+    check_readout(&v, "For new chat: two · shared");
+    search("no matching draft model");
+    assert!(v.rows.borrow().is_empty());
+    check_readout(&v, "For new chat: two · shared");
+    assert_eq!(
+        draft.text(&draft.start_iter(), &draft.end_iter(), false),
+        "Separate provisional draft"
+    );
+    assert!(
+        rpc.try_recv().is_err() && commands.try_recv().is_err(),
+        "display and a local plan never call the gateway"
+    );
+    assert!(mw.close_model_popover());
+    wait_for(|| picker.view.borrow().is_none()).await;
+}
+
+#[test]
+#[ignore = "runs on a private Wayland display using scripts/test-desktop.sh env GTK_A11Y=test"]
+fn model_picker_selection_workflows() {
+    assert!(std::env::var("WAYLAND_DISPLAY")
+        .unwrap()
+        .starts_with("caduceus-qa-"));
+    assert_eq!(std::env::var("GTK_A11Y").as_deref(), Ok("test"));
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .application_id("poly.caduceus.passive-model-readout")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let cfg = crate::config::Config {
+        onboarding_completed: true,
+        language: "ru".into(),
+        ..Default::default()
+    };
+    crate::load_css(&cfg.appearance);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let (rpc, mut requests) = tokio::sync::mpsc::channel::<crate::desktop_api::Rpc>(8);
+    let api = {
+        let _entered = rt.enter();
+        // Port zero is an in-memory proof fixture, not a reachable network service.
+        Api::new(
+            "ws://127.0.0.1:0/api/ws",
+            false,
+            Some("fixture-only".into()),
+            "default",
+            rpc,
+        )
+        .unwrap()
+        .pin_first_route(&cfg)
+    };
+    assert!(api.note_gateway_ready(true));
+    let mut st = AppState::new(cfg);
+    st.connection = ConnectionStatus::Connected;
+    st.current_model = "profile-not-a-session".into();
+    st.current_provider = "preferred-only".into();
+    st.live_sessions.insert(
+        FIRST.into(),
+        crate::state::SessionState {
+            live_id: FIRST.into(),
+            stored_id: FIRST.into(),
+            model_connection: Some(api.model_connection_proof()),
+            info: info("two", "shared", 4, 2),
+            execution_generation: 2,
+            ..Default::default()
+        },
+    );
+    st.main_session_id = Some(FIRST.into());
+    st.desktop_api = Some(api);
+
+    let (tx, commands) = async_channel::unbounded();
+    let mw = MainWindow::new(&app, Rc::new(RefCell::new(st)), tx);
+    mw.window.set_default_size(410, 640);
+    mw.present();
+    glib::MainContext::default().block_on(async {
+        settle().await;
+        passive_readout(&mw, &commands, &mut requests).await;
+    });
+}

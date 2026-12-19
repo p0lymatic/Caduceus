@@ -242,6 +242,10 @@ The Desktop and Classic picker share the gateway's initial model catalogue,
 distinguish loading/empty/error/no matches and preserve the search while the
 catalogue arrives. Checkmarks use the active chat's provider and model together,
 not the profile's default. Opening and filtering do not refresh inventory.
+The passive line above the results shows the confirmed chat pair even when
+the catalogue is empty or the active row is filtered out or below the display
+limit. It uses no profile fallback for an unconfirmed chat. A new draft shows
+its planned pair or the Hermes default separately.
 
 A pick in an idle LOCAL chat confirmed on the current canonical Hermes
 connection reads that exact session's mutation fence, then makes at most one
@@ -269,6 +273,12 @@ routes never cause an upload, prompt, or automatic fallback. A slash-command
 draft requires resetting any manual plan before its verified, empty-chat
 bootstrap. This confirms only the new chat's launch policy, not provider
 authentication, a completed response or Hermes' eventual runtime routing.
+
+The isolated picker-label test uses a synthetic catalogue and no gateway:
+
+```sh
+bash scripts/test-desktop.sh env GTK_A11Y=test cargo test --locked model_picker_selection_workflows -- --ignored --test-threads=1
+```
 
 ## Workspace and Git review
 
