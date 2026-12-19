@@ -440,16 +440,33 @@ impl MainWindow {
         assert_eq!(keys().len(), 1);
         assert!(f.counter.text().ends_with('+'));
         search("late-visible-straße");
-        settle().await;
         assert_eq!(keys().len(), 1);
         let label = f.marked.borrow().as_ref().unwrap().upgrade().unwrap();
+        let painted_target = || {
+            let bounds = label.compute_bounds(&self.inner.messages_clamp)?;
+            let layout = label.layout();
+            let text = layout.text();
+            let after = text.find("LATE-VISIBLE-STRASSE")? + "LATE-VISIBLE-STRASSE".len() - 1;
+            let line = layout.index_to_pos(after as i32);
+            Some(
+                f64::from(bounds.y())
+                    + f64::from(label.layout_offsets().1)
+                    + f64::from(line.y()) / f64::from(gtk4::pango::SCALE),
+            )
+        };
+        let within_view = |y: f64| {
+            y - adjustment.value() >= -2. && y - adjustment.value() < adjustment.page_size()
+        };
+        // GTK may still be allocating this long label when the debounce
+        // expires. Observe the actual target instead of a fixed delay.
+        for _ in 0..45 {
+            glib::timeout_future(Duration::from_millis(25)).await;
+            if painted_target().is_some_and(|y| y > 200. && within_view(y)) {
+                break;
+            }
+        }
         let bounds = label.compute_bounds(&self.inner.messages_clamp).unwrap();
-        let layout = label.layout();
-        let byte = layout.text().find("LATE-VISIBLE-STRASSE").unwrap();
-        let line = layout.index_to_pos(byte as i32);
-        let target = f64::from(bounds.y())
-            + f64::from(label.layout_offsets().1)
-            + f64::from(line.y()) / f64::from(gtk4::pango::SCALE);
+        let target = painted_target().unwrap();
         let located = matching_line(&label, "late-visible-straße", ROW_BYTES)
             .unwrap()
             .0;

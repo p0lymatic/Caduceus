@@ -916,6 +916,11 @@ impl MainWindow {
         let serial = f.serial.get();
         let jump = f.jump.get().wrapping_add(1);
         f.jump.set(jump);
+        self.queue_chat_find_jump(hit, query, serial, jump, 4);
+    }
+
+    fn queue_chat_find_jump(&self, hit: Hit, query: String, serial: u64, jump: u64, retries: u8) {
+        let f = &self.inner.chat_find;
         if let Some(tick) = f.pending_jump.take() {
             tick.remove();
         }
@@ -967,10 +972,16 @@ impl MainWindow {
             else {
                 return;
             };
+            let retry = || {
+                if retries != 0 {
+                    mw.queue_chat_find_jump(hit.clone(), query.clone(), serial, jump, retries - 1);
+                }
+            };
             let Some(bounds) = w
                 .compute_bounds(&mw.inner.messages_clamp)
                 .filter(|bounds| bounds.height() > 0. && bounds.width() > 0.)
             else {
+                retry();
                 return;
             };
             let adj = mw.inner.messages_scroll.vadjustment();
@@ -978,6 +989,12 @@ impl MainWindow {
                 .unwrap_or((0., f64::from(bounds.height())));
             let top = f64::from(bounds.y()) + line_y;
             let viewport = adj.page_size();
+            if viewport <= 0. || top + height.min(viewport) > adj.upper() + 1. {
+                // Allocation and scroll geometry can settle on different
+                // frames. Never clamp a requested hit to the old bottom.
+                retry();
+                return;
+            }
             if top < adj.value() || (top + height.min(viewport) > adj.value() + viewport) {
                 *mw.inner.auto_scroll.borrow_mut() = false;
                 adj.set_value(
