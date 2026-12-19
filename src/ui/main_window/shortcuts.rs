@@ -386,6 +386,14 @@ impl MainWindow {
                 }
             });
         });
+        // Adwaita otherwise restores a GtkText using ordinary grab_focus,
+        // which selects all in e.g. Find. Let it remember no entry; restore
+        // the original widget yourself without altering its selection marks.
+        if focus(&self.window).is_some_and(|w| {
+            w.is::<gtk4::Text>() || w.is::<gtk4::Entry>() || w.is::<gtk4::SearchEntry>()
+        }) {
+            gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk4::Widget>);
+        }
         dialog.present(Some(&self.window));
         true
     }

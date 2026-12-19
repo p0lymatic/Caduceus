@@ -108,6 +108,41 @@ async fn wait_for(why: &str, test: impl Fn() -> bool) {
     assert!(test(), "{why}");
 }
 
+async fn via_palette(mw: &MainWindow) -> adw::Dialog {
+    let mods = gdk::ModifierType::empty();
+    mw.open_command_palette();
+    settle().await;
+    let palette = gtk4::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::Window>().ok())
+        .find(|w| {
+            w.transient_for().as_ref() == Some(mw.window.upcast_ref())
+                && w.title().as_deref() == Some(tr(mw.lang(), "command_palette"))
+        })
+        .unwrap();
+    let query = find::<gtk4::SearchEntry>(palette.upcast_ref(), &|_| true).unwrap();
+    let palette_keys = key_controller(&palette, "quick-chat-palette-keys");
+    query.set_text(title(mw.lang()));
+    settle().await;
+    assert!(!press(&palette_keys, gdk::Key::Return, 36, mods));
+    query.emit_activate();
+    assert!(
+        palette.is_mapped() && !visible(&mw.window),
+        "held Enter cannot hand off"
+    );
+    release(&palette_keys, gdk::Key::Return, 36);
+    wait_for("the palette opens one help sheet", || {
+        mw.window
+            .visible_dialog()
+            .is_some_and(|w| w.is_mapped() && w.has_css_class(DIALOG))
+    })
+    .await;
+    let help = mw.window.visible_dialog().unwrap();
+    assert!(!palette.is_mapped());
+    assert_eq!(help.title().as_str(), title(mw.lang()));
+    help
+}
+
 impl MainWindow {
     pub(in crate::ui) async fn exercise_keyboard_help(
         &self,
@@ -315,34 +350,7 @@ impl MainWindow {
 
         // Real Command Palette search uses the localized discoverable action.
         let before = editor_state();
-        self.open_command_palette();
-        settle().await;
-        let palette = gtk4::Window::list_toplevels()
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk4::Window>().ok())
-            .find(|w| {
-                w.transient_for().as_ref() == Some(self.window.upcast_ref())
-                    && w.title().as_deref() == Some(tr(self.lang(), "command_palette"))
-            })
-            .unwrap();
-        let query = find::<gtk4::SearchEntry>(palette.upcast_ref(), &|_| true).unwrap();
-        let palette_keys = key_controller(&palette, "quick-chat-palette-keys");
-        query.set_text(title(self.lang()));
-        settle().await;
-        assert!(!press(&palette_keys, gdk::Key::Return, 36, mods));
-        query.emit_activate();
-        assert!(
-            palette.is_mapped() && closed(),
-            "held Enter cannot hand off"
-        );
-        release(&palette_keys, gdk::Key::Return, 36);
-        wait_for("the palette opens one help sheet", || {
-            open().is_some_and(|w| w.is_mapped())
-        })
-        .await;
-        let help = open().unwrap();
-        assert!(!palette.is_mapped());
-        assert_eq!(help.title().as_str(), title(self.lang()));
+        let help = via_palette(self).await;
         assert!(help.close());
         wait_for("palette help restores focus", || {
             closed() && focus(&self.window).as_ref() == Some(editor.upcast_ref())
@@ -384,6 +392,22 @@ impl MainWindow {
         settle().await;
         assert!(self.inner.chat_find.active());
         assert_eq!(search.text(), "fixture local search");
+        assert_eq!(
+            (
+                text.position(),
+                text.selection_bounds(),
+                primary.get(),
+                clipboard.get()
+            ),
+            query_range
+        );
+        let help = via_palette(self).await;
+        assert!(help.close());
+        wait_for("the palette handoff also restores the Find field", || {
+            closed() && focus(&self.window).as_ref() == Some(text.upcast_ref())
+        })
+        .await;
+        settle().await;
         assert_eq!(
             (
                 text.position(),
