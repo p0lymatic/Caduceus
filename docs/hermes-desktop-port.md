@@ -97,6 +97,21 @@ activation of the same button on an unchanged draft does not append twice.
 Slash commands and control-bearing or unusually long messages retain Copy
 instead; an already typed slash command is left alone. Spotlight is unchanged.
 
+### Finding the start of the loaded transcript
+
+A restored chat with visible messages shows a quiet **Start of loaded
+messages** marker. It describes the local view, not the beginning of the
+whole conversation or whether older messages exist. It is not a Find
+match or a load-history action and does not appear in Spotlight.
+
+An additional private GTK check covers the marker, Find and the reading
+position. It runs in its own GTK process and is not included in the default
+`desktop_workflows` or coverage invocation:
+
+```bash
+bash scripts/test-desktop.sh cargo test --locked loaded_start_workflows -- --ignored --test-threads=1
+```
+
 ### Returning to the latest loaded messages
 
 Desktop and Classic show **Jump to latest** above the composer when there is
