@@ -9,6 +9,8 @@ pub mod preferences;
 mod prompts;
 pub mod skills;
 pub mod spotlight;
+#[cfg(test)]
+mod test_support;
 pub mod tools;
 pub mod welcome;
 pub mod widgets;

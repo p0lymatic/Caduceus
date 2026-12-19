@@ -51,6 +51,7 @@ fn hermes_preferences_workflow() {
         .build()
         .unwrap();
     let config = Config::default();
+    crate::load_css(&config.appearance);
     let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (api, mut calls, mut http) = rt.block_on(async {
         let (captured, hits) = mpsc::unbounded_channel();
@@ -108,11 +109,14 @@ fn hermes_preferences_workflow() {
         ACTIVE_HERMES_SYNC.with(|slot| *slot.borrow_mut() = Some((0,sync.clone())));
         sync();
         let win = adw::PreferencesWindow::new();
+        win.set_default_size(620,740);
         win.add(&page);
         win.present();
         let entry = |key| find::<adw::EntryRow>(page.upcast_ref(),&|row| row.title() == tr(Lang::En,key)).unwrap();
         get.reply.send(Ok(json!({"config":{"model":{"default":"Current","provider":"test"},"terminal":{"cwd":"/code"}}}))).unwrap();
         wait_for(|| matches!(state.borrow().hermes_settings,Settings::Ready{..})).await;
+        glib::timeout_future(Duration::from_millis(210)).await;
+        crate::ui::test_support::photograph(win.upcast_ref(),"hermes-settings");
         assert_eq!(entry("provider").text(),"test");
         assert_eq!(entry("model").text(),"Current");
         assert_eq!(entry("working_dir").text(),"/code");
