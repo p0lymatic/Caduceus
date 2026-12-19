@@ -266,9 +266,9 @@ fn current_dialog(window: &adw::ApplicationWindow, dialog: &adw::Dialog) -> bool
     window.visible_dialog().as_ref() == Some(dialog)
 }
 
-fn guard_dialog(dialog: &adw::Dialog, window: &adw::ApplicationWindow) {
+pub(super) fn guard_dialog(dialog: &adw::Dialog, window: &adw::ApplicationWindow, name: &str) {
     let keys = gtk4::EventControllerKey::new();
-    keys.set_name(Some("keyboard-help-capture"));
+    keys.set_name(Some(name));
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
     let held = Rc::new(RefCell::new(quick_switch::KeyHold::default()));
     let down = held.clone();
@@ -359,7 +359,7 @@ impl MainWindow {
         ));
         dialog.set_child(Some(&view));
         dialog.set_focus(Some(&close));
-        guard_dialog(&dialog, &self.window);
+        guard_dialog(&dialog, &self.window, "keyboard-help-capture");
         let window = self.window.downgrade();
         let inner = Rc::downgrade(&self.inner);
         let serial = self.inner.opening_serial.get();

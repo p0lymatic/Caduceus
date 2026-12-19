@@ -37,21 +37,25 @@ impl MainWindow {
         {
             return None;
         }
-        // Preferences and a few older dialogs are GtkWindows rather than
-        // AdwDialogs. Ignore only the exact palette making this handoff.
-        if gtk4::Window::list_toplevels().iter().any(|w| {
-            w.downcast_ref::<gtk4::Window>().is_some_and(|window| {
-                Some(window) != palette
-                    && window.is_mapped()
-                    && window.is_modal()
-                    && window.transient_for().as_ref() == Some(self.window.upcast_ref())
-            })
-        }) {
+        if self.has_main_transient_modal(palette) {
             return None;
         }
         // The file chooser already captures exactly the local editor visit,
         // including unsaved/offline drafts and a monotonic selection fence.
         self.attachment_scope()
+    }
+
+    pub(super) fn has_main_transient_modal(&self, except: Option<&gtk4::Window>) -> bool {
+        // Preferences and a few older dialogs are GtkWindows rather than
+        // AdwDialogs. Ignore only the exact palette making a focus handoff.
+        gtk4::Window::list_toplevels().iter().any(|w| {
+            w.downcast_ref::<gtk4::Window>().is_some_and(|window| {
+                Some(window) != except
+                    && window.is_mapped()
+                    && window.is_modal()
+                    && window.transient_for().as_ref() == Some(self.window.upcast_ref())
+            })
+        })
     }
 
     pub(super) fn focus_composer_from_palette(

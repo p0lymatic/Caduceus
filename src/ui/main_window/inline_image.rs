@@ -21,6 +21,7 @@ const THUMB_LIMIT: usize = 96;
 const OPEN: &str = "inline-image-open";
 const PICTURE: &str = "inline-image-fit";
 const CLOSE: &str = "inline-image-close";
+const KEYS: &str = "inline-image-capture";
 
 fn open_label(l: Lang) -> &'static str {
     l.t("Открыть изображение", "Open image", "Bild öffnen")
@@ -123,6 +124,7 @@ struct View {
     context: chat_find::Context,
     was_active: bool,
     dialog: glib::WeakRef<adw::Dialog>,
+    picture: glib::WeakRef<gtk4::Picture>,
 }
 
 fn weak_window(mw: &MainWindow) -> impl Fn() -> Option<MainWindow> + Clone + 'static {
@@ -179,6 +181,7 @@ impl MainWindow {
     fn can_present_inline_image(&self) -> bool {
         self.window.is_mapped()
             && self.window.visible_dialog().is_none()
+            && !self.has_main_transient_modal(None)
             && !self.slash_popover_visible()
             && !gtk4::prelude::GtkWindowExt::focus(&self.window)
                 .is_some_and(|w| w.ancestor(gtk4::Popover::static_type()).is_some())
@@ -207,6 +210,7 @@ impl MainWindow {
             context,
             was_active: self.window.is_active(),
             dialog: Default::default(),
+            picture: Default::default(),
         });
         viewer.active.replace(Some(view.clone()));
         viewer.decoding.set(true);
@@ -258,6 +262,11 @@ impl MainWindow {
                 // run. Closing the exact viewer never dismisses another modal.
                 viewer.active.take();
                 if let Some(dialog) = view.dialog.upgrade().filter(|d| d.parent().is_some()) {
+                    // A physically held key can defer dismissal. Invalidate
+                    // the image itself immediately, not only after key-up.
+                    if let Some(picture) = view.picture.upgrade() {
+                        picture.set_paintable(None::<&gdk::Paintable>);
+                    }
                     dialog.close();
                 }
             }
@@ -321,6 +330,7 @@ impl MainWindow {
         // Repeated activation while the image opens must not trigger Close
         // or Send. Leave normal Tab navigation and dialog dismissal intact.
         dialog.set_focus(Some(&picture));
+        super::shortcuts::guard_dialog(&dialog, &self.window, KEYS);
 
         let inner = Rc::downgrade(&self.inner);
         let key = Rc::downgrade(view);
@@ -332,6 +342,7 @@ impl MainWindow {
             }
         });
         view.dialog.set(Some(&dialog));
+        view.picture.set(Some(&picture));
         dialog.present(Some(&self.window));
     }
 }

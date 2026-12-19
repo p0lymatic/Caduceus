@@ -117,6 +117,40 @@ fn label(button: &gtk4::Button, value: &str) {
     }
 }
 
+fn keys(dialog: &adw::Dialog) -> gtk4::EventControllerKey {
+    let list = dialog.observe_controllers();
+    (0..list.n_items())
+        .filter_map(|i| list.item(i).and_downcast::<gtk4::EventControllerKey>())
+        .find(|c| c.name().as_deref() == Some(KEYS))
+        .unwrap()
+}
+
+fn press(keys: &gtk4::EventControllerKey, key: gdk::Key, code: u32) -> bool {
+    keys.emit_by_name(
+        "key-pressed",
+        &[&key.into_glib(), &code, &gdk::ModifierType::empty()],
+    )
+}
+
+fn release(keys: &gtk4::EventControllerKey, key: gdk::Key, code: u32) {
+    keys.emit_by_name::<()>(
+        "key-released",
+        &[&key.into_glib(), &code, &gdk::ModifierType::empty()],
+    );
+}
+
+fn fixture_modal(mw: &MainWindow) -> gtk4::Window {
+    let peer = gtk4::Window::builder()
+        .transient_for(&mw.window)
+        .modal(true)
+        .default_width(260)
+        .default_height(140)
+        .child(&gtk4::Label::new(Some("Private fixture modal")))
+        .build();
+    peer.present();
+    peer
+}
+
 async fn wait_for(why: &str, check: impl Fn() -> bool) {
     for _ in 0..100 {
         if check() {
@@ -287,7 +321,35 @@ async fn exercise(mw: &MainWindow, ui: &async_channel::Receiver<UiCommand>) {
         let dismiss = collect::<gtk4::Button>(&dialog, CLOSE).pop().unwrap();
         label(&dismiss, close);
         assert!(dismiss.is_sensitive() && dismiss.is_focusable());
-        dismiss.emit_clicked();
+        match (style, lang) {
+            ("desktop", "ru") => {
+                let capture = keys(&dialog);
+                let close_attempts = Rc::new(Cell::new(0));
+                let count = close_attempts.clone();
+                dialog.connect_close_attempt(move |_| count.set(count.get() + 1));
+                assert!(dismiss.grab_focus());
+                assert!(!press(&capture, gdk::Key::Return, 36));
+                dismiss.emit_activate();
+                wait_for("the stock Close action attempted dismissal", || {
+                    close_attempts.get() == 1
+                })
+                .await;
+                assert!(!dialog.can_close());
+                assert!(press(&capture, gdk::Key::Return, 36));
+                release(&capture, gdk::Key::Return, 37);
+                assert_eq!(mw.window.visible_dialog().as_ref(), Some(&dialog));
+                assert_eq!(editor_state(mw), before);
+                assert!(ui.try_recv().is_err());
+                release(&capture, gdk::Key::Return, 36);
+            }
+            ("classic", "de") => {
+                let capture = keys(&dialog);
+                assert!(press(&capture, gdk::Key::Escape, 9));
+                assert_eq!(mw.window.visible_dialog().as_ref(), Some(&dialog));
+                release(&capture, gdk::Key::Escape, 9);
+            }
+            _ => dismiss.emit_clicked(),
+        }
         dismissed(mw, &dialog).await;
         assert!(viewer.active.borrow().is_none());
         assert_eq!(editor_state(mw), before, "{style}: dismissed viewer");
@@ -316,10 +378,18 @@ async fn exercise(mw: &MainWindow, ui: &async_channel::Receiver<UiCommand>) {
     mw.refresh_chat();
     assert_eq!(mw.window.visible_dialog().as_ref(), Some(&dialog));
     verify_own_texture(mw, &dialog, LEFT, RIGHT);
-    // Actual scoped owner changes retire the viewer before old actions can
-    // display the same live/stored ID in a freshly configured scope.
+    // Even if dismissal must wait for a physical key-up, no paintable
+    // from the previous owner can remain visible during that wait.
+    let capture = keys(&dialog);
+    assert!(!press(&capture, gdk::Key::Return, 36));
     mw.state().borrow_mut().config.hermes.instances[0].profile = "fixture-other".into();
     mw.refresh_chat();
+    assert!(viewer.active.borrow().is_none());
+    assert_eq!(mw.window.visible_dialog().as_ref(), Some(&dialog));
+    assert!(collect::<gtk4::Picture>(&dialog, PICTURE)[0]
+        .paintable()
+        .is_none());
+    release(&capture, gdk::Key::Return, 36);
     dismissed(mw, &dialog).await;
     assert!(viewer.active.borrow().is_none());
     prior.emit_clicked();
@@ -366,6 +436,29 @@ async fn exercise(mw: &MainWindow, ui: &async_channel::Receiver<UiCommand>) {
         latest.is_mapped()
     })
     .await;
+    let peer = fixture_modal(mw);
+    wait_for("synthetic Main transient shown", || peer.is_mapped()).await;
+    latest.emit_clicked();
+    assert!(viewer.active.borrow().is_none() && !viewer.decoding.get());
+    peer.close();
+    wait_for("synthetic Main transient dismissed", || !peer.is_mapped()).await;
+
+    latest.emit_clicked();
+    assert!(viewer.decoding.get());
+    let peer = fixture_modal(mw);
+    assert!(peer.is_mapped());
+    wait_for("the preview decode is discarded behind the modal", || {
+        !viewer.decoding.get()
+    })
+    .await;
+    assert!(peer.is_mapped() && mw.window.visible_dialog().is_none());
+    assert!(viewer.active.borrow().is_none());
+    peer.close();
+    wait_for("second synthetic Main transient dismissed", || {
+        !peer.is_mapped()
+    })
+    .await;
+
     latest.emit_clicked();
     let dialog = current_dialog(mw).await;
     verify_own_texture(mw, &dialog, RIGHT, LEFT);
