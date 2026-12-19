@@ -43,7 +43,18 @@ jobs:
         env:
           CARGO_INCREMENTAL: "0"
           CARGO_PROFILE_TEST_DEBUG: "1"
+          CADUCEUS_TEST_RUNNER: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/bleedingedge' && 'target/caduceus-gtk-tests' || '' }}
         run: bash scripts/coverage.sh
+
+      - name: Save the test runner for local GTK diagnostics
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/bleedingedge'
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-tests-${{ env.REVISION }}
+          path: target/caduceus-gtk-tests
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
 
       - uses: actions/upload-artifact@v4
         with:

@@ -73,8 +73,14 @@ Make sure your distribution's GTK and libadwaita development packages meet the m
 
 ## Build and run
 
+For a prebuilt copy, go to [Releases](https://github.com/p0lymatic/Caduceus/releases). Each commit pushed to `bleedingedge` gets its own prerelease, even when one push contains multiple commits. Look for `caduceus-bleeding-edge-<7-character SHA>` with the `.bin`, `.AppImage`, `.deb` or `.pkg.tar.zst` extension.
+
+Pull requests into `master` run checks and package builds without publishing. To publish a build manually, choose **Actions → CI → Run workflow** and select a branch. A manual run on `master` publishes `caduceus-beta-<7-character SHA>`. Reruns replace files for the same revision. Version tags such as `v1.0.1` keep their versioned release names.
+
+To build from source:
+
 ```bash
-git clone --branch overhaul https://github.com/p0lymatic/Caduceus.git
+git clone --branch bleedingedge https://github.com/p0lymatic/Caduceus.git
 cd Caduceus
 cargo build --release
 ./target/release/caduceus
@@ -89,7 +95,7 @@ install -Dm755 target/release/caduceus ~/.local/bin/caduceus
 To add it to the application menu, install the icon and create a desktop entry:
 
 ```bash
-install -Dm644 assets/poly.caduceus.app.svg \
+install -Dm644 assets/poly.caduceus.app-bleeding.svg \
   ~/.local/share/icons/hicolor/scalable/apps/poly.caduceus.app.svg
 mkdir -p ~/.local/share/applications
 cat > ~/.local/share/applications/poly.caduceus.app.desktop <<'EOF'

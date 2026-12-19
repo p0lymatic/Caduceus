@@ -471,6 +471,15 @@ interleaving of text and calls that the local transcript doesn't record.
 
 ## Reproducing coverage
 
+Manual Actions runs on `bleedingedge` also keep a `local-tests-<commit>` artifact for one day. To check a build without compiling locally, extract the runner for a trusted commit on x86-64 Linux, then run it from the matching source checkout.
+
+```bash
+chmod +x ./caduceus-gtk-tests
+bash scripts/test-desktop.sh env LLVM_PROFILE_FILE=/dev/null ./caduceus-gtk-tests spotlight_launch_placement_workflow --ignored --test-threads=1
+```
+
+The test runner stays in Actions artifacts. Release downloads contain only the app and packages.
+
 Run `bash scripts/coverage.sh` (optionally followed by a report directory).
 It instruments only Caduceus and runs unit tests, the integrated desktop
 workflow and separate checks for Hermes preferences, Spotlight placement

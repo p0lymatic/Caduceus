@@ -35,6 +35,11 @@ PYTHON
 # binary after the lock is released; always measure the binary we actually ran.
 cp --reflink=auto -- "$exe" "$run/test-binary"
 exe="$run/test-binary"
+# A manual build can supply the same runner to a local, isolated compositor.
+# Keep it out of the coverage report and the published release assets.
+if [[ -n "${CADUCEUS_TEST_RUNNER:-}" ]]; then
+    strip --strip-debug -o "$CADUCEUS_TEST_RUNNER" "$exe"
+fi
 # Each invocation has distinct counters; never merge a previous run.
 HOME="$run/home" HERMES_HOME="$run/hermes" XDG_CONFIG_HOME="$run/home/config" \
     XDG_CACHE_HOME="$run/home/cache" XDG_DATA_HOME="$run/home/data" XDG_STATE_HOME="$run/home/state" \
