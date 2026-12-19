@@ -278,6 +278,10 @@ impl MainWindow {
         row.append(&strip);
     }
 
+    pub(in crate::ui) fn has_draft_reuse_rows(&self) -> bool {
+        !self.inner.draft_reuse.buttons.borrow().is_empty()
+    }
+
     pub(super) fn refresh_draft_reuse_selection(&self, buffer: &gtk4::TextBuffer) {
         let reuse = &self.inner.draft_reuse;
         if reuse.inserting.get() {

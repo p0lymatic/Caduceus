@@ -68,6 +68,7 @@ pub fn handle_backend_event(
                 return;
             }
             let mut changed = false;
+            let previous_generation = sess.execution_generation;
             if let Some(n) = data["execution_generation"].as_u64() {
                 if n < sess.execution_generation {
                     return;
@@ -105,6 +106,7 @@ pub fn handle_backend_event(
                     }
                 }
             }
+            let generation_changed = sess.execution_generation != previous_generation;
             let spot = st.spotlight_session_id.as_deref() == Some(&session_id);
             if current && data.get("tools").is_some() {
                 st.agent_tools = crate::protocol::parse_tools_map(data.get("tools"));
@@ -114,7 +116,7 @@ pub fn handle_backend_event(
                 spotlight.refresh_response();
             }
             if current {
-                if changed {
+                if changed || (generation_changed && main_win.has_draft_reuse_rows()) {
                     main_win.refresh_chat();
                 }
                 main_win.refresh_saved_history();
@@ -813,16 +815,21 @@ fn change_requests(
     let Some(sess) = st.live_sessions.get_mut(id) else {
         return;
     };
-    if !change(sess) {
+    let previous_generation = sess.execution_generation;
+    let changed = change(sess);
+    let generation_changed = sess.execution_generation != previous_generation;
+    if !changed && !generation_changed {
         return;
     }
     let in_chat = st.main_session_id.as_deref() == Some(id);
     let in_spot = st.spotlight_session_id.as_deref() == Some(id);
     drop(st);
-    if in_chat {
+    // Idle turns can advance their execution fence without changing a
+    // request/spinner. Retire only mounted local actions on that new fence.
+    if in_chat && (changed || (generation_changed && main.has_draft_reuse_rows())) {
         main.refresh_chat();
     }
-    if in_spot {
+    if in_spot && changed {
         spotlight.refresh_response();
     }
 }

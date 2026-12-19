@@ -316,17 +316,39 @@ impl MainWindow {
         assert_eq!(text(), "draft for A");
         assert_eq!(pending(), ["new-original-file"]);
 
+        // A genuine idle execution fence can change with no prompts or
+        // spinner to trigger the normal refresh. Current row actions remount
+        // once, and old retained actions don't edit the current buffer.
+        let old = self.message_to_draft_buttons()[0].clone();
+        event(BackendEvent::SessionInfo {
+            session_id: A.into(),
+            data: json!({"title":"Renamed same chat","execution_generation":8,
+                        "profile_name":"default"}),
+        });
+        assert!(!old.is_mapped());
+        old.emit_clicked();
+        assert_eq!(text(), "draft for A");
         let current = self.message_to_draft_buttons()[0].clone();
-        self.state()
-            .borrow_mut()
-            .live_sessions
-            .get_mut(A)
-            .unwrap()
-            .execution_generation += 1;
+        current.emit_clicked();
+        assert_eq!(text(), format!("draft for A\n{DISPLAY}"));
+        buffer.set_text("draft for A");
+        event(BackendEvent::SessionInfo {
+            session_id: A.into(),
+            data: json!({"execution_generation":8, "context_pct":33}),
+        });
+        assert_eq!(current, self.message_to_draft_buttons()[0]);
+
+        event(BackendEvent::ExecutionGeneration {
+            session_id: A.into(),
+            generation: 9,
+        });
+        assert!(!current.is_mapped());
         current.emit_clicked();
         assert_eq!(text(), "draft for A");
-        self.refresh_chat();
         let current = self.message_to_draft_buttons()[0].clone();
+        current.emit_clicked();
+        assert_eq!(text(), format!("draft for A\n{DISPLAY}"));
+        buffer.set_text("draft for A");
         let config = self.state().borrow().config.clone();
         let new_api = fixture_api(&config);
         let original = self
