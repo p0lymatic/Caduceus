@@ -228,6 +228,25 @@ impl MainWindow {
         assert!(!self.slash_popover_visible());
         no_wire();
 
+        // A selection ending at the insertion boundary would transiently
+        // change GTK PRIMARY. Leave it and the draft alone until deselected.
+        let original = text();
+        buffer.select_range(&buffer.end_iter(), &buffer.iter_at_offset(3));
+        let end_selection = selection();
+        assert!(!body.is_sensitive());
+        assert!(body.tooltip_text().unwrap().contains("Снимите выделение"));
+        body.emit_clicked();
+        assert_eq!(text(), original);
+        assert_eq!(selection(), end_selection);
+        assert_eq!(pending(), ["new-original-file"]);
+        no_wire();
+        buffer.place_cursor(&buffer.end_iter());
+        assert!(body.is_sensitive());
+        body.emit_clicked();
+        assert_eq!(text(), format!("{original}\n{DISPLAY}"));
+        assert!(selection().is_none());
+        no_wire();
+
         // A past leading slash stays Copy-only. A command in the current
         // draft is not reinterpreted, consumed, or combined with another row.
         buffer.set_text("  /catalog-fixture");

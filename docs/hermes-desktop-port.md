@@ -79,10 +79,11 @@ This does not implement full canonical owner-event replay or queued-turn recover
 **Add text to draft** appends the visible text of an eligible user-role
 message in the current confirmed Hermes chat. It does not replace selected
 draft text, copy the old message's files, move focus to Send, edit history
-or contact the gateway. Repeat activation of the same button on an
-unchanged draft does not append twice. Slash commands and control-bearing
-or unusually long messages retain Copy instead; an already typed slash
-command is left alone. Spotlight is unchanged.
+or contact the gateway. Clear a selection that reaches the end of the draft
+before appending, so GTK does not alter its primary selection. Repeat
+activation of the same button on an unchanged draft does not append twice.
+Slash commands and control-bearing or unusually long messages retain Copy
+instead; an already typed slash command is left alone. Spotlight is unchanged.
 
 ### Returning to the latest loaded messages
 

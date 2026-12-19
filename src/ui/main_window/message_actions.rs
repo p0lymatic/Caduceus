@@ -12,6 +12,15 @@ pub(super) struct DraftReuse {
     pub mounted: RefCell<Option<Rc<Target>>>,
     pub inserting: Cell<bool>,
     pub edit: Cell<u64>,
+    selection_blocked: Cell<bool>,
+    buttons: RefCell<Vec<glib::WeakRef<gtk4::Button>>>,
+}
+
+impl DraftReuse {
+    pub fn clear_rows(&self) {
+        self.mounted.take();
+        self.buttons.borrow_mut().clear();
+    }
 }
 
 pub(super) struct Target {
@@ -82,6 +91,33 @@ fn reusable(m: &ChatMessage) -> bool {
             .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
 }
 
+fn selection_blocks(buffer: &gtk4::TextBuffer) -> bool {
+    buffer
+        .selection_bounds()
+        .is_some_and(|(_, end)| end.offset() == buffer.end_iter().offset())
+}
+
+fn configure_append_button(button: &gtk4::Button, l: ResolvedLang, blocked: bool) {
+    let title = l.t(
+        "Добавить текст в черновик",
+        "Add text to draft",
+        "Text zum Entwurf hinzufügen",
+    );
+    let reason = blocked.then(|| {
+        l.t(
+            "Снимите выделение в конце черновика, чтобы добавить текст",
+            "Clear the selection at the end of the draft to add text",
+            "Hebe die Auswahl am Ende des Entwurfs auf, um Text hinzuzufügen",
+        )
+    });
+    button.set_tooltip_text(Some(reason.unwrap_or(title)));
+    button.set_sensitive(!blocked);
+    button.update_property(&[
+        gtk4::accessible::Property::Label(title),
+        gtk4::accessible::Property::Description(reason.unwrap_or_default()),
+    ]);
+}
+
 fn separator(last: Option<char>, source: &str) -> &'static str {
     if last.is_none_or(|c| matches!(c, '\n' | '\r')) || source.starts_with(['\n', '\r']) {
         ""
@@ -144,15 +180,15 @@ impl MainWindow {
         });
         strip.append(&copy);
         if let Some((body, index, target)) = reuse.filter(|_| reusable(message)) {
-            let label = l.t(
-                "Добавить текст в черновик",
-                "Add text to draft",
-                "Text zum Entwurf hinzufügen",
-            );
-            let button = action("insert-text-symbolic", label);
-            button.add_css_class("message-to-draft");
-            button.set_focus_on_click(false);
-            button.update_property(&[gtk4::accessible::Property::Label(label)]);
+            let button = gtk4::Button::builder()
+                .icon_name("insert-text-symbolic")
+                .has_frame(false)
+                .focus_on_click(false)
+                .css_classes(["message-to-draft"])
+                .build();
+            let reuse = &self.inner.draft_reuse;
+            configure_append_button(&button, l, reuse.selection_blocked.get());
+            reuse.buttons.borrow_mut().push(button.downgrade());
             let inner = Rc::downgrade(&self.inner);
             let window = self.window.downgrade();
             let body = body.downgrade();
@@ -242,6 +278,22 @@ impl MainWindow {
         row.append(&strip);
     }
 
+    pub(super) fn refresh_draft_reuse_selection(&self, buffer: &gtk4::TextBuffer) {
+        let reuse = &self.inner.draft_reuse;
+        if reuse.inserting.get() {
+            return;
+        }
+        let blocked = selection_blocks(buffer);
+        if reuse.selection_blocked.replace(blocked) == blocked {
+            return;
+        }
+        let l = self.lang();
+        let buttons = reuse.buttons.borrow().clone();
+        for button in buttons.iter().filter_map(glib::WeakRef::upgrade) {
+            configure_append_button(&button, l, blocked);
+        }
+    }
+
     fn append_message_text(
         &self,
         target: &Rc<Target>,
@@ -280,6 +332,12 @@ impl MainWindow {
         }
 
         let buffer = self.inner.input_view.buffer();
+        if selection_blocks(&buffer) {
+            // GtkTextBuffer may expand an end selection while inserting.
+            // Leave both editor and GTK PRIMARY alone instead of restoring it
+            // after it was temporarily changed.
+            return false;
+        }
         let l = self.lang();
         let mut start = buffer.start_iter();
         while !start.is_end() && start.char().is_whitespace() {
@@ -298,9 +356,6 @@ impl MainWindow {
         let mut prior = buffer.end_iter();
         let last = prior.backward_char().then(|| prior.char());
         let lead = separator(last, displayed);
-        let insert_pos = buffer.cursor_position();
-        let bound_pos = buffer.iter_at_mark(&buffer.selection_bound()).offset();
-        let keep_position = insert_pos != bound_pos || insert_pos < end.offset();
         let text = if lead.is_empty() {
             std::borrow::Cow::Borrowed(displayed)
         } else {
@@ -313,14 +368,9 @@ impl MainWindow {
         reuse.inserting.set(true);
         buffer.begin_user_action();
         buffer.insert(&mut end, &text);
-        if keep_position {
-            buffer.select_range(
-                &buffer.iter_at_offset(insert_pos),
-                &buffer.iter_at_offset(bound_pos),
-            );
-        }
         buffer.end_user_action();
         reuse.inserting.set(false);
+        self.refresh_draft_reuse_selection(&buffer);
         self.inner.notices.add_toast(
             adw::Toast::builder()
                 .title(l.t(

@@ -1604,13 +1604,23 @@ impl MainWindow {
             ph.set_visible(b.char_count() == 0);
         });
         let mw_buf = self.clone();
-        buf.connect_changed(move |_| {
+        buf.connect_changed(move |b| {
             let edit = &mw_buf.inner.draft_reuse.edit;
             edit.set(edit.get().wrapping_add(1));
             let generating = mw_buf.is_current_generating();
             mw_buf.update_send_button(generating);
             mw_buf.refresh_model_picker();
             mw_buf.refresh_slash_popover();
+            mw_buf.refresh_draft_reuse_selection(b);
+        });
+        let inner = Rc::downgrade(&self.inner);
+        let window = self.window.downgrade();
+        buf.connect_mark_set(move |b, _, mark| {
+            if mark == &b.get_insert() || mark == &b.selection_bound() {
+                if let (Some(inner), Some(window)) = (inner.upgrade(), window.upgrade()) {
+                    MainWindow { inner, window }.refresh_draft_reuse_selection(b);
+                }
+            }
         });
 
         // Leaving the composer dismisses the slash popup.
@@ -2975,7 +2985,7 @@ impl MainWindow {
 
         let container = &self.inner.messages_box;
         let clear = || {
-            self.inner.draft_reuse.mounted.take();
+            self.inner.draft_reuse.clear_rows();
             self.before_latest_layout();
             let focus = self.park_latest_focus(container);
             while let Some(c) = container.first_child() {
