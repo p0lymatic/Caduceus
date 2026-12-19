@@ -25,6 +25,20 @@ No Electron, no X11 workarounds, and no simulated mouse or keyboard input. Caduc
 - **Point things out on screen:** let an agent highlight a screen location through Caduceus's built-in MCP overlay. Screen capture uses the desktop portal.
 - **Make it yours:** follow the system GTK theme, choose appearance options in Settings, or add custom styles in `~/.config/caduceus/style.css`.
 
+## Screenshots
+
+<div align="center">
+  <img src="assets/screenshots/caduceus-welcome.png" width="49%" alt="Caduceus welcome screen">
+  <img src="assets/screenshots/caduceus-chat-light.png" width="49%" alt="Caduceus chat with streaming tool output and an image">
+  <br><br>
+  <img src="assets/screenshots/caduceus-panels.png" width="49%" alt="Custom panel colors">
+  <img src="assets/screenshots/caduceus-chat-dark.png" width="49%" alt="Caduceus in dark mode">
+  <br><br>
+  <img src="assets/screenshots/caduceus-spotlight-minimal.png" width="32%" alt="Spotlight minimal design">
+  <img src="assets/screenshots/caduceus-spotlight-glass.png" width="32%" alt="Spotlight glass design">
+  <img src="assets/screenshots/caduceus-spotlight-paper.png" width="32%" alt="Spotlight paper design">
+</div>
+
 ## Requirements
 
 - Linux with GTK 4.12+ and libadwaita 1.5+ development libraries
