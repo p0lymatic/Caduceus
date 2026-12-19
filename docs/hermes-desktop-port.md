@@ -22,10 +22,11 @@ documented workflows, not an Electron wrapper or a claim of full parity.
 ## QA and safety
 
 `cargo test --locked` exercises parsers, scope and protocol invariants. Run
-`bash scripts/test-desktop.sh` for the GUI suite; it starts a private Wayland
-compositor, D-Bus session and XDG directories. It uses fake gateway responses
-and a synthetic audio fixture. Tests do not move the cursor, inject global
-input, record the physical microphone, or use live accounts. An optional
+`bash scripts/test-desktop.sh` for the integrated `desktop_workflows` suite.
+It starts a private Wayland compositor, D-Bus session and XDG directories.
+The suite uses fake gateway responses and a synthetic audio fixture. Tests
+do not move the cursor, inject global input, record the physical microphone,
+or use live accounts. An optional
 `disposable_gateway` test is reserved for a loopback gateway under a throwaway
 Hermes home and validates the real session/file/capability protocol.
 
@@ -33,6 +34,44 @@ The app never interprets a gateway file path as an app-local file. External
 links are opened only on explicit request; HTML/SVG/code previews use source
 text rather than executing untrusted content. Changes are pinned to the
 gateway connection and profile from which the view was opened.
+
+### Scoped GTK checks
+
+From the repository root, replace `SELECTOR` with one name from the table.
+Run each selector in a separate invocation, so it gets its own GTK process.
+For a quick code UI check, run the first four selectors with their listed modes.
+
+Ordinary:
+
+```sh
+bash scripts/test-desktop.sh cargo test --locked SELECTOR -- --ignored --test-threads=1
+```
+
+Accessibility:
+
+```sh
+bash scripts/test-desktop.sh env GTK_A11Y=test cargo test --locked SELECTOR -- --ignored --test-threads=1
+```
+
+The wrapper sets `GTK_A11Y=none`. Put `env GTK_A11Y=test` **after** the
+wrapper path, as shown, to enable GTK's test accessibility context inside
+the private session.
+
+| Check | Cargo selector | Mode |
+| --- | --- | --- |
+| Find in code, including horizontal reveal | `markdown_code_find_workflows` | Ordinary |
+| Markdown tables, Find, Spotlight and import preview | `markdown_table_workflows` | Ordinary |
+| Code wrapping and its toggle state | `code_wrap_workflows` | Accessibility |
+| Long-code disclosure and Find skipping hidden lines | `code_fold_workflows` | Accessibility |
+| Start-of-loaded marker and reading position | `loaded_start_workflows` | Ordinary |
+| Local file drops, chooser and attachment feedback | `attachment_feedback_workflows` | Ordinary |
+| Attachment-chip names and removal | `attachment_chip_workflows` | Accessibility |
+| Composer menu labels across locale changes | `composer_menu_localization_workflows` | Ordinary |
+| Model picker selection readout | `model_picker_selection_workflows` | Accessibility |
+
+These opt-in checks are not selected by the wrapper's default
+`desktop_workflows` invocation or by `scripts/coverage.sh`.
+They are not substitutes for the integrated suite or an overall coverage run.
 
 ## Transcript ownership and message actions
 
@@ -104,13 +143,8 @@ messages** marker. It describes the local view, not the beginning of the
 whole conversation or whether older messages exist. It is not a Find
 match or a load-history action and does not appear in Spotlight.
 
-An additional private GTK check covers the marker, Find and the reading
-position. It runs in its own GTK process and is not included in the default
-`desktop_workflows` or coverage invocation:
-
-```bash
-bash scripts/test-desktop.sh cargo test --locked loaded_start_workflows -- --ignored --test-threads=1
-```
+The [scoped GTK check](#scoped-gtk-checks) covers the marker, Find and the
+reading position.
 
 ### Returning to the latest loaded messages
 
@@ -148,11 +182,8 @@ updates do not move a code block sideways. Unicode or ambiguous code matches
 still use the usual vertical jump; scroll the code horizontally by hand if
 needed. An explicit hit in a Markdown table also reveals its cell horizontally.
 
-The scoped private GTK check measures the matched glyphs in the code viewport:
-
-```sh
-bash scripts/test-desktop.sh cargo test --locked markdown_code_find_workflows -- --ignored --test-threads=1
-```
+The [scoped GTK check](#scoped-gtk-checks) measures the matched glyphs in the
+code viewport.
 
 ### Wrapping long code lines
 
@@ -178,12 +209,8 @@ notice are not. Links and images inside cells show their visible text only.
 Large messages can contain a shortened table view; the app marks it and leaves
 the underlying message unchanged.
 
-An additional private GTK test covers the table renderer, Find, and the shared
-Spotlight and import-preview surfaces without connecting to a gateway:
-
-```sh
-bash scripts/test-desktop.sh cargo test --locked markdown_table_workflows -- --ignored --test-threads=1
-```
+The [scoped GTK check](#scoped-gtk-checks) covers the table renderer, Find,
+and the shared Spotlight and import-preview surfaces without a gateway.
 
 ### Reading saved history after a lost live stream
 
@@ -219,23 +246,9 @@ The **+** menu follows language changes when it is reopened.
 Hover an attachment chip for its full filename. Its existing keyboard-focusable
 **Remove** button announces the full filename to assistive technology.
 
-The synthetic file and chooser check runs separately on the private display:
-
-```sh
-bash scripts/test-desktop.sh cargo test --locked attachment_feedback_workflows -- --ignored --test-threads=1
-```
-
-The chip-label check uses GTK's private test accessibility context:
-
-```sh
-bash scripts/test-desktop.sh env GTK_A11Y=test cargo test --locked attachment_chip_workflows -- --ignored --test-threads=1
-```
-
-The menu-label check switches languages in one window without activating either item:
-
-```sh
-bash scripts/test-desktop.sh cargo test --locked composer_menu_localization_workflows -- --ignored --test-threads=1
-```
+The [scoped GTK checks](#scoped-gtk-checks) cover file selection and feedback,
+accessible chip names, and translated **+** menu labels. The menu-label
+check does not activate either item.
 
 ## First message in a new Hermes chat
 
@@ -297,11 +310,8 @@ draft requires resetting any manual plan before its verified, empty-chat
 bootstrap. This confirms only the new chat's launch policy, not provider
 authentication, a completed response or Hermes' eventual runtime routing.
 
-The isolated picker-label test uses a synthetic catalogue and no gateway:
-
-```sh
-bash scripts/test-desktop.sh env GTK_A11Y=test cargo test --locked model_picker_selection_workflows -- --ignored --test-threads=1
-```
+The [scoped GTK check](#scoped-gtk-checks) for the picker readout uses a
+synthetic catalogue and no gateway.
 
 ## Workspace and Git review
 
@@ -396,10 +406,10 @@ interleaving of text and calls that the local transcript doesn't record.
 ## Reproducing coverage
 
 Run `bash scripts/coverage.sh` (optionally followed by a report directory).
-It instruments only Caduceus and runs unit tests plus real GTK workflows against
-fixtures on private D-Bus/Wayland, then writes a file-by-file report, LLVM
-summary JSON and LCOV. Requires Mutter, GTK/libadwaita development libraries,
-Python 3 and matching `llvm-cov`/`llvm-profdata` (`rustup component add
+It instruments only Caduceus and runs unit tests plus the integrated
+`desktop_workflows` against fixtures on private D-Bus/Wayland, then writes a
+file-by-file report, LLVM summary JSON and LCOV. Requires Mutter,
+GTK/libadwaita development libraries, Python 3 and matching `llvm-cov`/`llvm-profdata` (`rustup component add
 llvm-tools-preview` or compatible system LLVM). No external provider, mic, or
 real gateway is required. Live-gateway checks remain opt-in. Totals include
 compiled test code under `src/`: line coverage is **not** feature parity.
