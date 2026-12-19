@@ -246,7 +246,6 @@ findable résumé"
         mw.retranslate();
         assert_eq!(mw.lang(), locale);
         check_name(input, field);
-        text.select_range(&text.iter_at_offset(13), &text.iter_at_offset(4));
 
         // Open the existing Find through its own palette action. Focusing
         // the composer must not close Find or change its search/hit/scroll.
@@ -274,6 +273,10 @@ findable résumé"
         quiet_frame().await;
         assert!(layout.value() > 0.);
         let y = layout.value();
+        // Opening and typing in the existing Find surface are separate
+        // actions. Set and verify the editor's range when those are settled.
+        text.select_range(&text.iter_at_offset(13), &text.iter_at_offset(4));
+        quiet_frame().await;
         let before = marks(&text);
         assert_eq!(before.2, Some((4, 13)));
         let old_clipboards = (primary_changes.get(), normal_changes.get());
