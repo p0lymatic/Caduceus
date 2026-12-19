@@ -12,36 +12,8 @@ env:
   CADUCEUS_CHANNEL: beta
 
 jobs:
-  binary:
-    name: Build the beta binary
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
-
-      - name: Build application
-        run: cargo build --release --locked
-
-      - name: Stage the self-update asset
-        run: |
-          mkdir -p dist
-          cp target/release/caduceus dist/caduceus-linux-x86_64
-          chmod 755 dist/caduceus-linux-x86_64
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-binary
-          path: dist/caduceus-linux-x86_64
-          if-no-files-found: error
-
   deb-and-appimage:
-    name: Build Debian and AppImage packages
+    name: Build Ubuntu binary, Debian package, and AppImage
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +27,12 @@ jobs:
 
       - name: Build application
         run: cargo build --release --locked
+
+      - name: Stage the self-update asset
+        run: |
+          mkdir -p dist
+          cp target/release/caduceus dist/caduceus-linux-x86_64
+          chmod 755 dist/caduceus-linux-x86_64
 
       - name: Build Debian package
         run: |
@@ -82,6 +60,12 @@ jobs:
           wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool-x86_64.AppImage
           ./appimagetool-x86_64.AppImage -n AppDir "dist/Caduceus-${version}-x86_64.AppImage"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-binary
+          path: dist/caduceus-linux-x86_64
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         with:
@@ -136,7 +120,6 @@ jobs:
   publish:
     name: Publish the release
     needs:
-      - binary
       - deb-and-appimage
       - arch
     runs-on: ubuntu-24.04
