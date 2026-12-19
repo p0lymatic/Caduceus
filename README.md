@@ -107,6 +107,8 @@ auth_token = ""
 
 For remote gateways, use the gateway's reachable WebSocket URL and configure its token if required. OpenClaw and ACP connections can be configured from the app's connection settings.
 
+When Caduceus connects to Hermes, it loads the active profile into **Settings → Hermes**. Use the refresh button to pick up changes made elsewhere. If a refresh fails, the last loaded values remain visible and read-only until you retry. Editing the provider or model reveals **Save provider and model**. This changes the default for new chats and leaves running chats alone.
+
 ## Keyboard shortcuts
 
 In the main window (Desktop or Classic), press **F1** or choose **Keyboard
@@ -125,6 +127,8 @@ Search and quick switching search locally. Selecting a chat can load it if it is
 ## Spotlight
 
 Spotlight is a compact prompt window that can be toggled with `caduceus --spotlight` (also available as `caduceus --toggle-spotlight`). In GNOME, assign that command to **Ctrl+Space** under **Settings → Keyboard → Custom Shortcuts**.
+
+To open Spotlight higher, set **Settings → Connection → Spotlight → Raise window on open**. Try 120 logical pixels, then close and reopen Spotlight. The setting is shared across designs and ranges from 0 (normal placement) to 320. Wayland compositors control window placement, so the offset works best when new windows are centered. Caduceus limits the offset on small screens.
 
 | Shortcut | Action |
 | --- | --- |
