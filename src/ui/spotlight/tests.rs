@@ -582,6 +582,26 @@ fn spotlight_launch_placement_workflow() {
         prefs.close();
         settle().await;
         sp.window.destroy();
+
+        // Exercise the first map too. No previous allocation or monitor is
+        // available when a desktop shortcut starts a fresh process.
+        let mut state = AppState::new(Config::load_or_create());
+        state.connection = ConnectionStatus::Connected;
+        state.config.appearance.animations_enabled = true;
+        let (tx, _) = async_channel::unbounded();
+        let fresh = SpotlightWindow::new(&app, Rc::new(RefCell::new(state)), tx);
+        fresh.present();
+        settle().await;
+        let panel = fresh.window.child().unwrap();
+        let reserve = fresh.window.height() - panel.height();
+        assert_eq!(fresh.window.width(), saved.width);
+        assert!(
+            (reserve - saved.launch_rise * 2).abs() <= 2,
+            "reserve={reserve}"
+        );
+        assert!(fresh.inner.entry.has_focus() || fresh.inner.entry.focus_child().is_some());
+        crate::ui::test_support::photograph(&fresh.window, "spotlight-first-launch");
+        fresh.window.destroy();
     });
 }
 
