@@ -9,6 +9,7 @@ pub mod screenshot;
 pub mod state;
 mod transcript;
 pub mod ui;
+pub mod version;
 pub mod ws;
 
 use crate::config::{AppearanceConfig, Config};
@@ -24,6 +25,17 @@ const APP_ID: &str = "poly.caduceus.app";
 
 thread_local! {
     static APPEARANCE_PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
+}
+
+fn css_hex(value: &str) -> Option<String> {
+    let c = gtk4::gdk::RGBA::parse(value.trim()).ok()?;
+    let byte = |x: f32| (x.clamp(0., 1.) * 255.).round() as u8;
+    Some(format!(
+        "#{:02x}{:02x}{:02x}",
+        byte(c.red()),
+        byte(c.green()),
+        byte(c.blue())
+    ))
 }
 
 pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
@@ -66,8 +78,28 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
         _ => "",
     };
 
+    let panel_bg = css_hex(&app_cfg.panel_bg);
+    let panel_fg = css_hex(&app_cfg.panel_fg);
+    let mut panel_css = String::new();
+    if let Some(bg) = &panel_bg {
+        panel_css.push_str(&format!(
+            ".sidebar-shell, .hermes-desktop .sidebar-shell {{ background-color: {bg}; }}\n"
+        ));
+        if let Some(fg) = &panel_fg {
+            panel_css.push_str(&format!(
+                ".sidebar-shell, .hermes-desktop .sidebar-shell {{ border-right-color: alpha({fg}, 0.14); }}\n"
+            ));
+        }
+    }
+    if let Some(fg) = &panel_fg {
+        panel_css.push_str(&format!(
+            ".sidebar-shell, .sidebar-shell label, .sidebar-shell button {{ color: {fg}; }}\n"
+        ));
+    }
+
     let css = format!(
         r#"{accent_css}
+{panel_css}
 .chat-messages-box {{
     font-size: {font_sz}px;
 }}
@@ -691,7 +723,6 @@ popover > contents {
 .session-row button.row-actions { padding: 0; min-width: 24px; min-height: 24px; color: alpha(currentColor, 0.7); }
 .hermes-wordmark { color: #154ee7; }
 .dark-shell .hermes-wordmark { color: #80a9ff; }
-.hermes-intro { color: alpha(@window_fg_color, 0.79); font-size: 1.06em; }
 .hermes-desktop .assistant-bubble { background-color: transparent; border: 0; box-shadow: none; padding: 6px 2px; }
 .hermes-desktop .user-bubble {
     background-color: alpha(@accent_color, 0.025);

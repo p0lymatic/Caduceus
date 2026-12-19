@@ -278,7 +278,7 @@ impl MainWindow {
     ) -> Self {
         let window = adw::ApplicationWindow::builder()
             .application(app)
-            .title("Caduceus")
+            .title(crate::version::title())
             .width_request(410)
             .height_request(380)
             .default_width(1100)
@@ -437,7 +437,7 @@ impl MainWindow {
         content_header.pack_start(&toggle_sidebar_btn);
 
         let chat_title_lbl = gtk4::Label::builder()
-            .label("Caduceus")
+            .label(crate::version::title())
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["heading"])
             .build();
@@ -2948,7 +2948,9 @@ impl MainWindow {
             self.inner
                 .desktop_title_text
                 .set_label(tr(lang, "new_session"));
-            self.inner.chat_title_lbl.set_label("Caduceus");
+            self.inner
+                .chat_title_lbl
+                .set_label(&crate::version::title());
         }
         let secs = tr(lang, "seconds_short");
 
@@ -2977,9 +2979,12 @@ impl MainWindow {
             )
         };
 
-        self.inner
-            .chat_title_lbl
-            .set_label(if title.is_empty() { "Caduceus" } else { &title });
+        let chat_title = if title.is_empty() {
+            crate::version::title()
+        } else {
+            title.clone()
+        };
+        self.inner.chat_title_lbl.set_label(&chat_title);
 
         self.inner
             .desktop_title_text
