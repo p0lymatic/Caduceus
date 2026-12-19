@@ -43,6 +43,6 @@ priority = "optional"
 depends = "$auto"
 assets = [
     ["target/release/caduceus", "usr/bin/", "755"],
-    ["assets/poly.caduceus.app.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["assets/poly.caduceus.app-bleeding.svg", "usr/share/icons/hicolor/scalable/apps/poly.caduceus.app.svg", "644"],
     ["packaging/poly.caduceus.app.desktop", "usr/share/applications/", "644"],
 ]

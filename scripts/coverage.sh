@@ -39,12 +39,9 @@ exe="$run/test-binary"
 HOME="$run/home" HERMES_HOME="$run/hermes" XDG_CONFIG_HOME="$run/home/config" \
     XDG_CACHE_HOME="$run/home/cache" XDG_DATA_HOME="$run/home/data" XDG_STATE_HOME="$run/home/state" \
     LLVM_PROFILE_FILE="$run/raw/unit-%m-%p.profraw" "$exe" --test-threads=1
-# These tests use private fixtures. Keep each GTK main context in its own
-# process and deliberately exclude the opt-in live gateway tests.
-for scenario in desktop_workflows hermes_preferences_workflow spotlight_launch_placement_workflow quick_switch_resize_while_closing; do
-    LLVM_PROFILE_FILE="$run/raw/gtk-$scenario-%m-%p.profraw" \
-        bash scripts/test-desktop.sh "$exe" "$scenario" --ignored --test-threads=1 --nocapture
-done
+# The GTK scenarios stay out of hosted CI: headless Mutter there lacks a
+# usable input device, so GDK aborts before the scenarios run. They remain
+# available locally through scripts/test-desktop.sh.
 "$prof" merge -sparse "$run/raw/"*.profraw -o "$run/merged.profdata"
 filter=$(python3 -c 'import re,sys; print("^"+re.escape(sys.argv[1])+"/src/")' "$root")
 args=("$exe" "-instr-profile=$run/merged.profdata" "-include-filename-regex=$filter")
