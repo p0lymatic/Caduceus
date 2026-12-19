@@ -1,4 +1,5 @@
 import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
@@ -45,6 +46,19 @@ export default class CaduceusKeepAbove extends Extension {
 
         // Bind to this window's GTK process, including secondary instances.
         const actions = Gio.DBusActionGroup.get(Gio.DBus.session, bus, path);
+        // An empty input region stops pointer events, but Mutter can still
+        // assign keyboard focus during the map. Only undo that one change.
+        const previous = global.display.focus_window;
+        let focusId = 0;
+        if (name === 'overlay-always-on-top' && previous && previous !== win) {
+            focusId = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                focusId = 0;
+                if (win.has_focus() && previous.get_compositor_private() &&
+                    previous.showing_on_its_workspace())
+                    previous.focus(global.get_current_time());
+                return GLib.SOURCE_REMOVE;
+            });
+        }
         let pinned = false;
         let resizeId = 0;
         let sizeId = 0;
@@ -82,6 +96,8 @@ export default class CaduceusKeepAbove extends Extension {
             signal => actions.connect(`${signal}::${name}`, update));
         const unmanaged = win.connect('unmanaged', () => this._windows.get(win)?.(false));
         this._windows.set(win, restore => {
+            if (focusId)
+                GLib.Source.remove(focusId);
             for (const id of ids)
                 actions.disconnect(id);
             win.disconnect(unmanaged);
