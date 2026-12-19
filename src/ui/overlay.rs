@@ -44,6 +44,7 @@ impl PointerOverlay {
             .can_focus(false)
             .css_classes(["transparent-window"])
             .build();
+        super::keep_above::sync(&window, &state.borrow().config);
         window.maximize();
 
         let drawing_area = gtk4::DrawingArea::builder()
@@ -108,8 +109,10 @@ impl PointerOverlay {
         }
 
         *self.inner.target.borrow_mut() = Some(PointerTarget { x, y, label });
-        self.window.maximize();
-        self.window.set_visible(true);
+        if !self.window.is_visible() {
+            self.window.maximize();
+            self.window.set_visible(true);
+        }
         apply_empty_input_region(&self.window);
         let win_idle = self.window.clone();
         glib::idle_add_local_once(move || {

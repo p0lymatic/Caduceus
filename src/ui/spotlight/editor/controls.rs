@@ -407,7 +407,13 @@ impl Editor {
                 });
             }};
         }
-        option!(hide_on_focus_lost, tr(l, "hide_on_focus_lost"));
+        let (pin, hide) = crate::ui::keep_above::spotlight_rows(&general, &cfg, l);
+        let e = self.clone();
+        pin.connect_active_notify(move |row| e.cfg.borrow_mut().always_on_top = row.is_active());
+        let e = self.clone();
+        hide.connect_active_notify(move |row| {
+            e.cfg.borrow_mut().hide_on_focus_lost = row.is_active()
+        });
         option!(
             clear_screen_after_send,
             l.t(

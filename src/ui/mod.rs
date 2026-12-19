@@ -2,6 +2,7 @@
 mod copy_test;
 mod desktop;
 pub mod icons;
+mod keep_above;
 pub mod main_window;
 pub mod markdown;
 pub mod overlay;

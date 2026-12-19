@@ -25,6 +25,7 @@ pub struct SpotlightConfig {
     pub max_height: i32,
     /// Logical pixels above the usual position, shared by every design.
     pub launch_rise: i32,
+    pub always_on_top: bool,
     pub hide_on_focus_lost: bool,
     pub preset: String,
     pub variants: BTreeMap<String, Look>,
@@ -40,6 +41,7 @@ impl Default for SpotlightConfig {
             width: 760,
             max_height: 620,
             launch_rise: 0,
+            always_on_top: false,
             hide_on_focus_lost: true,
             preset: "minimal".into(),
             variants: Default::default(),

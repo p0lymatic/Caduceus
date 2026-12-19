@@ -145,15 +145,12 @@ fn open_preferences_inner(
     conn_page.add(&shot_group);
 
     let spot_group = adw::PreferencesGroup::builder().title("Spotlight").build();
-    let hide_focus_row = adw::SwitchRow::builder()
-        .title(tr(lang, "hide_on_focus_lost"))
-        .active(cfg.spotlight.hide_on_focus_lost)
-        .build();
     let spot_w_row = super::spotlight::window_width_row(lang, cfg.spotlight.width);
     let spot_rise_row = super::spotlight::launch_rise_row(lang, cfg.spotlight.launch_rise);
     spot_group.add(&spot_rise_row);
     spot_group.add(&spot_w_row);
-    spot_group.add(&hide_focus_row);
+    let (spot_pin, hide_focus_row) =
+        super::keep_above::spotlight_rows(&spot_group, &cfg.spotlight, lang);
     let session_rows =
         super::spotlight::session::SessionRows::new(&spot_group, &cfg.spotlight, lang);
     conn_page.add(&spot_group);
@@ -161,6 +158,7 @@ fn open_preferences_inner(
     let ov_group = adw::PreferencesGroup::builder()
         .title(tr(lang, "overlay"))
         .build();
+    let overlay_pin = super::keep_above::pin_row(&ov_group, cfg.overlay.always_on_top, lang);
     let mcp_bind_row = adw::EntryRow::builder()
         .title(tr(lang, "overlay_mcp_bind"))
         .text(&cfg.overlay.mcp_bind)
@@ -519,6 +517,8 @@ fn open_preferences_inner(
         let quality_row = quality_row.clone();
         let hide_shot_row = hide_shot_row.clone();
         let hide_focus_row = hide_focus_row.clone();
+        let spot_pin = spot_pin.clone();
+        let overlay_pin = overlay_pin.clone();
         let session_rows = session_rows.clone();
         let spot_w_row = spot_w_row.clone();
         let spot_rise_row = spot_rise_row.clone();
@@ -577,6 +577,8 @@ fn open_preferences_inner(
                 st.config.screenshot.jpeg_quality = quality_row.value().round() as u8;
                 st.config.screenshot.hide_window_during_capture = hide_shot_row.is_active();
                 st.config.spotlight.hide_on_focus_lost = hide_focus_row.is_active();
+                st.config.spotlight.always_on_top = spot_pin.is_active();
+                st.config.overlay.always_on_top = overlay_pin.is_active();
                 session_rows.apply(&mut st.config.spotlight);
                 st.config.spotlight.width = spot_w_row.value().round() as i32;
                 st.config.spotlight.launch_rise = spot_rise_row.value().round() as i32;
@@ -634,6 +636,9 @@ fn open_preferences_inner(
                 let new_lang = resolve_lang(&st.config.language);
                 (st.config.clone(), new_lang != old_lang)
             };
+            if let Some(window) = parent_weak.upgrade() {
+                super::keep_above::sync(&window, &new_cfg);
+            }
             let connection = new_cfg.active_instance();
             if old_connection.ws_url != connection.ws_url
                 || old_connection.auth_token != connection.auth_token
@@ -703,6 +708,8 @@ fn open_preferences_inner(
     wire_change!(quality_row, connect_value_notify);
     wire_change!(hide_shot_row, connect_active_notify);
     wire_change!(hide_focus_row, connect_active_notify);
+    wire_change!(spot_pin, connect_active_notify);
+    wire_change!(overlay_pin, connect_active_notify);
     let cb = save_and_notify.clone();
     session_rows.connect_changed(move |_| cb(false));
     wire_change!(spot_w_row, connect_value_notify);

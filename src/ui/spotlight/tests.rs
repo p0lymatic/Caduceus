@@ -602,6 +602,22 @@ fn spotlight_launch_placement_workflow() {
         let saved = Config::load_or_create().spotlight;
         assert_eq!((saved.width, saved.launch_rise), (440, 120));
         assert_eq!(st.borrow().config.spotlight, saved);
+        let pins: Vec<_> = widgets::<adw::SwitchRow>(&prefs)
+            .into_iter()
+            .filter(|r| r.title() == "Всегда сверху")
+            .collect();
+        assert_eq!(pins.len(), 2);
+        let above = |name| app.action_state(name).unwrap().get::<bool>().unwrap();
+        pins[0].set_active(true);
+        assert!(above("spotlight-always-on-top"));
+        assert!(!above("overlay-always-on-top"));
+        pins[1].set_active(true);
+        pins[0].set_active(false);
+        assert!(!above("spotlight-always-on-top"));
+        assert!(above("overlay-always-on-top"));
+        assert!(Config::load_or_create().overlay.always_on_top);
+        pins[1].set_active(false);
+        assert_eq!(st.borrow().config.spotlight, saved);
         let mode = widgets::<adw::ComboRow>(&prefs)
             .into_iter()
             .find(|r| r.title() == "Новый чат")

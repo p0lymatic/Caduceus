@@ -341,6 +341,7 @@ impl SpotlightWindow {
 
     fn sync_preferences(&self) {
         let st = self.inner.state.borrow();
+        super::keep_above::sync(&self.window, &st.config);
         let cfg = &st.config.spotlight;
         let l = resolve_lang(&st.config.language);
         let look = cfg.look();
@@ -627,13 +628,11 @@ impl SpotlightWindow {
                     .upgrade()
                     .is_some_and(|p| p.is_visible())
             {
-                let hide = sp_focus
-                    .inner
-                    .state
-                    .borrow()
-                    .config
-                    .spotlight
-                    .hide_on_focus_lost;
+                let hide = {
+                    let st = sp_focus.inner.state.borrow();
+                    let cfg = &st.config.spotlight;
+                    cfg.hide_on_focus_lost && !cfg.always_on_top
+                };
                 let capturing = sp_focus.capturing();
                 if hide && !capturing && !sp_focus.is_generating() {
                     sp_focus.dismiss();

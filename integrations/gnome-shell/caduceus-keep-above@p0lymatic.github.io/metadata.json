@@ -1,0 +1,8 @@
+{
+  "uuid": "caduceus-keep-above@p0lymatic.github.io",
+  "name": "Caduceus – Keep Above",
+  "description": "Follow the separate Always on Top preferences for Caduceus Spotlight and the click-through pointer overlay.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"],
+  "url": "https://github.com/p0lymatic/Caduceus",
+  "version": 1
+}

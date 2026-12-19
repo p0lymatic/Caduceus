@@ -142,6 +142,7 @@ pub struct ScreenshotConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct OverlayConfig {
+    pub always_on_top: bool,
     pub mcp_bind: String,
     pub mcp_auth_token: String,
     pub top_bar_offset_px: i32,
@@ -176,6 +177,7 @@ impl Default for ScreenshotConfig {
 impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
+            always_on_top: false,
             mcp_bind: "127.0.0.1:9741".to_string(),
             mcp_auth_token: String::new(),
             top_bar_offset_px: 32,

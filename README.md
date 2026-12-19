@@ -164,6 +164,10 @@ To open Spotlight higher, set **Settings → Connection → Spotlight → Raise 
 
 **New chat** in the same section or in the design editor’s **Behaviour** tab controls when Spotlight starts fresh. It keeps the current chat by default. Choose **As soon as Spotlight hides** or **After a delay** (3 minutes by default, adjustable from 1 to 1440). Reopening Spotlight restarts the interval. Only time spent hidden counts. Running requests, pending questions and chat history are preserved. **Keep draft when hidden** controls unsent text separately.
 
+On GNOME Shell 45–51, **Settings → Connection** has separate **Always on Top** switches for Spotlight and the pointer overlay. Both start off. Pinned Spotlight stays open when you switch apps. Unpinning restores the previous focus-loss setting.
+
+The first time you enable either switch, click **Set up** to install the bundled [Caduceus – Keep Above extension](integrations/gnome-shell/caduceus-keep-above@p0lymatic.github.io/extension.js) for your user, then sign out and back in. GNOME must allow user extensions. Both windows use the same extension. After setup you can change the switches while the app is running.
+
 | Shortcut | Action |
 | --- | --- |
 | `Enter` | Send the prompt |
