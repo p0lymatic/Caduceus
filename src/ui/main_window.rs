@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod attachment_chip_tests;
+mod attachment_clear;
 mod attachment_ingress;
 mod chat_find;
 mod code_wrap;
@@ -185,6 +186,7 @@ struct MainWindowInner {
     attachments_strip: gtk4::FlowBox,
     attachment_notice: gtk4::Label,
     attachment_disclosure: gtk4::Button,
+    attachment_clear: attachment_clear::Clear,
     attachments_expanded: std::cell::Cell<bool>,
     attachments_scroll: gtk4::ScrolledWindow,
     pending_attachments: RefCell<Vec<Attachment>>,
@@ -584,6 +586,7 @@ impl MainWindow {
             .css_classes(["flat", "caption", "attachment-disclosure"])
             .visible(false)
             .build();
+        let attachment_clear = attachment_clear::Clear::new(&attachment_disclosure);
         let attachment_notice = gtk4::Label::builder()
             .xalign(0.)
             .wrap(true)
@@ -619,7 +622,8 @@ impl MainWindow {
             .css_classes(["composer-box"])
             .build();
         composer_box.append(&attachments_scroll);
-        composer_box.append(&attachment_disclosure);
+        composer_box.append(&attachment_clear.row);
+        composer_box.append(&attachment_clear.slot);
         composer_box.append(&attachment_notice);
 
         let add_menu_btn = gtk4::Button::builder()
@@ -913,6 +917,7 @@ impl MainWindow {
             attachments_strip,
             attachment_notice,
             attachment_disclosure,
+            attachment_clear,
             attachments_expanded: Default::default(),
             attachments_scroll,
             pending_attachments: RefCell::new(Vec::new()),
@@ -1084,7 +1089,10 @@ impl MainWindow {
             if key != gdk::Key::Escape || m.window.visible_dialog().is_some() {
                 return glib::Propagation::Proceed;
             }
-            if m.close_model_popover() || m.close_focused_chat_find() {
+            if m.close_model_popover()
+                || m.close_focused_chat_find()
+                || m.cancel_focused_attachment_clear()
+            {
                 return glib::Propagation::Stop;
             }
             if m.inner.search_toggle_btn.is_active()
@@ -1169,6 +1177,7 @@ impl MainWindow {
                 .send_blocking(UiCommand::Reconnect(cfg));
         });
 
+        mw.inner.attachment_clear.bind(&mw);
         mw.inner.saved_history.bind(&mw);
         mw.inner.first_submit.bind(&mw);
         mw.inner.model_picker.bind(&mw);
@@ -2009,6 +2018,8 @@ impl MainWindow {
             chip.append(&rm_btn);
             strip.insert(&chip, -1);
         }
+        drop(atts);
+        self.refresh_attachment_clear();
     }
 
     fn is_current_generating(&self) -> bool {
@@ -2920,6 +2931,7 @@ impl MainWindow {
     }
 
     fn refresh_composer_presentation(&self, generating: bool, update_controls: bool) {
+        self.refresh_attachment_clear();
         let buf = self.inner.input_view.buffer();
         let text = buf.text(&buf.start_iter(), &buf.end_iter(), false);
         let has_text = !text.trim().is_empty();

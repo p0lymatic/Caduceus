@@ -177,7 +177,7 @@ fn read_selection(
 }
 
 #[derive(PartialEq, Eq)]
-struct Scope {
+pub(super) struct Scope {
     key: DraftKey,
     live: Option<String>,
     draft_serial: u64,
@@ -191,7 +191,7 @@ fn cancelled(error: &glib::Error) -> bool {
 }
 
 impl MainWindow {
-    fn attachment_scope(&self) -> Option<Scope> {
+    pub(super) fn attachment_scope(&self) -> Option<Scope> {
         if self.inner.opening.get().is_some()
             || !self.window.is_visible()
             || !self.inner.input_view.is_editable()
