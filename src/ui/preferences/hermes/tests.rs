@@ -120,6 +120,10 @@ fn hermes_preferences_workflow() {
         assert_eq!(entry("provider").text(),"test");
         assert_eq!(entry("model").text(),"Current");
         assert_eq!(entry("working_dir").text(),"/code");
+        let approval = find::<adw::ComboRow>(page.upcast_ref(),&|row| row.title() == tr(Lang::En,"approval_mode")).unwrap();
+        let selected = || approval.selected_item().and_downcast::<gtk4::StringObject>().unwrap().string();
+        assert_eq!(selected(), "Default");
+        assert_eq!(approval.model().unwrap().n_items(), 4);
         let number = find::<adw::EntryRow>(page.upcast_ref(),&|row| row.text()=="72").unwrap();
         assert!(calls.is_empty() && http.is_empty() && commands.is_empty());
         entry("model").set_text("unapplied edit");
@@ -149,11 +153,14 @@ fn hermes_preferences_workflow() {
         refresh(&state);
         wait_for(|| !calls.is_empty() && !http.is_empty()).await;
         assert_eq!(http.try_recv().unwrap().0,"GET");
-        calls.try_recv().unwrap().reply.send(Ok(json!({"config":{"model":{"provider":"updated","default":"fresh"}}}))).unwrap();
+        calls.try_recv().unwrap().reply.send(Ok(json!({"config":{"model":{"provider":"updated","default":"fresh"},"approvals":{"mode":"smart"}}}))).unwrap();
         wait_for(|| entry("provider").is_sensitive()).await;
         assert_eq!(entry("provider").text(),"updated");
         assert_eq!(entry("model").text(),"unapplied edit");
         assert_eq!(number.text(),"72");
+        assert_eq!(selected(), tr(Lang::En,"approval_smart"));
+        assert_eq!(approval.model().unwrap().n_items(), 3);
+        assert!(calls.is_empty() && http.is_empty() && commands.is_empty());
         refresh(&state);
         wait_for(|| !calls.is_empty()).await;
         let late = calls.try_recv().unwrap();

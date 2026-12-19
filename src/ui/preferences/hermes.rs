@@ -269,7 +269,7 @@ impl Field {
         }
     }
 
-    fn sync(&self, settings: &Settings) {
+    fn sync(&self, settings: &Settings, lang: Lang) {
         let r = self.row();
         let v = match settings {
             Settings::Ready {
@@ -314,7 +314,21 @@ impl Field {
                 let index = v
                     .and_then(Value::as_str)
                     .and_then(|s| values.iter().position(|v| *v == s));
-                row.set_selected(index.map_or(gtk4::INVALID_LIST_POSITION, |i| i as u32));
+                // AdwComboRow falls back to the first option for an invalid
+                // index. Never imply the server chose it in a partial reply.
+                let list = row.model().and_downcast::<gtk4::StringList>().unwrap();
+                let end = values.len() as u32;
+                if let Some(index) = index {
+                    row.set_selected(index as u32);
+                    if list.n_items() > end {
+                        list.remove(end);
+                    }
+                } else {
+                    if list.n_items() == end {
+                        list.append(lang.t("По умолчанию", "Default", "Standard"));
+                    }
+                    row.set_selected(end);
+                }
             }
         }
     }
@@ -500,7 +514,7 @@ pub(super) fn page(state: &State, tx: &Sender, l: Lang) -> (adw::PreferencesPage
             ));
         }
         for field in &fields {
-            field.sync(&st.hermes_settings);
+            field.sync(&st.hermes_settings, l);
         }
         form.syncing.set(false);
     });
