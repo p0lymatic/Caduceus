@@ -39,6 +39,12 @@ No Electron, no X11 workarounds, and no simulated mouse or keyboard input. Caduc
   <img src="assets/screenshots/caduceus-spotlight-paper.png" width="32%" alt="Spotlight paper design">
 </div>
 
+## Video
+
+[![Watch the Caduceus 1.0 beta promo](assets/screenshots/caduceus-promo-preview.png)](assets/media/caduceus-promo.mp4)
+
+A 28-second tour: the welcome screen, streaming replies, custom panel colors, dark mode, and the Spotlight designs. Click the preview to play the MP4.
+
 ## Requirements
 
 - Linux with GTK 4.12+ and libadwaita 1.5+ development libraries
