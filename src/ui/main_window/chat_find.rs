@@ -7,6 +7,8 @@ use crate::{
 };
 use std::{cell::Cell, collections::VecDeque, time::Duration};
 
+mod code;
+
 const ROW_LIMIT: usize = 512;
 const ROW_BYTES: usize = 32 * 1024;
 const QUERY_BYTES: usize = 1024;
@@ -917,20 +919,28 @@ impl MainWindow {
         f.mark(hit.as_ref().and_then(|h| h.label.upgrade()));
         if let Some(hit) = hit {
             if stepping || (change == Change::Query && changed) {
-                self.jump_chat_find(hit, query.to_owned());
+                self.jump_chat_find(hit, query.to_owned(), stepping);
             }
         }
     }
 
-    fn jump_chat_find(&self, hit: Hit, query: String) {
+    fn jump_chat_find(&self, hit: Hit, query: String, step: bool) {
         let f = &self.inner.chat_find;
         let serial = f.serial.get();
         let jump = f.jump.get().wrapping_add(1);
         f.jump.set(jump);
-        self.queue_chat_find_jump(hit, query, serial, jump, 4);
+        self.queue_chat_find_jump(hit, query, serial, jump, step, 4);
     }
 
-    fn queue_chat_find_jump(&self, hit: Hit, query: String, serial: u64, jump: u64, retries: u8) {
+    fn queue_chat_find_jump(
+        &self,
+        hit: Hit,
+        query: String,
+        serial: u64,
+        jump: u64,
+        step: bool,
+        retries: u8,
+    ) {
         let f = &self.inner.chat_find;
         if let Some(tick) = f.pending_jump.take() {
             tick.remove();
@@ -985,7 +995,14 @@ impl MainWindow {
             };
             let retry = || {
                 if retries != 0 {
-                    mw.queue_chat_find_jump(hit.clone(), query.clone(), serial, jump, retries - 1);
+                    mw.queue_chat_find_jump(
+                        hit.clone(),
+                        query.clone(),
+                        serial,
+                        jump,
+                        step,
+                        retries - 1,
+                    );
                 }
             };
             let Some(bounds) = w
@@ -1023,6 +1040,15 @@ impl MainWindow {
                     (top - 12.).clamp(adj.lower(), (adj.upper() - viewport).max(adj.lower())),
                 );
             }
+            // Keep normal vertical navigation as the query is typed.
+            // Only stepping explicitly to a result can move its code pane;
+            // it must not replace the ordinary vertical jump.
+            if step
+                && mw.window.visible_dialog().is_none()
+                && !code::reveal(&w, &query, target.visible_bytes)
+            {
+                retry();
+            }
         }));
         let tick = self.inner.messages_scroll.add_tick_callback(move |_, _| {
             if let Some(mw) = window_for_tick() {
@@ -1044,3 +1070,6 @@ mod tests;
 
 #[cfg(test)]
 mod table_workflows;
+
+#[cfg(test)]
+mod code_workflows;

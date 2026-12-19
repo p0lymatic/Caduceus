@@ -141,9 +141,18 @@ Unicode case-insensitive, limited to 512 loaded text messages and up to
 32 KiB of each, and marks partial counts. It does not fetch unloaded pages,
 change the transcript, or copy text. A new transcript scope discards the old
 query; live text can update the count without scrolling the reader away.
-Long messages scroll to the matching line, while horizontal scrolling inside
-a code block stays under the reader's control. An explicit hit in a Markdown
-table also reveals its cell horizontally when needed.
+Long messages scroll to the matching line. Stepping through results with
+Enter, Shift+Enter, or the Find navigation buttons can also reveal a plain
+ASCII match horizontally inside its code block. Typing a query and live
+updates do not move a code block sideways. Unicode or ambiguous code matches
+still use the usual vertical jump; scroll the code horizontally by hand if
+needed. An explicit hit in a Markdown table also reveals its cell horizontally.
+
+The scoped private GTK check measures the matched glyphs in the code viewport:
+
+```sh
+bash scripts/test-desktop.sh cargo test --locked markdown_code_find_workflows -- --ignored --test-threads=1
+```
 
 ### Markdown tables
 

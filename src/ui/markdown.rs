@@ -6,6 +6,8 @@ mod table;
 pub use table::Table;
 pub(crate) use table::{is_table_cell, reveal_cell, visit_cells};
 
+pub(crate) const CODE_SCROLLER: &str = "markdown-code-scroll";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum MdBlock {
     RichText(String),
@@ -306,6 +308,7 @@ pub fn render_markdown_into(container: &gtk4::Box, md: &str, ui_lang: ResolvedLa
                 card.append(&header);
 
                 let scroller = gtk4::ScrolledWindow::builder()
+                    .css_classes([CODE_SCROLLER])
                     .hscrollbar_policy(gtk4::PolicyType::Automatic)
                     .vscrollbar_policy(gtk4::PolicyType::Never)
                     .propagate_natural_height(true)
