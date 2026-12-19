@@ -2641,10 +2641,13 @@ impl MainWindow {
         let dismiss = dismiss_after_enter.clone();
         keys.connect_key_pressed(move |_, key, code, _| {
             if quick_switch::key_is_enter(key) {
+                if pressed.get().is_some() {
+                    return glib::Propagation::Stop;
+                }
                 pressed.set(Some(code));
             }
             if key == gdk::Key::Escape {
-                if pressed.get().is_some() && (queue.borrow().is_some() || dismiss.get()) {
+                if pressed.get().is_some() {
                     queue.take();
                     dismiss.set(true);
                 } else if let Some(dialog) = weak_dialog.upgrade() {

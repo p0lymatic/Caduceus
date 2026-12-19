@@ -359,6 +359,11 @@ pub fn handle_backend_event(
                 if execution_generation > 0
                     && st.live_sessions.get(&live_id).is_some_and(|old| {
                         old.stored_id == stored_id
+                            && owner.as_ref().is_none_or(|api| {
+                                old.model_connection
+                                    .as_ref()
+                                    .is_some_and(|p| p.matches(api))
+                            })
                             && old.execution_generation > execution_generation
                     })
                 {

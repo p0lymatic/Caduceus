@@ -7,14 +7,25 @@ use gtk4::glib::translate::IntoGlib;
 use serde_json::json;
 use std::time::Duration;
 
+fn realistic_page(mut page: serde_json::Value) -> serde_json::Value {
+    for row in page["sessions"].as_array_mut().unwrap() {
+        let default = row["profile"].as_str() == Some("default");
+        row["is_default_profile"] = json!(default);
+        if row.get("archived").is_none() {
+            row["archived"] = json!(false);
+        }
+    }
+    page
+}
+
 #[test]
 fn exact_inventory_scope_omits_foreign_stale_and_unverifiable_pages() {
-    let owned =
-        json!({"offset":0,"limit":100,"sessions":[{"id":"one","profile":"default"}],"storage":{}});
+    let owned = realistic_page(json!({"offset":0,"limit":100,
+        "sessions":[{"id":"one","profile":"default"}],"storage":{}}));
     assert!(proven_page(&owned, "default"));
     let mut with_pins = owned.clone();
     with_pins["sessions"] = json!(vec![
-        json!({"id":"later-pin","profile":"default","pinned":true});
+        json!({"id":"later-pin","profile":"default","is_default_profile":true,"archived":false,"pinned":true});
         PAGE + 1
     ]);
     assert!(
@@ -41,6 +52,16 @@ fn exact_inventory_scope_omits_foreign_stale_and_unverifiable_pages() {
     ] {
         let mut bad = owned.clone();
         bad[field] = wrong;
+        assert!(!proven_page(&bad, "default"), "{field}");
+    }
+    for (field, wrong) in [
+        ("is_default_profile", json!(false)),
+        ("is_default_profile", json!("true")),
+        ("profile_name", json!("foreign")),
+        ("archived", json!("true")),
+    ] {
+        let mut bad = owned.clone();
+        bad["sessions"][0][field] = wrong;
         assert!(!proven_page(&bad, "default"), "{field}");
     }
     assert!(proven_page(
@@ -155,7 +176,7 @@ impl MainWindow {
         const C: &str = "quick-fixture-c";
         let hits = Arc::new(Mutex::new(Vec::new()));
         let delayed = Arc::new(Mutex::new(None::<Arc<Notify>>));
-        let page = Arc::new(Mutex::new(
+        let page = Arc::new(Mutex::new(realistic_page(
             json!({"offset":0,"limit":100,"storage":{},"sessions":[
                 {"id": A,"title":"Закреплённая тема","pinned":true,"profile":"default","message_count":3},
                 {"id": B,"title":"Übersicht Straße","source":"telegram","profile":"default","message_count":2},
@@ -165,7 +186,7 @@ impl MainWindow {
                 {"id":"duplicate","title":"Ambiguous A","profile":"default"},
                 {"id":"duplicate","title":"Ambiguous B","profile":"default"}
             ]}),
-        ));
+        )));
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -283,11 +304,19 @@ impl MainWindow {
         // and filtering while unavailable do not start a dashboard read.
         assert!(self.open_quick_switch(None));
         let quick = view();
-        wait_for("the private native picker is visible", || {
+        wait_for("the private native picker is visible and focused", || {
             quick.dialog.is_mapped()
+                && gtk4::prelude::GtkWindowExt::focus(&self.window).is_some_and(|f| {
+                    f.is_ancestor(&quick.search) || f == *quick.search.upcast_ref::<gtk4::Widget>()
+                })
         })
         .await;
         assert!(quick.empty.text().contains("недоступен"));
+        assert_eq!(
+            editors(),
+            before,
+            "opening with an empty query preserves the editor"
+        );
         quick.search.set_text("u\u{308}BERSICHT STRASSE");
         settle().await;
         assert_eq!(count(), 0);
@@ -303,6 +332,19 @@ impl MainWindow {
         .await;
         assert_eq!(quick.search.text(), "u\u{308}BERSICHT STRASSE");
         assert_eq!(quick.selected().as_deref(), Some(B));
+        let keys = test_key(&quick, gtk4::PropagationPhase::Capture);
+        press(&keys, gdk::Key::Return, 36);
+        quick.search.emit_by_name::<()>("activate", &[]);
+        quick.search.set_text("Закреплённая");
+        assert!(press(&keys, gdk::Key::Return, 36));
+        quick.search.emit_by_name::<()>("activate", &[]);
+        release(&keys, gdk::Key::Return, 36);
+        assert!(
+            !is_closed(),
+            "a held key must not rearm on a newly typed query"
+        );
+        assert_eq!(self.active_id().as_deref(), Some(A));
+        assert!(commands.try_recv().is_err());
         let (_, v) = hits.lock().unwrap()[0].clone();
         assert!(v.contains("limit=100") && v.contains("profile=default"));
         assert_eq!(editors(), before);
@@ -326,8 +368,8 @@ impl MainWindow {
         // closes on key release, with no draft, network or history mutation.
         assert!(self.open_quick_switch(None));
         assert!(Rc::ptr_eq(&view(), &quick));
-        for _ in 0..3 {
-            assert!(!press(&keys, gdk::Key::Return, 36));
+        for i in 0..3 {
+            assert_eq!(press(&keys, gdk::Key::Return, 36), i > 0);
             quick.search.emit_by_name::<()>("activate", &[]);
             assert!(!is_closed());
         }
@@ -408,8 +450,8 @@ impl MainWindow {
             .unwrap();
         entry.set_text(title(self.lang()));
         settle().await;
-        for _ in 0..3 {
-            assert!(!press(&keys, gdk::Key::Return, 36));
+        for i in 0..3 {
+            assert_eq!(press(&keys, gdk::Key::Return, 36), i > 0);
             entry.emit_by_name::<()>("activate", &[]);
             assert!(is_closed() && palette.is_mapped());
         }
@@ -522,6 +564,9 @@ impl MainWindow {
         assert!(self.open_quick_switch(None));
         let q = view();
         q.search.set_text("Другая");
+        let keys = test_key(&q, gtk4::PropagationPhase::Capture);
+        press(&keys, gdk::Key::Return, 36);
+        q.search.emit_by_name::<()>("activate", &[]);
         let stale = q.rows.borrow()[0].0.clone();
         let hold = Arc::new(Notify::new());
         delayed.lock().unwrap().replace(hold.clone());
@@ -541,8 +586,68 @@ impl MainWindow {
         assert!(commands.try_recv().is_err());
         assert_eq!(count(), 3);
         assert!(no_calls.try_recv().is_err());
-        assert!(q.dialog.close());
-        wait_for("closed after replacement", &is_closed).await;
+        press(&keys, gdk::Key::Escape, 9);
+        release(&keys, gdk::Key::Escape, 9);
+        assert!(
+            !is_closed(),
+            "a route replacement must not forget a physical Return hold"
+        );
+        release(&keys, gdk::Key::Return, 36);
+        wait_for("closed after replacement and key release", &is_closed).await;
+        assert!(commands.try_recv().is_err());
+
+        // The same stored/live textual id on a proven replacement is not
+        // the still-displayed old socket's live chat. An explicit choice
+        // can do one fresh resume, even if the old generation was higher.
+        self.state()
+            .borrow_mut()
+            .live_sessions
+            .get_mut(A)
+            .unwrap()
+            .execution_generation = 18;
+        let fresh_api = fixture_api(&cfg);
+        event(BackendEvent::DesktopApi(fresh_api.clone()));
+        self.reload_history();
+        wait_for("new connection inventory", || {
+            self.inner.quick_switch.inventory.borrow().is_some()
+        })
+        .await;
+        assert!(self.open_quick_switch(None));
+        let fresh = view();
+        fresh.search.set_text("Закреплённая");
+        let row = fresh.rows.borrow()[0].0.clone();
+        fresh.list.emit_by_name::<()>("row-activated", &[&row]);
+        let UiCommand::ResumeSession {
+            selection,
+            stored_id,
+            guard: Some(guard),
+            ..
+        } = commands.try_recv().unwrap()
+        else {
+            panic!("same id on replacement must resume");
+        };
+        assert_eq!(stored_id, A);
+        assert!(guard.allows(&fresh_api, &cfg));
+        event(BackendEvent::SessionResumed {
+            selection,
+            owner: Some(fresh_api.clone()),
+            live_id: A.into(),
+            stored_id: A.into(),
+            title: "Owned same-ID replacement".into(),
+            messages: vec![],
+            running: false,
+            for_spotlight: false,
+            execution_generation: 2,
+        });
+        wait_for("fresh chat accepted for exact owner", &is_closed).await;
+        let st = self.state().borrow();
+        let same = &st.live_sessions[A];
+        assert_eq!(same.execution_generation, 2);
+        assert!(same.model_connection.as_ref().unwrap().matches(&fresh_api));
+        drop(st);
+        assert_eq!(draft(), before.0);
+        assert_eq!(count(), 4);
+        assert!(commands.try_recv().is_err());
 
         *self.state().borrow_mut() = backup;
         self.invalidate_sidebar_page();

@@ -83,8 +83,8 @@ or unverified lists. For older conversations use **History** separately.
 
 Use the arrows and Return to pick a row, or Escape to close without opening
 anything. The current chat simply closes the picker. A different chat opens
-through the usual selection workflow, with no searching or fetching before
-you choose it. Drafts remain with their conversations.
+through the usual selection workflow. Opening and filtering the picker
+do not contact the gateway. Drafts remain with their conversations.
 
 ### Reusing a message in the current draft
 

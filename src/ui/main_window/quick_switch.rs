@@ -31,6 +31,7 @@ struct View {
     recursing: Cell<bool>,
     accepted: Cell<bool>,
     enter: Cell<Option<u32>>,
+    can_arm: Cell<bool>,
     escape: Cell<Option<u32>>,
     dismiss: Cell<bool>,
     armed: RefCell<Option<Pick>>,
@@ -85,9 +86,9 @@ pub(super) fn proven_page(page: &serde_json::Value, profile: &str) -> bool {
     if profile.trim().is_empty()
         || page["offset"].as_u64() != Some(0)
         || page["limit"].as_u64() != Some(PAGE as u64)
-        || page
-            .get("profile")
-            .is_some_and(|p| p.as_str() != Some(profile))
+        || ["profile", "profile_name"]
+            .iter()
+            .any(|field| page.get(field).is_some_and(|p| p.as_str() != Some(profile)))
         || page.get("ok").is_some_and(|v| v.as_bool() != Some(true))
         || page
             .get("storage")
@@ -97,9 +98,14 @@ pub(super) fn proven_page(page: &serde_json::Value, profile: &str) -> bool {
     }
     page["sessions"].as_array().is_some_and(|rows| {
         rows.len() <= ROW_CAP
-            && rows
-                .iter()
-                .all(|row| row["profile"].as_str() == Some(profile))
+            && rows.iter().all(|row| {
+                row["profile"].as_str() == Some(profile)
+                    && row["is_default_profile"].as_bool() == Some(profile == "default")
+                    && row["archived"].is_boolean()
+                    && row
+                        .get("profile_name")
+                        .is_none_or(|v| v.as_str() == Some(profile))
+            })
     })
 }
 
@@ -189,6 +195,17 @@ fn candidates(
         .collect()
 }
 
+fn active_owned_id<'a>(st: &'a AppState, route: &ChatRoute) -> Option<&'a str> {
+    let chat = st
+        .main_session_id
+        .as_ref()
+        .and_then(|id| st.live_sessions.get(id))?;
+    chat.model_connection
+        .as_ref()
+        .is_some_and(|proof| proof.matches(&route.api))
+        .then_some(chat.stored_id.as_str())
+}
+
 pub(super) fn key_is_enter(key: gdk::Key) -> bool {
     matches!(
         key,
@@ -231,8 +248,13 @@ impl View {
         })
     }
 
-    fn clear_keys(&self) {
+    fn cancel_pick(&self) {
         self.armed.take();
+        self.can_arm.set(false);
+    }
+
+    fn clear_keys(&self) {
+        self.cancel_pick();
         self.enter.set(None);
         self.escape.set(None);
         self.dismiss.set(false);
@@ -326,7 +348,9 @@ impl MainWindow {
         };
         view.route.replace(now);
         if route_changed {
-            view.clear_keys();
+            // A replacement may make the pick stale, not release the user's
+            // key. Keep the hardware hold until its actual release.
+            view.cancel_pick();
             view.search.set_text("");
         }
         let l = self.lang();
@@ -336,11 +360,9 @@ impl MainWindow {
         let mut entries = Vec::new();
         if source.is_some() && !oversized {
             let st = self.state().borrow();
-            let active = st
-                .main_session_id
+            let active = source
                 .as_ref()
-                .and_then(|id| st.live_sessions.get(id))
-                .map(|s| s.stored_id.as_str());
+                .and_then(|route| active_owned_id(&st, route));
             let h = &st.config.hermes;
             entries = candidates(&st.sessions, h.pins.get(&h.active_instance_id), active, l);
             let folded = chat_find::fold(&query);
@@ -358,7 +380,7 @@ impl MainWindow {
             // Preserve a selected row on an ordinary refresh, but not a row
             // pointer or armed activation from another inventory generation.
             let previous = (!route_changed).then(|| view.selected()).flatten();
-            view.armed.take();
+            view.cancel_pick();
             while let Some(row) = view.list.first_child() {
                 view.list.remove(&row);
             }
@@ -457,13 +479,7 @@ impl MainWindow {
         {
             return;
         }
-        let is_current = {
-            let st = self.state().borrow();
-            st.main_session_id
-                .as_ref()
-                .and_then(|id| st.live_sessions.get(id))
-                .is_some_and(|c| c.stored_id == pick.id)
-        };
+        let is_current = active_owned_id(&self.state().borrow(), &pick.token) == Some(&pick.id);
         if is_current {
             view.dialog.close();
             return;
@@ -506,6 +522,7 @@ impl MainWindow {
             .margin_end(12)
             .margin_top(10)
             .margin_bottom(12)
+            .focusable(true)
             .build();
         let search = gtk4::SearchEntry::new();
         search.add_css_class("quick-chat-query");
@@ -546,7 +563,10 @@ impl MainWindow {
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&body));
         dialog.set_child(Some(&toolbar));
-        dialog.set_focus(Some(&search));
+        // Initial native dialog focus is neutral. Focusing GtkSearchEntry
+        // implicitly can select emerging query text and take GTK PRIMARY
+        // from the previous editor; use the explicit no-selection path.
+        dialog.set_focus(Some(&body));
         let view = Rc::new(View {
             dialog,
             search,
@@ -563,6 +583,7 @@ impl MainWindow {
             recursing: Default::default(),
             accepted: Default::default(),
             enter: Default::default(),
+            can_arm: Default::default(),
             escape: Default::default(),
             dismiss: Default::default(),
             armed: Default::default(),
@@ -573,7 +594,7 @@ impl MainWindow {
         let search_v = weak.clone();
         view.search.connect_changed(move |_| {
             if let Some((mw, v)) = search_get().zip(search_v.upgrade()) {
-                v.armed.take();
+                v.cancel_pick();
                 mw.refresh_quick_switch();
             }
         });
@@ -594,9 +615,9 @@ impl MainWindow {
                 // GTK has let the input method handle Return first. Wait
                 // for release before closing, or repeat can reach Send.
                 if v.enter.get().is_some()
+                    && v.can_arm.replace(false)
                     && v.escape.get().is_none()
                     && !v.dismiss.get()
-                    && v.armed.borrow().is_none()
                 {
                     let p = v.selected().and_then(|id| v.pick(id));
                     v.armed.replace(p);
@@ -610,20 +631,21 @@ impl MainWindow {
         key.connect_key_pressed(move |_, k, code, mods| {
             if let Some(v) = down.upgrade() {
                 if k == gdk::Key::Escape {
-                    v.armed.take();
+                    v.cancel_pick();
                     v.escape.set(Some(code));
                     return glib::Propagation::Stop;
                 }
-                if key_is_enter(k)
-                    && !mods.intersects(
+                if key_is_enter(k) {
+                    if v.enter.get().is_some() {
+                        return glib::Propagation::Stop;
+                    }
+                    v.enter.set(Some(code));
+                    v.can_arm.set(!mods.intersects(
                         gdk::ModifierType::SHIFT_MASK
                             | gdk::ModifierType::CONTROL_MASK
                             | gdk::ModifierType::ALT_MASK
                             | gdk::ModifierType::SUPER_MASK,
-                    )
-                    && v.enter.replace(Some(code)) != Some(code)
-                {
-                    v.armed.take();
+                    ));
                 }
             }
             glib::Propagation::Proceed
@@ -640,6 +662,7 @@ impl MainWindow {
                     }
                 } else if key_is_enter(k) && v.enter.replace(None) == Some(code) {
                     let p = v.armed.take();
+                    v.can_arm.set(false);
                     if v.dismiss.replace(false) {
                         v.dialog.close();
                     } else if v.escape.get().is_none() {
@@ -661,7 +684,7 @@ impl MainWindow {
             ) && !mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK)
             {
                 if let Some(v) = mv.upgrade() {
-                    v.armed.take();
+                    v.cancel_pick();
                     v.move_by(matches!(k, gdk::Key::Up | gdk::Key::KP_Up));
                     return glib::Propagation::Stop;
                 }
@@ -720,7 +743,20 @@ impl MainWindow {
         q.view.replace(Some(view.clone()));
         self.refresh_quick_switch();
         view.dialog.present(Some(&self.window));
-        chat_find::focus_without_selecting(view.search.clone().upcast());
+        let get = weak_window(self);
+        let shown = Rc::downgrade(&view);
+        let neutral = body.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some((mw, v)) = get().zip(shown.upgrade()) {
+                if mw.quick_view_active(&v)
+                    && chat_find::focus_without_selecting(v.search.clone().upcast())
+                {
+                    if let Some(body) = neutral.upgrade() {
+                        body.set_focusable(false);
+                    }
+                }
+            }
+        });
         true
     }
 }
