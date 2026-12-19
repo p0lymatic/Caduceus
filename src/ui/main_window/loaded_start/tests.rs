@@ -254,6 +254,9 @@ async fn exercise(mw: &MainWindow, commands: &async_channel::Receiver<UiCommand>
     assert!((adjustment.value() - y).abs() < 2.);
 
     assert!(editor.grab_focus());
+    // The test deliberately selected the transcript above; GTK's PRIMARY
+    // moves to that selection. Make a fresh editor selection for remount.
+    buf.select_range(&buf.iter_at_offset(12), &buf.iter_at_offset(3));
     {
         let mut st = mw.state().borrow_mut();
         let selected = st.live_sessions.get_mut(SAVED).unwrap();
