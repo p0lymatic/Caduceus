@@ -383,6 +383,32 @@ fn display_path(path: &str) -> String {
         .collect()
 }
 
+fn filter_text(l: Lang, inspector: bool) -> (&'static str, &'static str) {
+    if inspector {
+        (
+            l.t(
+                "Фильтр загруженных изменений",
+                "Filter loaded changes",
+                "Geladene Änderungen filtern",
+            ),
+            l.t(
+                "Нет совпадений среди загруженных файлов",
+                "No matches among loaded files",
+                "Keine Treffer unter den geladenen Dateien",
+            ),
+        )
+    } else {
+        (
+            l.t("Найти файл", "Find a file", "Datei suchen"),
+            l.t(
+                "Нет совпадений",
+                "No matching files",
+                "Keine passenden Dateien",
+            ),
+        )
+    }
+}
+
 fn draw(p: &Page, snapshot: &Snapshot, preview: &Rc<Preview>) {
     let l = p.l;
     let Snapshot::Review {
@@ -476,9 +502,14 @@ fn draw(p: &Page, snapshot: &Snapshot, preview: &Rc<Preview>) {
         return;
     }
 
+    let inspector = p.workspace_route == Some(Route::Git);
+    let (filter_label, no_matches_label) = filter_text(l, inspector);
     let filter = gtk4::SearchEntry::builder()
-        .placeholder_text(l.t("Найти файл", "Find a file", "Datei suchen"))
+        .placeholder_text(filter_label)
         .build();
+    if inspector {
+        filter.update_property(&[gtk4::accessible::Property::Label(filter_label)]);
+    }
     p.append(&filter);
     let mut groups = Vec::new();
     for side in [
@@ -544,11 +575,7 @@ fn draw(p: &Page, snapshot: &Snapshot, preview: &Rc<Preview>) {
             groups.push((section.downgrade(), matches));
         }
     }
-    let no_matches = caption(l.t(
-        "Нет совпадений",
-        "No matching files",
-        "Keine passenden Dateien",
-    ));
+    let no_matches = caption(no_matches_label);
     no_matches.set_visible(false);
     p.append(&no_matches);
     filter.connect_search_changed(move |entry| {
@@ -841,3 +868,6 @@ mod tests {
         assert!(exact_patch(Side::Untracked, "", Lang::En).is_ok());
     }
 }
+
+#[cfg(test)]
+mod filter_tests;
