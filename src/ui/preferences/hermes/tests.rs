@@ -58,6 +58,7 @@ fn hermes_preferences_workflow() {
         let unavailable = fail.clone();
         let app = axum::Router::new().fallback(
             move |method: axum::http::Method, uri: axum::http::Uri, body: axum::body::Bytes| {
+                let assignment = uri.path() == "/api/model/set";
                 let _ = captured.send((method, uri, body));
                 let down = unavailable.load(std::sync::atomic::Ordering::Relaxed);
                 async move {
@@ -65,6 +66,14 @@ fn hermes_preferences_workflow() {
                         return (
                             axum::http::StatusCode::SERVICE_UNAVAILABLE,
                             axum::Json(json!({})),
+                        );
+                    }
+                    if assignment {
+                        return (
+                            axum::http::StatusCode::OK,
+                            axum::Json(json!({
+                                "ok":true, "scope":"main", "provider":"canonical", "model":"v2"
+                            })),
                         );
                     }
                     (
@@ -120,6 +129,8 @@ fn hermes_preferences_workflow() {
         assert_eq!(entry("provider").text(),"test");
         assert_eq!(entry("model").text(),"Current");
         assert_eq!(entry("working_dir").text(),"/code");
+        let assign = find::<gtk4::Button>(page.upcast_ref(),&|b| b.label().as_deref()==Some("Save provider and model")).unwrap();
+        assert!(!assign.is_visible());
         let approval = find::<adw::ComboRow>(page.upcast_ref(),&|row| row.title() == tr(Lang::En,"approval_mode")).unwrap();
         let selected = || approval.selected_item().and_downcast::<gtk4::StringObject>().unwrap().string();
         assert_eq!(selected(), "Default");
@@ -160,6 +171,33 @@ fn hermes_preferences_workflow() {
         assert_eq!(number.text(),"72");
         assert_eq!(selected(), tr(Lang::En,"approval_smart"));
         assert_eq!(approval.model().unwrap().n_items(), 3);
+        assert!(calls.is_empty() && http.is_empty() && commands.is_empty());
+
+        entry("provider").set_text("");
+        assert!(assign.is_visible() && !assign.is_sensitive());
+        entry("provider").set_text("replacement");
+        entry("model").set_text(" new-model ");
+        assert!(assign.is_sensitive() && http.is_empty());
+        glib::timeout_future(Duration::from_millis(150)).await;
+        crate::ui::test_support::photograph(win.upcast_ref(),"hermes-model-edit");
+        for reject in [true, false] {
+            fail.store(reject, std::sync::atomic::Ordering::Relaxed);
+            assign.emit_clicked();
+            assert!(!entry("provider").is_sensitive() && !entry("model").is_sensitive());
+            wait_for(|| !http.is_empty() && entry("model").is_sensitive()).await;
+            let (method,uri,body) = http.try_recv().unwrap();
+            assert_eq!(method,"POST");
+            assert_eq!(uri.to_string(),"/api/model/set?profile=default");
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"scope":"main","provider":"replacement","model":"new-model"}));
+            assert_eq!(assign.is_visible(), reject);
+            if reject {
+                assert_eq!(entry("model").text(), " new-model ");
+                assert!(commands.is_empty() && entry("model").has_css_class("error"));
+            }
+        }
+        assert_eq!(entry("provider").text(),"canonical");
+        assert_eq!(entry("model").text(),"v2");
+        assert!(matches!(commands.try_recv(),Ok(UiCommand::FetchModels)));
         assert!(calls.is_empty() && http.is_empty() && commands.is_empty());
         refresh(&state);
         wait_for(|| !calls.is_empty()).await;

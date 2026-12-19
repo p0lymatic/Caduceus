@@ -3,7 +3,7 @@ use crate::{
     desktop_api::{
         settings::{
             fields::{HermesKind, HERMES_SPECS},
-            Refresh, Settings,
+            Edit, Refresh, Settings,
         },
         Api,
     },
@@ -88,9 +88,14 @@ struct Form {
 
 impl Form {
     fn save(&self, key: &'static str, value: Value) {
+        self.submit(Edit::Field(key, value), || {});
+    }
+
+    fn submit(&self, edit: Edit, applied: impl FnOnce() + 'static) {
         if self.syncing.get() {
             return;
         }
+        let key = edit.key();
         let api = {
             let mut st = self.state.borrow_mut();
             let Some(api) = current(&st).cloned() else {
@@ -105,7 +110,11 @@ impl Form {
             else {
                 return;
             };
-            if values.get(key) == Some(&value) || !saving.insert(key) {
+            if matches!(&edit, Edit::Field(_, v) if values.get(key) == Some(v)) {
+                applied();
+                return;
+            }
+            if !saving.insert(key) {
                 return;
             }
             api
@@ -114,7 +123,7 @@ impl Form {
         let state = Rc::downgrade(&self.state);
         let tx = self.tx.clone();
         glib::spawn_future_local(async move {
-            let ok = api.save_setting(key, &value).await.is_ok();
+            let result = api.save_setting(edit).await;
             let Some(state) = state.upgrade() else { return };
             {
                 let mut st = state.borrow_mut();
@@ -133,12 +142,13 @@ impl Form {
                     return;
                 };
                 saving.remove(key);
-                if ok {
-                    values.insert(key, value);
+                if let Ok(changes) = result {
+                    values.extend(changes);
+                    applied();
                     if *failed == Some(key) {
                         *failed = None;
                     }
-                    if matches!(key, "provider" | "model") {
+                    if key == "model" {
                         let _ = tx.try_send(UiCommand::FetchModels);
                     }
                 } else {
@@ -150,9 +160,10 @@ impl Form {
     }
 
     fn entry(&self, key: &'static str, title: &str, description: &str, numeric: bool) -> Field {
+        let paired = matches!(key, "provider" | "model");
         let row = adw::EntryRow::builder()
             .title(title)
-            .show_apply_button(true)
+            .show_apply_button(!paired)
             .build();
         if !description.is_empty() {
             row.set_tooltip_text(Some(description));
@@ -175,7 +186,7 @@ impl Form {
         let f = self.clone();
         let applied = dirty.clone();
         row.connect_apply(move |row| {
-            if f.syncing.get() {
+            if paired || f.syncing.get() {
                 return;
             }
             let text = row.text();
@@ -192,13 +203,79 @@ impl Form {
             } else {
                 json!(text)
             };
-            applied.set(false);
-            f.save(key, value);
+            let dirty = applied.clone();
+            f.submit(Edit::Field(key, value), move || dirty.set(false));
         });
         Field {
             key,
             kind: Control::Entry(row, dirty),
         }
+    }
+
+    fn bind_assignment(
+        &self,
+        group: &adw::PreferencesGroup,
+        provider: &Field,
+        model: &Field,
+    ) -> Rc<dyn Fn()> {
+        let (Control::Entry(provider, p_dirty), Control::Entry(model, m_dirty)) =
+            (&provider.kind, &model.kind)
+        else {
+            unreachable!()
+        };
+        let apply = gtk4::Button::builder()
+            .label(self.lang.t(
+                "Сохранить провайдера и модель",
+                "Save provider and model",
+                "Anbieter und Modell speichern",
+            ))
+            .css_classes(["flat"])
+            .build();
+        group.set_header_suffix(Some(&apply));
+        let form = self.clone();
+        let dirty = (p_dirty.clone(), m_dirty.clone());
+        let rows = (provider.clone(), model.clone());
+        apply.connect_clicked(move |_| {
+            let edit = Edit::Model {
+                provider: rows.0.text().trim().to_owned(),
+                model: rows.1.text().trim().to_owned(),
+            };
+            let dirty = dirty.clone();
+            form.submit(edit, move || {
+                dirty.0.set(false);
+                dirty.1.set(false);
+            });
+        });
+        let state = self.state.clone();
+        let sync = {
+            let apply = apply.downgrade();
+            let provider = provider.downgrade();
+            let model = model.downgrade();
+            Rc::new(move || {
+                let (Some(button), Some(p), Some(m)) =
+                    (apply.upgrade(), provider.upgrade(), model.upgrade())
+                else {
+                    return;
+                };
+                let st = state.borrow();
+                let Settings::Ready { values, saving, .. } = &st.hermes_settings else {
+                    button.set_visible(false);
+                    return;
+                };
+                let p = p.text();
+                let m = m.text();
+                let saved = |key| values.get(key).and_then(Value::as_str).unwrap_or_default();
+                button.set_visible(p.trim() != saved("provider") || m.trim() != saved("model"));
+                button.set_sensitive(
+                    !saving.contains("model") && !p.trim().is_empty() && !m.trim().is_empty(),
+                );
+            })
+        };
+        for row in [provider, model] {
+            let sync = sync.clone();
+            row.connect_changed(move |_| sync());
+        }
+        sync
     }
 
     fn toggle(&self, key: &'static str, title: &str, desc: &str) -> Field {
@@ -278,12 +355,17 @@ impl Field {
                 failed,
                 ..
             } => {
-                let busy = saving.contains(self.key);
+                let key = if self.key == "provider" {
+                    "model"
+                } else {
+                    self.key
+                };
+                let busy = saving.contains(key);
                 r.set_sensitive(!busy);
                 if busy {
                     return;
                 }
-                if *failed == Some(self.key) {
+                if *failed == Some(key) {
                     r.add_css_class("error");
                 } else {
                     r.remove_css_class("error");
@@ -370,10 +452,13 @@ pub(super) fn page(state: &State, tx: &Sender, l: Lang) -> (adw::PreferencesPage
         .title(tr(l, "agent"))
         .build();
     page.add(&agent);
+    let provider = form.entry("provider", tr(l, "provider"), "", false);
+    let model = form.entry("model", tr(l, "model"), "", false);
+    let sync_model_action = form.bind_assignment(&agent, &provider, &model);
     let labels = |keys: &[&str]| keys.iter().map(|k| tr(l, k)).collect::<Vec<_>>();
     let mut fields = vec![
-        form.entry("provider", tr(l, "provider"), "", false),
-        form.entry("model", tr(l, "model"), "", false),
+        provider,
+        model,
         form.choice(
             "reasoning",
             tr(l, "reasoning_effort"),
@@ -516,6 +601,7 @@ pub(super) fn page(state: &State, tx: &Sender, l: Lang) -> (adw::PreferencesPage
         for field in &fields {
             field.sync(&st.hermes_settings, l);
         }
+        sync_model_action();
         form.syncing.set(false);
     });
     (page, sync)

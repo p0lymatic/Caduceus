@@ -12,6 +12,20 @@ use tokio::time::timeout;
 
 pub(crate) type Values = BTreeMap<&'static str, Value>;
 
+pub(crate) enum Edit {
+    Field(&'static str, Value),
+    Model { provider: String, model: String },
+}
+
+impl Edit {
+    pub(crate) fn key(&self) -> &'static str {
+        match self {
+            Self::Field(key, _) => key,
+            Self::Model { .. } => "model",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refresh {
     Idle,
@@ -169,9 +183,28 @@ impl Api {
             .flatten()
     }
 
-    // Only send the edited key. Never send a fetched document or materialize
-    // all the server's default settings into the user's config.yaml.
-    pub(crate) async fn save_setting(&self, key: &'static str, value: &Value) -> Result<()> {
+    pub(crate) async fn save_setting(&self, edit: Edit) -> Result<Values> {
+        match edit {
+            // config.set model requires a live chat. Profile assignments are
+            // validated as one pair and can return normalized identifiers.
+            Edit::Model { provider, model } => {
+                let reply = self
+                    .post(
+                        "/api/model/set",
+                        json!({"scope":"main", "provider":provider, "model":model}),
+                    )
+                    .await?;
+                assignment(&reply, &self.profile)
+            }
+            Edit::Field(key, value) => {
+                self.save_field(key, &value).await?;
+                Ok(Values::from([(key, value)]))
+            }
+        }
+    }
+
+    // Never submit a fetched document or materialize server defaults on disk.
+    async fn save_field(&self, key: &'static str, value: &Value) -> Result<()> {
         let reply = if let Some(patch) = patch(key, value) {
             self.put(
                 "/api/config?preserve_language=true",
@@ -191,6 +224,7 @@ impl Api {
         };
         if !scoped(&reply, &self.profile)
             || reply.get("ok") == Some(&Value::Bool(false))
+            || reply.get("confirm_required") == Some(&Value::Bool(true))
             || reply.get("error").is_some_and(|v| !v.is_null())
         {
             return Err("Hermes rejected this setting".into());
@@ -199,10 +233,25 @@ impl Api {
     }
 }
 
-fn patch(key: &str, value: &Value) -> Option<Value> {
-    if key == "provider" {
-        return Some(json!({"model":{"provider":value}}));
+fn assignment(reply: &Value, profile: &str) -> Result<Values> {
+    if !scoped(reply, profile)
+        || reply["ok"] != true
+        || reply["scope"] != "main"
+        || reply["confirm_required"] == true
+        || !reply["error"].is_null()
+        || ["provider", "model"]
+            .iter()
+            .any(|key| reply[*key].as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return Err("Hermes did not confirm the profile model".into());
     }
+    Ok(Values::from([
+        ("provider", reply["provider"].clone()),
+        ("model", reply["model"].clone()),
+    ]))
+}
+
+fn patch(key: &str, value: &Value) -> Option<Value> {
     HERMES_SPECS.iter().find(|f| f.key == key)?;
     Some(match key.split_once('.') {
         Some((group, field)) => json!({ (group):{ (field):value } }),
@@ -244,10 +293,21 @@ mod tests {
             Some(json!({"compression":{"threshold":0.7}}))
         );
         assert_eq!(patch("model", &json!("m")), None);
-        assert_eq!(
-            patch("provider", &json!("local")),
-            Some(json!({"model":{"provider":"local"}}))
-        );
+        assert_eq!(patch("provider", &json!("local")), None);
+    }
+
+    #[test]
+    fn assigned_model_must_be_confirmed_and_belong_to_the_active_profile() {
+        let mut reply = json!({"ok":true,"scope":"main","provider":"host","model":"small","profile":"work","base_url":"private"});
+        let assigned = assignment(&reply, "work").unwrap();
+        assert_eq!(assigned.len(), 2);
+        assert_eq!(assigned["model"], "small");
+        assert!(assignment(&reply, "default").is_err());
+        reply["confirm_required"] = json!(true);
+        assert!(assignment(&reply, "work").is_err());
+        reply["confirm_required"] = json!(false);
+        reply["scope"] = json!("auxiliary");
+        assert!(assignment(&reply, "work").is_err());
     }
 }
 
