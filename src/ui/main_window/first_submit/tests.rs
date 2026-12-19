@@ -671,11 +671,11 @@ impl MainWindow {
         settle().await;
         put("planned first text", vec![file("planned-file", false)]);
 
-        for (style, lang, width, title) in [
-            ("desktop", "ru", 410, "Для нового чата"),
-            ("classic", "en", 1100, "For new chat"),
-            ("classic", "en", 410, "For new chat"),
-            ("desktop", "de", 410, "Für neuen Chat"),
+        for (style, lang, width) in [
+            ("desktop", "ru", 410),
+            ("classic", "en", 1100),
+            ("classic", "en", 410),
+            ("desktop", "de", 410),
         ] {
             {
                 let mut s = self.state().borrow_mut();
@@ -685,7 +685,7 @@ impl MainWindow {
             self.window.set_default_size(width, 640);
             self.retranslate();
             settle().await;
-            assert!(self.inner.model_lbl.text().starts_with(title));
+            assert_eq!(self.inner.model_lbl.text(), "shared-model");
             self.inner.model_btn.emit_clicked();
             settle().await;
             if plan().is_none() {
@@ -776,7 +776,7 @@ impl MainWindow {
         }
         self.inner.new_session_btn.emit_clicked();
         assert_eq!(plan(), None);
-        assert_eq!(self.inner.model_lbl.text(), "Für neuen Chat");
+        assert_eq!(self.inner.model_lbl.text(), "shared-model");
         assert!(answers.lock().unwrap().is_empty());
         no_submit();
 

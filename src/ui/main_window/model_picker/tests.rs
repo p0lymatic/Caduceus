@@ -594,22 +594,22 @@ fn passive_caption_uses_only_a_complete_chat_pair_or_a_local_draft_plan() {
             Lang::Ru,
             "В этом чате: two · shared",
             "Текущая модель не подтверждена",
-            "Для нового чата: two · shared",
-            "Для нового чата: По умолчанию в Hermes",
+            "two · shared",
+            "По умолчанию",
         ),
         (
             Lang::En,
             "Current chat: two · shared",
             "Current model not confirmed",
-            "For new chat: two · shared",
-            "For new chat: Hermes default",
+            "two · shared",
+            "Default",
         ),
         (
             Lang::De,
             "In diesem Chat: two · shared",
             "Aktuelles Modell nicht bestätigt",
-            "Für neuen Chat: two · shared",
-            "Für neuen Chat: Hermes-Standard",
+            "two · shared",
+            "Standard",
         ),
     ] {
         assert_eq!(
@@ -1061,9 +1061,9 @@ async fn passive_readout(
     })
     .await;
     let v = view();
-    check_readout(&v, "For new chat: Hermes default");
+    check_readout(&v, "Default");
     check_model_link_transitions(mw, &v, true).await;
-    check_readout(&v, "For new chat: Hermes default");
+    check_readout(&v, "Default");
     let choose = v
         .rows
         .borrow()
@@ -1073,14 +1073,14 @@ async fn passive_readout(
         .unwrap();
     assert!(choose.is_sensitive());
     choose.emit_clicked();
-    check_readout(&v, "For new chat: two · shared");
+    check_readout(&v, "two · shared");
     search("no matching draft model");
     assert!(v.rows.borrow().is_empty());
     assert!(v
         .list
         .first_child()
         .is_some_and(|row| row.has_css_class("model-picker-default")));
-    check_readout(&v, "For new chat: two · shared");
+    check_readout(&v, "two · shared");
     assert_eq!(
         draft.text(&draft.start_iter(), &draft.end_iter(), false),
         "Separate provisional draft"

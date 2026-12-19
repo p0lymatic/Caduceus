@@ -1516,42 +1516,41 @@ impl MainWindow {
         let draft = self.draft_model_label();
         let st = self.inner.state.borrow();
         let lang = resolve_lang(&st.config.language);
-        let (provider, model) = st.chat_model();
-        let (label, details) = match draft {
-            Some(choice) => {
-                let plan = first_submit::model_for_new_chat(lang);
-                match choice {
-                    Some(choice) => (
-                        format!("{plan} · {}", choice.model),
-                        format!("{plan} · {} · {}", choice.provider, choice.model),
-                    ),
-                    None => (
-                        plan.to_owned(),
-                        format!("{plan} · {}", first_submit::model_default(lang)),
-                    ),
+        let default = matches!(draft, Some(None));
+        let (provider, model) = match &draft {
+            Some(Some(choice)) => (choice.provider.as_str(), choice.model.as_str()),
+            // Only the active catalogue can describe the profile default.
+            // Never project a previous connection's model onto a new draft.
+            Some(None) => match &st.model_catalogue {
+                crate::state::ModelCatalogue::Ready(c) => {
+                    (c.preferred.provider.as_str(), c.preferred.model.as_str())
                 }
-            }
-            None => {
-                let label = if model.is_empty() {
-                    tr(lang, "model")
-                } else {
-                    model
-                };
-                let details = if provider.is_empty() || model.is_empty() {
-                    label.to_owned()
-                } else {
-                    format!("{provider} · {model}")
-                };
-                (label.to_owned(), details)
-            }
+                _ => ("", ""),
+            },
+            None => st.chat_model(),
         };
+        let label = if !model.is_empty() {
+            model
+        } else if default {
+            first_submit::model_default(lang)
+        } else {
+            tr(lang, "model")
+        };
+        let mut details = if provider.is_empty() || model.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{provider} · {model}")
+        };
+        if default && !model.is_empty() {
+            details = format!("{} · {details}", first_submit::model_default(lang));
+        }
         let tooltip = if self.model_pick_pending() {
             format!("{details}\n{}", model_picker::pending_text(lang))
         } else {
             format!("{} · {details}", tr(lang, "select_model"))
         };
-        self.inner.model_lbl.set_label(&label);
-        self.inner.status.model_label.set_label(&label);
+        self.inner.model_lbl.set_label(label);
+        self.inner.status.model_label.set_label(label);
         for button in [&self.inner.model_btn, &self.inner.status.model] {
             button.set_tooltip_text(Some(&tooltip));
             button.update_property(&[gtk4::accessible::Property::Label(&tooltip)]);

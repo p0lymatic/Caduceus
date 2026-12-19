@@ -348,7 +348,8 @@ and confirmation requests cannot optimistically replace the active model.
 The composer keeps text and files while a pick is pending.
 Legacy gateways and non-Hermes connections do not make a guessed write.
 
-Before the first chat exists, the picker labels its choice “For new chat”.
+The draft button shows the selected model, the current catalogue default,
+or “Default” while the profile has no known model.
 This is an in-memory draft preference for the configured instance, route and
 profile, not an active model or a profile setting. It can be reset to the
 Hermes default. Only the exact socket's canonical advertisement before

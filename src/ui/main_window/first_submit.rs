@@ -138,12 +138,8 @@ pub(super) struct DraftModel {
     pub mode: DraftModelMode,
 }
 
-pub(super) fn model_for_new_chat(l: Lang) -> &'static str {
-    l.t("Для нового чата", "For new chat", "Für neuen Chat")
-}
-
 pub(super) fn model_default(l: Lang) -> &'static str {
-    l.t("По умолчанию в Hermes", "Hermes default", "Hermes-Standard")
+    l.t("По умолчанию", "Default", "Standard")
 }
 
 pub(super) fn model_unverified(l: Lang) -> &'static str {

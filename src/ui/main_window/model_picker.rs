@@ -680,7 +680,7 @@ impl MainWindow {
         let suffix = if selected {
             row.append(&gtk4::Image::from_icon_name("object-select-symbolic"));
             if key.draft.is_some() {
-                first_submit::model_for_new_chat(l)
+                l.t("выбрана", "selected", "ausgewählt")
             } else {
                 l.t("выбрана", "current", "aktuell")
             }
@@ -748,8 +748,7 @@ impl MainWindow {
             .child(&row)
             .sensitive(draft.choice.is_some() && draft.mode != DraftModelMode::Pending)
             .build();
-        let label = format!("{title} · {}", first_submit::model_for_new_chat(l));
-        button.update_property(&[gtk4::accessible::Property::Label(&label)]);
+        button.update_property(&[gtk4::accessible::Property::Label(title)]);
         self.bind_model_row(&button, RowAction::Draft(draft.serial, None));
         button
     }
@@ -941,7 +940,7 @@ fn selection_readout(
             .as_ref()
             .map(pair)
             .unwrap_or_else(|| first_submit::model_default(l).into());
-        return Some(format!("{}: {detail}", first_submit::model_for_new_chat(l)));
+        return Some(detail);
     }
     if !has_chat {
         return None;
@@ -994,9 +993,9 @@ fn model_summary(key: &RenderKey, link_notice: Option<LinkNotice>) -> Option<&'s
     if let Some(draft) = &key.draft {
         return Some(match draft.mode {
             DraftModelMode::Choose => l.t(
-                "Для нового чата. Выбор применяется только при первой отправке.",
-                "For new chat. The choice is applied only when you first send.",
-                "Für neuen Chat. Die Auswahl gilt erst beim ersten Senden.",
+                "Модель будет выбрана при первой отправке.",
+                "The model is applied when you send the first message.",
+                "Das Modell wird beim Senden der ersten Nachricht verwendet.",
             ),
             DraftModelMode::Unverified => first_submit::model_unverified(l),
             DraftModelMode::Command if draft.choice.is_some() => first_submit::model_command(l),
