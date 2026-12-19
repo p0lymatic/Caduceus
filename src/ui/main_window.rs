@@ -2570,13 +2570,11 @@ impl MainWindow {
         quick.connect_clicked(move |_| {
             mw.open_quick_switch(previous.clone());
         });
-        // Going from one keyboard surface to the other on the initial
-        // Return press would let key repeat activate there (or reach Send).
-        // Keep this one new action in the command palette until key release.
+        // Closing on a physical key press can send its repeats to the
+        // composer or the next modal. The key must actually be released.
         type PendingQuick = Option<(glib::WeakRef<gtk4::Button>, glib::GString)>;
-        let enter = Rc::new(std::cell::Cell::new(None));
+        let held = Rc::new(RefCell::new(quick_switch::KeyHold::default()));
         let pending: Rc<RefCell<PendingQuick>> = Rc::new(RefCell::new(None));
-        let dismiss_after_enter = Rc::new(std::cell::Cell::new(false));
         let mut rows = Vec::new();
         let routes = desktop::ROUTES.iter().map(|&route| {
             let target = gtk4::Button::new();
@@ -2598,14 +2596,15 @@ impl MainWindow {
                 .css_classes(["flat"])
                 .build();
             let weak_dialog = dialog.downgrade();
-            let is_quick = target == quick;
-            let enter = enter.clone();
+            let choice_keys = held.clone();
             let pending = pending.clone();
             let query = search.downgrade();
             button.connect_clicked(move |b| {
-                if is_quick && enter.get().is_some() {
-                    if let Some(search) = query.upgrade() {
-                        pending.replace(Some((b.downgrade(), search.text())));
+                if choice_keys.borrow().held() {
+                    if choice_keys.borrow_mut().consume_arm() {
+                        if let Some(search) = query.upgrade() {
+                            pending.replace(Some((b.downgrade(), search.text())));
+                        }
                     }
                     return;
                 }
@@ -2632,38 +2631,33 @@ impl MainWindow {
                 button.emit_clicked();
             }
         });
+        let changed = held.clone();
+        let queued = pending.clone();
+        search.connect_changed(move |_| {
+            changed.borrow_mut().cancel_pick();
+            queued.take();
+        });
         let keys = gtk4::EventControllerKey::new();
         keys.set_name(Some("quick-chat-palette-keys"));
         keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
-        let weak_dialog = dialog.downgrade();
-        let pressed = enter.clone();
-        let queue = pending.clone();
-        let dismiss = dismiss_after_enter.clone();
-        keys.connect_key_pressed(move |_, key, code, _| {
-            if quick_switch::key_is_enter(key) {
-                if pressed.get().is_some() {
-                    return glib::Propagation::Stop;
-                }
-                pressed.set(Some(code));
-            }
+        let pressed = held.clone();
+        let queued = pending.clone();
+        keys.connect_key_pressed(move |_, key, code, mods| {
+            let result = pressed.borrow_mut().press(key, code, mods);
             if key == gdk::Key::Escape {
-                if pressed.get().is_some() {
-                    queue.take();
-                    dismiss.set(true);
-                } else if let Some(dialog) = weak_dialog.upgrade() {
-                    dialog.close();
-                }
-                glib::Propagation::Stop
-            } else {
-                glib::Propagation::Proceed
+                queued.take();
             }
+            result.unwrap_or(glib::Propagation::Proceed)
         });
         let weak_dialog = dialog.downgrade();
         let query = search.downgrade();
+        let released = held.clone();
+        let queued = pending.clone();
         keys.connect_key_released(move |_, key, code, _| {
-            if quick_switch::key_is_enter(key) && enter.replace(None) == Some(code) {
-                let item = pending.take();
-                if dismiss_after_enter.replace(false) {
+            let decision = released.borrow_mut().release(key, code);
+            if let Some(dismiss) = decision {
+                let item = queued.take();
+                if dismiss {
                     if let Some(dialog) = weak_dialog.upgrade() {
                         dialog.close();
                     }
@@ -2674,6 +2668,14 @@ impl MainWindow {
                         }
                     }
                 }
+            }
+        });
+        dialog.connect_close_request(move |_| {
+            if held.borrow_mut().defer_close() {
+                pending.take();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
             }
         });
         dialog.add_controller(keys);

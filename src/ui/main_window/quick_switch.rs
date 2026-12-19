@@ -30,10 +30,7 @@ struct View {
     rows: RefCell<Vec<(gtk4::ListBoxRow, String)>>,
     recursing: Cell<bool>,
     accepted: Cell<bool>,
-    enter: Cell<Option<u32>>,
-    can_arm: Cell<bool>,
-    escape: Cell<Option<u32>>,
-    dismiss: Cell<bool>,
+    keys: RefCell<KeyHold>,
     armed: RefCell<Option<Pick>>,
 }
 
@@ -206,11 +203,92 @@ fn active_owned_id<'a>(st: &'a AppState, route: &ChatRoute) -> Option<&'a str> {
         .then_some(chat.stored_id.as_str())
 }
 
-pub(super) fn key_is_enter(key: gdk::Key) -> bool {
+fn key_is_enter(key: gdk::Key) -> bool {
     matches!(
         key,
         gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
     )
+}
+
+/// Closing a keyboard surface on press lets the same held key repeat in
+/// the composer. Match hardware codes, including overlapping Escape and
+/// Return, and keep the modal until all matching releases have arrived.
+#[derive(Default)]
+pub(super) struct KeyHold {
+    down: std::collections::BTreeMap<u32, bool>, // true is Escape
+    can_arm: bool,
+    dismiss: bool,
+}
+
+impl KeyHold {
+    pub fn held(&self) -> bool {
+        !self.down.is_empty()
+    }
+
+    pub fn press(
+        &mut self,
+        key: gdk::Key,
+        code: u32,
+        mods: gdk::ModifierType,
+    ) -> Option<glib::Propagation> {
+        let esc = key == gdk::Key::Escape;
+        if !esc && !key_is_enter(key) {
+            return None;
+        }
+        let first = !self.held();
+        let std::collections::btree_map::Entry::Vacant(slot) = self.down.entry(code) else {
+            return Some(glib::Propagation::Stop);
+        };
+        slot.insert(esc);
+        if esc {
+            self.defer_close();
+            return Some(glib::Propagation::Stop);
+        }
+        self.can_arm = first
+            && !mods.intersects(
+                gdk::ModifierType::SHIFT_MASK
+                    | gdk::ModifierType::CONTROL_MASK
+                    | gdk::ModifierType::ALT_MASK
+                    | gdk::ModifierType::SUPER_MASK,
+            );
+        // Let the first physical Return reach the text widget's IME.
+        Some(if first {
+            glib::Propagation::Proceed
+        } else {
+            glib::Propagation::Stop
+        })
+    }
+
+    pub fn consume_arm(&mut self) -> bool {
+        std::mem::take(&mut self.can_arm)
+    }
+
+    pub fn cancel_pick(&mut self) {
+        self.can_arm = false;
+    }
+
+    pub fn defer_close(&mut self) -> bool {
+        if self.held() {
+            self.dismiss = true;
+            self.cancel_pick();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn release(&mut self, key: gdk::Key, code: u32) -> Option<bool> {
+        let esc = key == gdk::Key::Escape;
+        if (!esc && !key_is_enter(key)) || self.down.get(&code) != Some(&esc) {
+            return None;
+        }
+        self.down.remove(&code);
+        if self.held() {
+            return None;
+        }
+        self.cancel_pick();
+        Some(std::mem::take(&mut self.dismiss))
+    }
 }
 
 fn weak_window(mw: &MainWindow) -> impl Fn() -> Option<MainWindow> + Clone + 'static {
@@ -250,14 +328,7 @@ impl View {
 
     fn cancel_pick(&self) {
         self.armed.take();
-        self.can_arm.set(false);
-    }
-
-    fn clear_keys(&self) {
-        self.cancel_pick();
-        self.enter.set(None);
-        self.escape.set(None);
-        self.dismiss.set(false);
+        self.keys.borrow_mut().cancel_pick();
     }
 
     fn move_by(&self, earlier: bool) {
@@ -463,6 +534,7 @@ impl MainWindow {
         self.refresh_quick_switch();
         let q = &self.inner.quick_switch;
         if !self.quick_view_active(view)
+            || view.keys.borrow().held()
             || self.inner.opening.get().is_some()
             || self.first_submit_pending()
             || !q
@@ -509,9 +581,10 @@ impl MainWindow {
             return false;
         }
         let l = self.lang();
+        let available = self.window.width().saturating_sub(24).clamp(300, 430);
         let dialog = adw::Dialog::builder()
             .title(title(l))
-            .content_width(430)
+            .content_width(available)
             .content_height(410)
             .build();
         dialog.add_css_class("quick-chat-dialog");
@@ -582,10 +655,7 @@ impl MainWindow {
             rows: Default::default(),
             recursing: Default::default(),
             accepted: Default::default(),
-            enter: Default::default(),
-            can_arm: Default::default(),
-            escape: Default::default(),
-            dismiss: Default::default(),
+            keys: Default::default(),
             armed: Default::default(),
         });
         let get = weak_window(self);
@@ -602,7 +672,7 @@ impl MainWindow {
         let click_v = weak.clone();
         view.list.connect_row_activated(move |_, row| {
             if let Some((mw, v)) = act().zip(click_v.upgrade()) {
-                if v.enter.get().is_none() && v.escape.get().is_none() {
+                if !v.keys.borrow().held() {
                     if let Some(p) = v.id(row).and_then(|id| v.pick(id)) {
                         mw.activate_quick(&v, p);
                     }
@@ -614,11 +684,7 @@ impl MainWindow {
             if let Some(v) = selected.upgrade() {
                 // GTK has let the input method handle Return first. Wait
                 // for release before closing, or repeat can reach Send.
-                if v.enter.get().is_some()
-                    && v.can_arm.replace(false)
-                    && v.escape.get().is_none()
-                    && !v.dismiss.get()
-                {
+                if v.keys.borrow_mut().consume_arm() {
                     let p = v.selected().and_then(|id| v.pick(id));
                     v.armed.replace(p);
                 }
@@ -630,22 +696,13 @@ impl MainWindow {
         let down = weak.clone();
         key.connect_key_pressed(move |_, k, code, mods| {
             if let Some(v) = down.upgrade() {
-                if k == gdk::Key::Escape {
-                    v.cancel_pick();
-                    v.escape.set(Some(code));
-                    return glib::Propagation::Stop;
-                }
-                if key_is_enter(k) {
-                    if v.enter.get().is_some() {
-                        return glib::Propagation::Stop;
+                let action = v.keys.borrow_mut().press(k, code, mods);
+                if let Some(result) = action {
+                    if k == gdk::Key::Escape {
+                        v.armed.take();
                     }
-                    v.enter.set(Some(code));
-                    v.can_arm.set(!mods.intersects(
-                        gdk::ModifierType::SHIFT_MASK
-                            | gdk::ModifierType::CONTROL_MASK
-                            | gdk::ModifierType::ALT_MASK
-                            | gdk::ModifierType::SUPER_MASK,
-                    ));
+                    v.dialog.set_can_close(false);
+                    return result;
                 }
             }
             glib::Propagation::Proceed
@@ -654,21 +711,14 @@ impl MainWindow {
         let apply = get.clone();
         key.connect_key_released(move |_, k, code, _| {
             if let Some((mw, v)) = apply().zip(up.upgrade()) {
-                if k == gdk::Key::Escape && v.escape.replace(None) == Some(code) {
-                    if v.enter.get().is_some() {
-                        v.dismiss.set(true); // Don't expose the composer to a still-held Return.
-                    } else {
-                        v.dialog.close();
-                    }
-                } else if key_is_enter(k) && v.enter.replace(None) == Some(code) {
+                let decision = v.keys.borrow_mut().release(k, code);
+                if let Some(dismiss) = decision {
+                    v.dialog.set_can_close(true);
                     let p = v.armed.take();
-                    v.can_arm.set(false);
-                    if v.dismiss.replace(false) {
+                    if dismiss {
                         v.dialog.close();
-                    } else if v.escape.get().is_none() {
-                        if let Some(p) = p {
-                            mw.activate_quick(&v, p);
-                        }
+                    } else if let Some(p) = p {
+                        mw.activate_quick(&v, p);
                     }
                 }
             }
@@ -693,14 +743,16 @@ impl MainWindow {
         });
         view.dialog.add_controller(navigate);
         let dismiss = view.dialog.downgrade();
-        let dismiss_v = weak.clone();
         view.close.connect_clicked(move |_| {
-            if dismiss_v
-                .upgrade()
-                .is_some_and(|v| v.enter.get().is_none() && v.escape.get().is_none())
-            {
-                if let Some(d) = dismiss.upgrade() {
-                    d.close();
+            if let Some(d) = dismiss.upgrade() {
+                d.close();
+            }
+        });
+        let attempt = weak.clone();
+        view.dialog.connect_close_attempt(move |_| {
+            if let Some(v) = attempt.upgrade() {
+                if v.keys.borrow_mut().defer_close() {
+                    v.armed.take();
                 }
             }
         });
@@ -716,7 +768,7 @@ impl MainWindow {
                     return;
                 }
                 q.view.take();
-                v.clear_keys();
+                v.armed.take();
                 if !v.accepted.get() {
                     let prior = v.previous.clone();
                     let get = weak_window(&mw);

@@ -71,6 +71,45 @@ fn exact_inventory_scope_omits_foreign_stale_and_unverifiable_pages() {
 }
 
 #[test]
+fn held_keys_cancel_without_accepting_unmatched_releases() {
+    let mods = gdk::ModifierType::empty();
+    let mut keys = KeyHold::default();
+    assert_eq!(
+        keys.press(gdk::Key::Return, 36, mods),
+        Some(glib::Propagation::Proceed)
+    );
+    assert!(keys.consume_arm());
+    assert_eq!(
+        keys.press(gdk::Key::Return, 36, mods),
+        Some(glib::Propagation::Stop)
+    );
+    assert!(!keys.consume_arm());
+    assert_eq!(
+        keys.press(gdk::Key::Escape, 9, mods),
+        Some(glib::Propagation::Stop)
+    );
+    assert_eq!(keys.release(gdk::Key::Escape, 9), None);
+    assert_eq!(keys.release(gdk::Key::KP_Enter, 104), None);
+    assert!(keys.held());
+    assert_eq!(keys.release(gdk::Key::Return, 36), Some(true));
+    assert!(!keys.held());
+
+    assert_eq!(
+        keys.press(gdk::Key::Return, 36, mods),
+        Some(glib::Propagation::Proceed)
+    );
+    assert_eq!(
+        keys.press(gdk::Key::KP_Enter, 104, mods),
+        Some(glib::Propagation::Stop)
+    );
+    assert!(keys.defer_close());
+    assert_eq!(keys.release(gdk::Key::Return, 36), None);
+    assert!(keys.held());
+    assert_eq!(keys.release(gdk::Key::KP_Enter, 104), Some(true));
+    assert!(!keys.held());
+}
+
+#[test]
 fn local_display_groups_order_title_only_eligibility_and_no_ambiguous_identity() {
     let row = |id: &str, title: &str, source: &str| SessionSummary {
         stored_id: id.into(),
@@ -398,8 +437,18 @@ impl MainWindow {
             let q = view();
             wait_for("mapped localized picker", || q.dialog.is_mapped()).await;
             assert_eq!(q.dialog.title().as_str(), heading);
-            let area = q.search.compute_bounds(&self.window).unwrap();
-            assert!(area.x() >= 0. && area.x() + area.width() <= self.window.width() as f32);
+            wait_for(
+                "the localized search is allocated inside the native dialog",
+                || {
+                    q.search.compute_bounds(&self.window).is_some_and(|area| {
+                        area.width() > 0.
+                            && area.x() >= 0.
+                            && area.x() + area.width() <= self.window.width() as f32
+                    })
+                },
+            )
+            .await;
+            assert!(self.window.width() <= width + 8);
             let keys = test_key(&q, gtk4::PropagationPhase::Capture);
             assert!(press(&keys, gdk::Key::Escape, 9));
             assert!(
@@ -465,6 +514,13 @@ impl MainWindow {
         let keys = test_key(&q, gtk4::PropagationPhase::Capture);
         press(&keys, gdk::Key::Return, 36);
         q.search.emit_by_name::<()>("activate", &[]);
+        assert!(!q.dialog.can_close());
+        assert!(
+            !q.dialog.close(),
+            "native Close defers rather than exposing the editor"
+        );
+        release(&keys, gdk::Key::KP_Enter, 104);
+        assert!(q.dialog.is_mapped() && !q.dialog.can_close());
         press(&keys, gdk::Key::Escape, 9);
         release(&keys, gdk::Key::Escape, 9);
         assert!(
