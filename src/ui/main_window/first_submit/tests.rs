@@ -107,6 +107,12 @@ impl MainWindow {
             let replies = answers.clone();
             tokio::spawn(async move {
                 while let Some(call) = rx.recv().await {
+                    if call.method == "config.get" {
+                        assert_eq!(call.params, json!({"key":"full","profile":"default"}));
+                        assert!(call.first.is_none());
+                        let _ = call.reply.send(Ok(json!({"config":{}})));
+                        continue;
+                    }
                     let wire = call.first.expect("only guarded scoped first RPC");
                     if !wire.dispatch() {
                         let _ = call.reply.send(Err("Retired".into()));
