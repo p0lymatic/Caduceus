@@ -756,33 +756,45 @@ impl Page {
         let p = self.clone();
         btn.connect_clicked(move |b| p.run(b, task(p.clone())));
     }
-    fn searchable(&self, items: Vec<(String, gtk4::Box)>) {
-        let search = gtk4::SearchEntry::builder()
+    fn search_entry(&self) -> gtk4::SearchEntry {
+        gtk4::SearchEntry::builder()
             .placeholder_text(tr(self.l, "search_placeholder"))
-            .build();
-        self.append(&search);
-        let items: Vec<_> = items
-            .into_iter()
-            .map(|(name, w)| {
-                self.append(&w);
-                (name.to_lowercase(), w.downgrade())
-            })
+            .build()
+    }
+    fn searchable(&self, items: Vec<(String, gtk4::Box)>) {
+        self.searchable_with(&self.search_entry(), items);
+    }
+    fn searchable_with(&self, search: &gtk4::SearchEntry, items: Vec<(String, gtk4::Box)>) {
+        let rows: Vec<_> = items
+            .iter()
+            .map(|(name, row)| (name.to_lowercase(), row.downgrade()))
             .collect();
         let no_match = caption(self.l.t("Ничего не найдено", "No matches", "Keine Treffer"));
         no_match.set_visible(false);
-        self.append(&no_match);
-        search.connect_search_changed(move |s| {
+        let status = no_match.clone();
+        let filter = move |s: &gtk4::SearchEntry| {
             let query = s.text().trim().to_lowercase();
             let mut found = false;
-            for (name, row) in &items {
+            for (name, row) in &rows {
                 let show = name.contains(&query);
                 if let Some(row) = row.upgrade() {
                     row.set_visible(show);
                 }
                 found |= show;
             }
-            no_match.set_visible(!found);
-        });
+            status.set_visible(!found);
+        };
+        // Apply a restored query to the new rows before mapping them, not
+        // after GtkSearchEntry's ordinary debounced typing signal.
+        if !search.text().is_empty() {
+            filter(search);
+        }
+        self.append(search);
+        for (_, row) in items {
+            self.append(&row);
+        }
+        self.append(&no_match);
+        search.connect_search_changed(filter);
     }
     fn text(&self, value: &str, mono: bool) {
         let lab = label(value);
