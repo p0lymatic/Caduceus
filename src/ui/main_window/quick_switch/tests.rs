@@ -220,7 +220,7 @@ impl MainWindow {
             json!({"offset":0,"limit":100,"storage":{},"sessions":[
                 {"id": A,"title":"Закреплённая тема","pinned":true,"profile":"default","message_count":3},
                 {"id": B,"title":"Übersicht Straße","source":"telegram","profile":"default","message_count":2},
-                {"id": C,"title":"Другая тема","profile":"default","message_count":2},
+                {"id": C,"profile":"default","message_count":2},
                 {"id":"archived-secret","title":"Archived fixture","archived":true,"profile":"default","message_count":3},
                 {"id":"blank-fixture","profile":"default"},
                 {"id":"duplicate","title":"Ambiguous A","profile":"default"},
@@ -584,7 +584,7 @@ impl MainWindow {
         // A refresh retires old widget identity even if the same text/id arrives.
         assert!(self.open_quick_switch(None));
         let q = view();
-        q.search.set_text("Другая");
+        q.search.set_text(tr(self.lang(), "new_chat"));
         let stale = q.rows.borrow()[0].0.clone();
         let hold = Arc::new(Notify::new());
         delayed.lock().unwrap().replace(hold.clone());
@@ -613,6 +613,12 @@ impl MainWindow {
             panic!("one scoped resume");
         };
         assert_eq!(stored_id, C);
+        let banner = self.inner.opening_banner.title();
+        assert!(banner.contains(tr(self.lang(), "new_chat")));
+        assert!(
+            !banner.contains(C),
+            "untitled rows never reveal their raw stored ID"
+        );
         let cfg = self.state().borrow().config.clone();
         let api = self.api().unwrap();
         assert!(guard.allows(&api, &cfg));
@@ -639,7 +645,7 @@ impl MainWindow {
         // REST response must not paint rows or issue a resume on that socket.
         assert!(self.open_quick_switch(None));
         let q = view();
-        q.search.set_text("Другая");
+        q.search.set_text(tr(self.lang(), "new_chat"));
         let keys = test_key(&q, gtk4::PropagationPhase::Capture);
         press(&keys, gdk::Key::Return, 36);
         q.search.emit_by_name::<()>("activate", &[]);

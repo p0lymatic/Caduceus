@@ -106,7 +106,7 @@ pub(super) fn proven_page(page: &serde_json::Value, profile: &str) -> bool {
     })
 }
 
-fn display_title(stored: &str, l: Lang) -> String {
+pub(super) fn display_title(stored: &str, l: Lang) -> String {
     let title: String = stored
         .chars()
         .take(240)

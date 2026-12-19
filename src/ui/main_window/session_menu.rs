@@ -57,6 +57,7 @@ impl MainWindow {
         if id.is_empty() || self.state().borrow().connection != ConnectionStatus::Connected {
             return false;
         }
+        let owned_only = guard.is_some();
         let selection = self.inner.opening_serial.get().wrapping_add(1);
         if self
             .inner
@@ -86,12 +87,16 @@ impl MainWindow {
             .iter()
             .find(|r| r.stored_id == id)
             .map(|r| r.title.as_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or(id);
+            .filter(|s| !s.is_empty());
+        let l = self.lang();
+        let label = if owned_only {
+            super::quick_switch::display_title(name.unwrap_or_default(), l)
+        } else {
+            name.unwrap_or(id).into()
+        };
         self.inner.opening_banner.set_title(&format!(
-            "{}: {name}",
-            self.lang()
-                .t("Открываю чат", "Opening chat", "Chat wird geöffnet")
+            "{}: {label}",
+            l.t("Открываю чат", "Opening chat", "Chat wird geöffnet")
         ));
         drop(st);
         self.inner.opening_banner.set_revealed(true);
