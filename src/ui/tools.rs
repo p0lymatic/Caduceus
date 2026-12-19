@@ -196,7 +196,7 @@ pub fn open_mcp_manager(
                 let name_t = row.name.clone();
                 let tx_t = ui_tx.clone();
                 let test_btn = gtk4::Button::builder()
-                    .icon_name("emblem-ok-symbolic")
+                    .icon_name("object-select-symbolic")
                     .tooltip_text(tr(lang, "check"))
                     .valign(gtk4::Align::Center)
                     .css_classes(["flat", "circular"])

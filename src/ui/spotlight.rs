@@ -529,7 +529,7 @@ impl SpotlightWindow {
                 if let Some(display) = gdk::Display::default() {
                     display.clipboard().set_text(&text);
                 }
-                btn.set_icon_name("emblem-ok-symbolic");
+                btn.set_icon_name("object-select-symbolic");
                 btn.set_tooltip_text(Some(tr(lang, "copied")));
                 let btn_reset = btn.clone();
                 glib::timeout_add_seconds_local_once(2, move || {
