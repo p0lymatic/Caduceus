@@ -64,6 +64,7 @@ pub struct Api {
 struct Connection {
     first_route: Option<first_submit::RoutePin>,
     first_canonical: std::sync::atomic::AtomicBool,
+    canonical_ready: std::sync::atomic::AtomicU8,
     edits: sessions::Edits,
     rpc: mpsc::Sender<Rpc>,
     runtime: Handle,
@@ -261,6 +262,7 @@ impl Api {
             inner: Arc::new(Connection {
                 first_route: None,
                 first_canonical: Default::default(),
+                canonical_ready: Default::default(),
                 edits: Default::default(),
                 rpc,
                 runtime: Handle::current(),

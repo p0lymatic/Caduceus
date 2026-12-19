@@ -1,16 +1,18 @@
 use super::*;
 use crate::{
     desktop_api::{
-        first_submit::{Admission, Attached, CreateFailure, Created, Permit},
+        first_submit::{selectable_initial, Admission, Attached, CreateFailure, Created, Permit},
         Api,
     },
     i18n::ResolvedLang as Lang,
+    protocol::model_picker::Choice,
 };
 
 struct Visit {
     draft: DraftOwner,
     selected: Option<String>,
     chat: bool,
+    hermes: bool,
     api: Option<Api>,
 }
 
@@ -32,6 +34,7 @@ struct Packet {
     text: String,
     files: Vec<Attachment>,
     open_for_command: bool,
+    model: Option<Choice>,
 }
 
 #[derive(Clone)]
@@ -51,6 +54,7 @@ enum Notice {
     Attaching,
     Confirming,
     CreateUnconfirmed,
+    ModelUnconfirmed,
     NotSent,
     FileRefused,
     Rejected,
@@ -67,6 +71,11 @@ impl Notice {
                 "Не удалось подтвердить создание чата. Сообщение не отправлено, черновик сохранён.",
                 "Could not verify the new chat. The message was not sent, and the draft was kept.",
                 "Der neue Chat wurde nicht bestätigt. Die Nachricht blieb ungesendet und der Entwurf erhalten."),
+            Self::ModelUnconfirmed => l.t(
+                "Hermes не подтвердил модель нового чата. Сообщение и вложения не отправлены.",
+                "Hermes did not confirm the requested model. Message and attachments were not sent.",
+                "Hermes hat das gewünschte Modell nicht bestätigt. Nachricht und Anhänge blieben ungesendet.",
+            ),
             Self::NotSent => l.t("Сообщение не отправлено. Черновик сохранён.",
                 "Message not sent. Draft kept.","Nachricht nicht gesendet. Entwurf erhalten."),
             Self::FileRefused => l.t(
@@ -111,6 +120,54 @@ impl Signature {
 struct Memo {
     notice: Option<Notice>,
     uncertain: Vec<Signature>,
+    model: Option<Choice>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DraftModelMode {
+    Choose,
+    Unverified,
+    Command,
+    Pending,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct DraftModel {
+    pub serial: u64,
+    pub choice: Option<Choice>,
+    pub mode: DraftModelMode,
+}
+
+pub(super) fn model_for_new_chat(l: Lang) -> &'static str {
+    l.t("Для нового чата", "For new chat", "Für neuen Chat")
+}
+
+pub(super) fn model_default(l: Lang) -> &'static str {
+    l.t("По умолчанию в Hermes", "Hermes default", "Hermes-Standard")
+}
+
+pub(super) fn model_unverified(l: Lang) -> &'static str {
+    l.t(
+        "Шлюз не подтвердил выбор модели. Верните модель по умолчанию или переподключитесь к совместимому Hermes.",
+        "The gateway has not verified model selection. Use the default or reconnect to a compatible Hermes gateway.",
+        "Das Gateway hat die Modellauswahl nicht bestätigt. Verwende den Standard oder verbinde dich erneut mit einem kompatiblen Hermes-Gateway.",
+    )
+}
+
+pub(super) fn model_command(l: Lang) -> &'static str {
+    l.t(
+        "Для открытия чата командой верните модель по умолчанию.",
+        "Use the default model to open a chat with a slash command.",
+        "Nutze zum Öffnen per Slash-Befehl das Standardmodell.",
+    )
+}
+
+fn model_not_offered(l: Lang) -> &'static str {
+    l.t(
+        "Эта модель больше не подтверждена каталогом. Выберите другую или верните модель по умолчанию.",
+        "The catalogue does not confirm this model. Choose another or use the default.",
+        "Der Katalog bestätigt dieses Modell nicht. Wähle ein anderes oder nutze den Standard.",
+    )
 }
 
 pub(super) struct FirstSubmit {
@@ -147,6 +204,7 @@ impl FirstSubmit {
                 let mw = MainWindow { inner, window };
                 mw.retire_first_submit();
                 mw.refresh_first_submit();
+                mw.refresh_model_selector();
                 mw.update_send_button(mw.is_current_generating());
             }
         });
@@ -208,6 +266,7 @@ impl MainWindow {
             selected: st.main_session_id.clone(),
             chat: self.inner.page_stack.visible_child_name().as_deref() == Some("chat")
                 && self.inner.opening.get().is_none(),
+            hermes: active.kind == AgentKind::Hermes,
             api: api.cloned(),
         }
     }
@@ -229,6 +288,7 @@ impl MainWindow {
                 draft: visit.draft.clone(),
                 selected: visit.selected.clone(),
                 chat: visit.chat,
+                hermes: visit.hermes,
                 api: visit.api.clone(),
             }));
         }
@@ -274,7 +334,91 @@ impl MainWindow {
                 .memos
                 .borrow()
                 .get(&visit.draft)
-                .is_some_and(|memo| memo.notice.is_some() || !memo.uncertain.is_empty())
+                .is_some_and(|memo| {
+                    memo.notice.is_some() || !memo.uncertain.is_empty() || memo.model.is_some()
+                })
+    }
+
+    fn first_model_choice(&self, draft: &DraftOwner) -> Option<Choice> {
+        self.inner
+            .first_submit
+            .memos
+            .borrow()
+            .get(draft)?
+            .model
+            .clone()
+    }
+
+    pub(super) fn draft_model_label(&self) -> Option<Option<Choice>> {
+        let st = self.state().borrow();
+        if st.main_session_id.is_some() || st.config.active_instance().kind != AgentKind::Hermes {
+            return None;
+        }
+        let draft = DraftOwner::from_config(&st.config);
+        drop(st);
+        Some(self.first_model_choice(&draft))
+    }
+
+    fn first_model_mode(&self, visit: &Visit) -> DraftModelMode {
+        if self.first_submit_pending() {
+            return DraftModelMode::Pending;
+        }
+        let buffer = self.inner.input_view.buffer();
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+        if text.trim_start().starts_with('/') {
+            DraftModelMode::Command
+        } else if visit.api.as_ref().is_some_and(Api::can_request_first_model) {
+            DraftModelMode::Choose
+        } else {
+            DraftModelMode::Unverified
+        }
+    }
+
+    pub(super) fn draft_model(&self) -> Option<DraftModel> {
+        let visit = self.sync_first_visit();
+        (visit.hermes && visit.chat && visit.selected.is_none()).then(|| DraftModel {
+            serial: self.inner.first_submit.serial.get(),
+            choice: self.first_model_choice(&visit.draft),
+            mode: self.first_model_mode(&visit),
+        })
+    }
+
+    fn first_model_offered(&self, choice: &Choice) -> bool {
+        selectable_initial(choice)
+            && matches!(
+                &self.state().borrow().model_catalogue,
+                crate::state::ModelCatalogue::Ready(cat) if cat.offers(choice)
+            )
+    }
+
+    pub(super) fn set_draft_model(&self, serial: u64, choice: Option<Choice>) {
+        let visit = self.sync_first_visit();
+        let first = &self.inner.first_submit;
+        if !visit.hermes
+            || !visit.chat
+            || visit.selected.is_some()
+            || first.serial.get() != serial
+            || self.first_submit_pending()
+            || choice.as_ref().is_some_and(|c| {
+                self.first_model_mode(&visit) != DraftModelMode::Choose
+                    || !self.first_model_offered(c)
+            })
+        {
+            return;
+        }
+        let mut memos = first.memos.borrow_mut();
+        let memo = memos.entry(visit.draft).or_default();
+        if memo.model == choice {
+            return;
+        }
+        memo.model = choice;
+        if memo.notice == Some(Notice::ModelUnconfirmed) {
+            memo.notice = None;
+        }
+        drop(memos);
+        self.refresh_first_submit();
+        self.refresh_model_selector();
+        self.update_send_button(false);
     }
 
     pub(in crate::ui) fn refresh_first_submit(&self) {
@@ -328,6 +472,17 @@ impl MainWindow {
         {
             return Some(Notice::Unknown.text(l));
         }
+        if let Some(choice) = self.first_model_choice(&visit.draft) {
+            if text.trim_start().starts_with('/') {
+                return Some(model_command(l));
+            }
+            if !visit.api.as_ref().is_some_and(Api::can_request_first_model) {
+                return Some(model_unverified(l));
+            }
+            if !self.first_model_offered(&choice) {
+                return Some(model_not_offered(l));
+            }
+        }
         if visit.api.is_none() {
             return Some(l.t(
                 "Переподключитесь к Hermes, чтобы отправить первый текст",
@@ -367,11 +522,18 @@ impl MainWindow {
         } else {
             self.inner.pending_attachments.borrow().clone()
         };
+        let model = self.first_model_choice(&visit.draft);
+        // Caller and send guard agree: command bootstrap never uses a
+        // locally planned model, and a manual plan is never dropped.
+        if open_for_command && model.is_some() {
+            return;
+        }
         let packet = Rc::new(Packet {
             raw,
             text,
             files,
             open_for_command,
+            model,
         });
         let attempt = Attempt {
             serial: first.next_serial(),
@@ -401,6 +563,7 @@ impl MainWindow {
         first.phase.set(Notice::Creating);
         self.hide_slash_popover();
         self.refresh_first_submit();
+        self.refresh_model_selector();
         self.update_send_button(false);
 
         let inner = Rc::downgrade(&self.inner);
@@ -426,10 +589,17 @@ impl MainWindow {
             if current().is_none() {
                 return;
             }
-            let created = attempt.api.first_create(&attempt.id, &attempt.permit).await;
+            let created = attempt
+                .api
+                .first_create(&attempt.id, attempt.packet.model.as_ref(), &attempt.permit)
+                .await;
             let Some(mw) = current() else { return };
             let created = match created {
                 Ok(created) if mw.stage_created(&attempt, &created, &previous_ids) => created,
+                Err(CreateFailure::ModelUnconfirmed) => {
+                    mw.finish_first_failure(&attempt, Notice::ModelUnconfirmed);
+                    return;
+                }
                 Ok(_) | Err(CreateFailure::Unconfirmed) => {
                     mw.finish_first_failure(&attempt, Notice::CreateUnconfirmed);
                     return;
@@ -597,6 +767,7 @@ impl MainWindow {
         self.clear_staged_wait(attempt);
         first.notice(attempt, notice);
         self.refresh_first_submit();
+        self.refresh_model_selector();
         self.update_send_button(false);
     }
 
@@ -641,6 +812,7 @@ impl MainWindow {
         attempt.permit.retire();
         if let Some(memo) = first.memos.borrow_mut().get_mut(&attempt.draft) {
             memo.notice = None;
+            memo.model = None; // A confirmed chat is not the next provisional draft.
         }
         // Keep typing, cursor and files that changed during delivery right
         // here in the newly opened chat. Only untouched sent content leaves.

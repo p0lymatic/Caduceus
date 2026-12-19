@@ -1235,28 +1235,49 @@ impl MainWindow {
 
     pub fn refresh_model_selector(&self) {
         self.refresh_model_picker();
+        let draft = self.draft_model_label();
         let st = self.inner.state.borrow();
         let lang = resolve_lang(&st.config.language);
         let (provider, model) = st.chat_model();
-        let label = if model.is_empty() {
-            tr(lang, "model")
-        } else {
-            model
-        };
-        let details = if provider.is_empty() || model.is_empty() {
-            label.to_owned()
-        } else {
-            format!("{provider} · {model}")
+        let (label, details) = match draft {
+            Some(choice) => {
+                let plan = first_submit::model_for_new_chat(lang);
+                match choice {
+                    Some(choice) => (
+                        format!("{plan} · {}", choice.model),
+                        format!("{plan} · {} · {}", choice.provider, choice.model),
+                    ),
+                    None => (
+                        plan.to_owned(),
+                        format!("{plan} · {}", first_submit::model_default(lang)),
+                    ),
+                }
+            }
+            None => {
+                let label = if model.is_empty() {
+                    tr(lang, "model")
+                } else {
+                    model
+                };
+                let details = if provider.is_empty() || model.is_empty() {
+                    label.to_owned()
+                } else {
+                    format!("{provider} · {model}")
+                };
+                (label.to_owned(), details)
+            }
         };
         let tooltip = if self.model_pick_pending() {
             format!("{details}\n{}", model_picker::pending_text(lang))
         } else {
             format!("{} · {details}", tr(lang, "select_model"))
         };
-        self.inner.model_lbl.set_label(label);
-        self.inner.status.model_label.set_label(label);
-        self.inner.model_btn.set_tooltip_text(Some(&tooltip));
-        self.inner.status.model.set_tooltip_text(Some(&tooltip));
+        self.inner.model_lbl.set_label(&label);
+        self.inner.status.model_label.set_label(&label);
+        for button in [&self.inner.model_btn, &self.inner.status.model] {
+            button.set_tooltip_text(Some(&tooltip));
+            button.update_property(&[gtk4::accessible::Property::Label(&tooltip)]);
+        }
     }
 
     pub(super) fn lang(&self) -> crate::i18n::ResolvedLang {
@@ -1551,6 +1572,7 @@ impl MainWindow {
         buf.connect_changed(move |_| {
             let generating = mw_buf.is_current_generating();
             mw_buf.update_send_button(generating);
+            mw_buf.refresh_model_picker();
             mw_buf.refresh_slash_popover();
         });
 
@@ -3204,7 +3226,11 @@ impl MainWindow {
                     }
                 })
                 .unwrap_or_else(|| format!("{}: 0%", tr(lang, "context_label")));
-            let (provider, model) = st.chat_model();
+            let (provider, model) = if st.main_session_id.is_some() {
+                st.chat_model()
+            } else {
+                ("", "")
+            };
             let model = match (provider, model) {
                 ("", model) => model.to_owned(),
                 (p, "") => p.to_owned(),

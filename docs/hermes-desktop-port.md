@@ -131,6 +131,23 @@ and confirmation requests cannot optimistically replace the active model.
 The composer keeps text and files while a pick is pending.
 Legacy gateways and non-Hermes connections do not make a guessed write.
 
+Before the first chat exists, the picker labels its choice “For new chat”.
+This is an in-memory draft preference for the configured instance, route and
+profile, not an active model or a profile setting. It can be reset to the
+Hermes default. Only the exact socket's first canonical advertisement, along
+with an available pair in its already loaded profile-specific catalogue,
+enables a manual pick. Opening, filtering, choosing and resetting create
+nothing and add no RPC, provider probe or inventory refresh.
+
+On explicit Send, the existing first-message create includes that selected
+pair once; the default sends neither option. The same canonical, fresh
+session receipt must attest both the concrete initial route and the frozen
+launch request. Aliases, derived endpoints, mismatches and unconfirmed
+routes never cause an upload, prompt, or automatic fallback. A slash-command
+draft requires resetting any manual plan before its verified, empty-chat
+bootstrap. This confirms only the new chat's launch policy, not provider
+authentication, a completed response or Hermes' eventual runtime routing.
+
 ## Workspace and Git review
 
 A Desktop chat with a known workspace can open Files or Git next to its

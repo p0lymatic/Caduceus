@@ -23,6 +23,17 @@ pub struct Catalogue {
     pub ungrouped: Vec<String>,
 }
 
+impl Catalogue {
+    pub fn offers(&self, choice: &Choice) -> bool {
+        self.providers.iter().any(|p| {
+            p.slug == choice.provider
+                && p.authenticated == Some(true)
+                && p.models.contains(&choice.model)
+                && !p.unavailable.contains(&choice.model)
+        })
+    }
+}
+
 pub fn safe_id(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 512

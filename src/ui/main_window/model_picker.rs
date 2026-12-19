@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    first_submit::{self, DraftModel, DraftModelMode},
+    *,
+};
 use crate::{
     desktop_api::{
         model_picker::{selectable, Fence, PickError, Receipt},
@@ -50,10 +53,16 @@ struct RenderKey {
     lang: Lang,
     query: String,
     selected: Choice,
+    draft: Option<DraftModel>,
     catalogue: ModelCatalogue,
     mode: Mode,
     serial: u64,
     error: Option<PickError>,
+}
+
+enum RowAction {
+    Draft(u64, Option<Choice>),
+    Live(u64, Choice),
 }
 
 type Rows = Vec<(Choice, gtk4::Button)>;
@@ -185,6 +194,7 @@ impl MainWindow {
         let Some(view) = picker.view.borrow().clone() else {
             return;
         };
+        let draft = self.draft_model();
         let (lang, selected, catalogue, mode) = {
             let st = self.state().borrow();
             let lang = resolve_lang(&st.config.language);
@@ -217,6 +227,10 @@ impl MainWindow {
             } else {
                 Mode::Choose
             };
+            let selected = match &draft {
+                Some(draft) => draft.choice.clone().unwrap_or_default(),
+                None => selected,
+            };
             (lang, selected, st.model_catalogue.clone(), mode)
         };
         let query = view.search.text().trim().to_lowercase();
@@ -224,6 +238,7 @@ impl MainWindow {
             lang,
             query,
             selected,
+            draft,
             catalogue,
             mode,
             serial: picker.serial.get(),
@@ -326,6 +341,10 @@ impl MainWindow {
                         .iter()
                         .find(|(_, w)| w.is_sensitive())
                         .is_some_and(|(_, w)| w.grab_focus())
+                        || v.list
+                            .first_child()
+                            .filter(|w| w.has_css_class("model-picker-default") && w.is_sensitive())
+                            .is_some_and(|w| w.grab_focus())
                 })
             {
                 glib::Propagation::Stop
@@ -378,7 +397,9 @@ impl MainWindow {
                 })
                 .map(|(choice, _)| choice.clone())
         });
-        if old_focus.is_some() {
+        let focused_default = gtk4::prelude::GtkWindowExt::focus(&self.window)
+            .is_some_and(|w| w.has_css_class("model-picker-default") && w.is_ancestor(&v.list));
+        if old_focus.is_some() || focused_default {
             // Keep a lasting GTK focus target before removing a focused row.
             if !v.search.grab_focus() {
                 gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk4::Widget>);
@@ -390,7 +411,28 @@ impl MainWindow {
         }
         v.search
             .set_placeholder_text(Some(l.t("Найти модель", "Search models", "Modelle suchen")));
-        let status = key.error.map(|err| error_text(l, err)).or_else(|| match key.mode {
+        let status = if let Some(draft) = &key.draft {
+            Some(match draft.mode {
+                DraftModelMode::Choose => l.t(
+                    "Для нового чата. Выбор применяется только при первой отправке.",
+                    "For new chat. The choice is applied only when you first send.",
+                    "Für neuen Chat. Die Auswahl gilt erst beim ersten Senden.",
+                ),
+                DraftModelMode::Unverified => first_submit::model_unverified(l),
+                DraftModelMode::Command if draft.choice.is_some() => first_submit::model_command(l),
+                DraftModelMode::Command => l.t(
+                    "Чат с командой откроется с моделью по умолчанию.",
+                    "A slash command opens the chat with the default model.",
+                    "Ein Slash-Befehl öffnet den Chat mit dem Standardmodell.",
+                ),
+                DraftModelMode::Pending => l.t(
+                    "Модель закреплена для текущей отправки.",
+                    "The model choice is locked for this send.",
+                    "Die Modellauswahl ist für diese Nachricht gesperrt.",
+                ),
+            })
+        } else {
+            key.error.map(|err| error_text(l, err)).or_else(|| match key.mode {
             Mode::Offline => Some(l.t("Нет соединения с Hermes.", "Hermes is offline.", "Hermes ist offline.")),
             Mode::Unavailable => Some(l.t(
                 "На этом подключении нет каталога моделей Hermes.",
@@ -408,9 +450,13 @@ impl MainWindow {
             )),
             Mode::Pending => Some(pending_text(l)),
             Mode::Choose => None,
-        });
+            })
+        };
         v.summary.set_visible(status.is_some());
         v.summary.set_label(status.unwrap_or_default());
+        if let Some(draft) = &key.draft {
+            v.list.append(&self.model_default_row(l, draft));
+        }
         let inventory = match &key.catalogue {
             ModelCatalogue::Loading => {
                 if !matches!(key.mode, Mode::Offline | Mode::Unavailable) {
@@ -551,7 +597,11 @@ impl MainWindow {
         let l = key.lang;
         let suffix = if selected {
             row.append(&gtk4::Image::from_icon_name("object-select-symbolic"));
-            l.t("выбрана", "current", "aktuell")
+            if key.draft.is_some() {
+                first_submit::model_for_new_chat(l)
+            } else {
+                l.t("выбрана", "current", "aktuell")
+            }
         } else if available == Some(false) {
             row.append(&gtk4::Image::from_icon_name("action-unavailable-symbolic"));
             l.t("недоступна", "unavailable", "nicht verfügbar")
@@ -570,8 +620,13 @@ impl MainWindow {
             .sensitive(
                 !selected
                     && available == Some(true)
-                    && key.mode == Mode::Choose
-                    && selectable(choice),
+                    && match &key.draft {
+                        Some(draft) => {
+                            draft.mode == DraftModelMode::Choose
+                                && crate::desktop_api::first_submit::selectable_initial(choice)
+                        }
+                        None => key.mode == Mode::Choose && selectable(choice),
+                    },
             )
             .build();
         if selected {
@@ -585,10 +640,41 @@ impl MainWindow {
         };
         button.update_property(&[gtk4::accessible::Property::Label(&label)]);
         button.set_tooltip_text(Some(&label));
+        let row = if let Some(draft) = &key.draft {
+            RowAction::Draft(draft.serial, Some(choice.clone()))
+        } else {
+            RowAction::Live(key.serial, choice.clone())
+        };
+        self.bind_model_row(&button, row);
+        button
+    }
+
+    fn model_default_row(&self, l: Lang, draft: &DraftModel) -> gtk4::Button {
+        let title = first_submit::model_default(l);
+        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let text = gtk4::Label::builder()
+            .label(title)
+            .xalign(0.0)
+            .hexpand(true)
+            .build();
+        row.append(&text);
+        if draft.choice.is_none() {
+            row.append(&gtk4::Image::from_icon_name("object-select-symbolic"));
+        }
+        let button = gtk4::Button::builder()
+            .css_classes(["flat", "model-picker-choice", "model-picker-default"])
+            .child(&row)
+            .sensitive(draft.choice.is_some() && draft.mode != DraftModelMode::Pending)
+            .build();
+        let label = format!("{title} · {}", first_submit::model_for_new_chat(l));
+        button.update_property(&[gtk4::accessible::Property::Label(&label)]);
+        self.bind_model_row(&button, RowAction::Draft(draft.serial, None));
+        button
+    }
+
+    fn bind_model_row(&self, button: &gtk4::Button, action: RowAction) {
         let inner = Rc::downgrade(&self.inner);
         let win = self.window.downgrade();
-        let serial = key.serial;
-        let choice = choice.clone();
         button.connect_clicked(move |button| {
             if let (Some(inner), Some(window)) = (inner.upgrade(), win.upgrade()) {
                 let current_row = inner.model_picker.view.borrow().as_ref().is_some_and(|v| {
@@ -597,11 +683,16 @@ impl MainWindow {
                         && button.parent().as_ref() == Some(v.list.upcast_ref())
                 });
                 if current_row && button.is_mapped() && button.is_sensitive() {
-                    MainWindow { inner, window }.choose_model(choice.clone(), serial);
+                    let mw = MainWindow { inner, window };
+                    match &action {
+                        RowAction::Draft(serial, choice) => {
+                            mw.set_draft_model(*serial, choice.clone())
+                        }
+                        RowAction::Live(serial, choice) => mw.choose_model(choice.clone(), *serial),
+                    }
                 }
             }
         });
-        button
     }
 
     fn choose_model(&self, choice: Choice, serial: u64) {
@@ -625,12 +716,7 @@ impl MainWindow {
             let ModelCatalogue::Ready(cat) = &st.model_catalogue else {
                 return;
             };
-            if !cat.providers.iter().any(|p| {
-                p.slug == choice.provider
-                    && p.authenticated == Some(true)
-                    && p.models.contains(&choice.model)
-                    && !p.unavailable.contains(&choice.model)
-            }) {
+            if !cat.offers(&choice) {
                 return;
             }
             let session = &st.live_sessions[&owner.live];

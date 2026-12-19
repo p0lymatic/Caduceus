@@ -72,7 +72,9 @@ pub enum GatewayEvent {
         kind: String,
         data: Value,
     },
-    GatewayReady,
+    GatewayReady {
+        canonical: bool,
+    },
     SessionsChanged,
     SessionUpdated {
         session_id: String,
@@ -275,6 +277,14 @@ pub fn parse_frame_value(val: Value) -> IncomingFrame {
         if method == "event" {
             let params = val.get("params").cloned().unwrap_or(Value::Null);
             if let Some(ev) = parse_gateway_event(&params) {
+                if matches!(ev, GatewayEvent::GatewayReady { .. })
+                    && (val["jsonrpc"] != "2.0"
+                        || val.get("id").is_some()
+                        || val.get("result").is_some()
+                        || val.get("error").is_some())
+                {
+                    return IncomingFrame::Unknown;
+                }
                 return IncomingFrame::Event(ev);
             }
         }
@@ -331,7 +341,9 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 order: FrameOrder { epoch, seq },
             })
         }
-        "gateway.ready" => Some(GatewayEvent::GatewayReady),
+        "gateway.ready" if params.get("session_id").is_none() => Some(GatewayEvent::GatewayReady {
+            canonical: payload["session_authority"] == true,
+        }),
         "message.start" if !sid.is_empty() && (payload.is_null() || payload.is_object()) => {
             let turn = stamp()?;
             let id = format!(
@@ -983,8 +995,11 @@ pub fn parse_tools_map(val: Option<&Value>) -> Vec<(String, Vec<String>)> {
     out
 }
 
-pub fn build_model_options(id: &str) -> JsonRpcRequest {
-    JsonRpcRequest::new(id, "model.options", json!({}))
+pub fn build_model_options(id: &str, profile: Option<&str>) -> JsonRpcRequest {
+    let params = profile
+        .map(|p| json!({"profile":p}))
+        .unwrap_or_else(|| json!({}));
+    JsonRpcRequest::new(id, "model.options", params)
 }
 
 pub fn build_session_compress(id: &str, session_id: &str) -> JsonRpcRequest {
@@ -1274,6 +1289,42 @@ mod tests {
     }
 
     #[test]
+    fn canonical_ready_is_a_strict_socket_advertisement() {
+        let wire = |params: Value| json!({"jsonrpc":"2.0","method":"event","params":params});
+        let ready = wire(json!({"type":"gateway.ready","payload":{"session_authority":true}}));
+        assert!(matches!(
+            parse_frame_value(ready.clone()),
+            IncomingFrame::Event(GatewayEvent::GatewayReady { canonical: true })
+        ));
+        for advertised in [json!(false), json!("true"), json!(1), Value::Null] {
+            let frame =
+                wire(json!({"type":"gateway.ready","payload":{"session_authority":advertised}}));
+            assert!(matches!(
+                parse_frame_value(frame),
+                IncomingFrame::Event(GatewayEvent::GatewayReady { canonical: false })
+            ));
+        }
+        let mut malformed = ready.clone();
+        malformed["jsonrpc"] = json!("1.0");
+        assert!(matches!(
+            parse_frame_value(malformed.clone()),
+            IncomingFrame::Unknown
+        ));
+        malformed = ready.clone();
+        malformed["id"] = Value::Null;
+        assert!(matches!(
+            parse_frame_value(malformed.clone()),
+            IncomingFrame::Unknown
+        ));
+        malformed = ready;
+        malformed["params"]["session_id"] = json!("some-other-chat");
+        assert!(matches!(
+            parse_frame_value(malformed.clone()),
+            IncomingFrame::Unknown
+        ));
+    }
+
+    #[test]
     fn test_parse_coalesced_events_and_requests() {
         let batch = concat!(
             "{\"jsonrpc\":\"2.0\",\"method\":\"event\",\"params\":{\"type\":\"gateway.ready\",\"payload\":{\"heartbeat\":true}}}\n",
@@ -1287,7 +1338,7 @@ mod tests {
         assert_eq!(frames.len(), 6);
         assert!(matches!(
             frames[0],
-            IncomingFrame::Event(GatewayEvent::GatewayReady)
+            IncomingFrame::Event(GatewayEvent::GatewayReady { canonical: false })
         ));
         assert!(matches!(
             &frames[1],

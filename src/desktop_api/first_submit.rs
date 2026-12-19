@@ -1,7 +1,10 @@
 //! Wire guards for the first foreground message. An attachment receipt is
 //! not a prompt receipt, and an unconfirmed prompt is never retried.
 use super::{Api, WireError};
-use crate::{protocol, state::Attachment};
+use crate::{
+    protocol::{self, model_picker::Choice},
+    state::Attachment,
+};
 use serde_json::{json, Value};
 use std::sync::{
     atomic::{AtomicU8, Ordering},
@@ -13,6 +16,7 @@ pub(crate) struct DraftOwner {
     instance: String,
     profile: String,
     kind: &'static str,
+    local: bool,
     gateway: Option<String>,
 }
 
@@ -38,6 +42,7 @@ impl DraftOwner {
                 active.profile
             },
             kind: active.kind.label(),
+            local: active.is_local,
             gateway,
         }
     }
@@ -73,8 +78,32 @@ impl Api {
         }
     }
 
+    /// Only the peer's explicit connection-wide gateway.ready advertisement
+    /// allows requested create options. Ticket auth and a session.list shape
+    /// are not feature negotiation.
+    pub(crate) fn note_gateway_ready(&self, canonical: bool) -> bool {
+        // The first valid ready notification settles negotiation for this
+        // socket; a duplicate cannot upgrade an already legacy connection.
+        self.inner
+            .canonical_ready
+            .compare_exchange(
+                0,
+                if canonical { 2 } else { 1 },
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+            && canonical
+    }
+
+    pub(crate) fn can_request_first_model(&self) -> bool {
+        self.is_active() && self.inner.canonical_ready.load(Ordering::Acquire) == 2
+    }
+
     fn expects_canonical_first(&self) -> bool {
-        self.native() || self.inner.first_canonical.load(Ordering::Acquire)
+        self.native()
+            || self.inner.canonical_ready.load(Ordering::Acquire) == 2
+            || self.inner.first_canonical.load(Ordering::Acquire)
     }
 
     pub(crate) fn is_first_route(
@@ -89,6 +118,10 @@ impl Api {
                 && pin.credential == credential
         })
     }
+}
+
+pub(crate) fn selectable_initial(choice: &Choice) -> bool {
+    super::model_picker::selectable(choice) && !choice.provider.eq_ignore_ascii_case("auto")
 }
 
 const CREATE_REQUESTED: u8 = 1;
@@ -178,6 +211,7 @@ struct Authority {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CreateFailure {
     Unconfirmed,
+    ModelUnconfirmed,
     Refused,
 }
 
@@ -278,6 +312,27 @@ fn created(v: Value, profile: &str, canonical: bool) -> Option<Created> {
     })
 }
 
+fn confirmed_initial(session: &Created, choice: &Choice) -> bool {
+    // The local owner projects the actual route and the launch policy.
+    // A request echo alone is insufficient; an alias/fallback that the
+    // gateway resolved to a different pair never launches a first prompt.
+    let info = &session.info;
+    let launch = &info["launch_request"];
+    let pair = |v: &Value| {
+        v["provider"].as_str() == Some(&choice.provider)
+            && v["model"].as_str() == Some(&choice.model)
+    };
+    session.authority.is_some()
+        && launch["source"] == "gui"
+        && pair(launch)
+        && pair(info)
+        // The owner can expand a direct alias to another endpoint even
+        // while keeping the explicit provider label and the same model id.
+        && ["base_url", "model_requested", "route_derived", "api_key"]
+            .iter()
+            .all(|field| launch.get(field).is_none())
+}
+
 fn attachment(v: &Value, session: &Created, profile: &str, image: bool) -> Option<Attached> {
     if !success(v)
         || v["attached"] != true
@@ -376,20 +431,38 @@ fn admission(v: &Value, session: &Created, profile: &str) -> Admission {
 }
 
 impl Api {
-    pub async fn first_create(&self, key: &str, permit: &Permit) -> Result<Created, CreateFailure> {
+    pub async fn first_create(
+        &self,
+        key: &str,
+        choice: Option<&Choice>,
+        permit: &Permit,
+    ) -> Result<Created, CreateFailure> {
+        if choice.is_some_and(|c| !selectable_initial(c) || !self.can_request_first_model()) {
+            return Err(CreateFailure::ModelUnconfirmed);
+        }
         let mut params = protocol::build_session_create("").params;
         params["profile"] = json!(self.profile);
         // Keep legacy sidecar requests compatible: request_id is canonical,
         // but is optional when not negotiated on a remote socket.
-        if self.native() {
+        if self.native() || self.can_request_first_model() {
             params["request_id"] = json!(key);
+        }
+        if let Some(c) = choice {
+            params["model"] = json!(c.model);
+            params["provider"] = json!(c.provider);
         }
         match self
             .rpc_wire("session.create", params, Some(permit.step(Step::Create)))
             .await
         {
-            Ok(reply) => created(reply, &self.profile, self.expects_canonical_first())
-                .ok_or(CreateFailure::Unconfirmed),
+            Ok(reply) => {
+                let session = created(reply, &self.profile, self.expects_canonical_first())
+                    .ok_or(CreateFailure::Unconfirmed)?;
+                if choice.is_some_and(|c| !confirmed_initial(&session, c)) {
+                    return Err(CreateFailure::ModelUnconfirmed);
+                }
+                Ok(session)
+            }
             Err(error) if refused(&error) => Err(CreateFailure::Refused),
             Err(_) => Err(CreateFailure::Unconfirmed),
         }
@@ -553,6 +626,93 @@ mod tests {
             admission(&json!({"status":"streaming"}), &old, "default"),
             Admission::Accepted { terminal: false }
         );
+    }
+
+    #[test]
+    fn launch_projection_requires_the_concrete_pair_and_no_route_alias() {
+        let choice = Choice {
+            model: "vendor/model".into(),
+            provider: "provider-two".into(),
+        };
+        let mut reply = fresh();
+        reply["info"]["model"] = json!(choice.model);
+        reply["info"]["provider"] = json!(choice.provider);
+        reply["info"]["launch_request"] =
+            json!({"source":"gui","model":choice.model,"provider":choice.provider});
+        let proof = |v| confirmed_initial(&created(v, "default", true).unwrap(), &choice);
+        assert!(proof(reply.clone()));
+        for (field, wrong) in [
+            ("model", json!("fallback-variant")),
+            ("provider", Value::Null),
+            (
+                "launch_request",
+                json!({"source":"gui","model":choice.model,"provider":"fallback"}),
+            ),
+            ("launch_request", Value::Null),
+        ] {
+            let mut mutated = reply.clone();
+            mutated["info"][field] = wrong;
+            assert!(!proof(mutated));
+        }
+        for (field, wrong) in [
+            (
+                "base_url",
+                json!("https://example.invalid/synthetic-fallback"),
+            ),
+            ("route_derived", json!(["base_url"])),
+            ("model_requested", json!("vendor/model")),
+            ("api_key", Value::Null),
+        ] {
+            let mut mutated = reply.clone();
+            mutated["info"]["launch_request"][field] = wrong;
+            assert!(!proof(mutated));
+        }
+        assert!(!selectable_initial(&Choice {
+            provider: "AUTO".into(),
+            ..choice
+        }));
+    }
+
+    #[tokio::test]
+    async fn transport_auth_and_inventory_do_not_enable_a_manual_initial_route() {
+        let (sender, mut wire) = tokio::sync::mpsc::channel(2);
+        let create_api = |native| {
+            Api::new(
+                "ws://127.0.0.1:9/api/ws",
+                native,
+                None,
+                "demo",
+                sender.clone(),
+            )
+            .unwrap()
+        };
+        let choice = Choice {
+            model: "specific".into(),
+            provider: "known".into(),
+        };
+        let legacy = create_api(false);
+        legacy.note_first_protocol(&json!({"scope":"stored","sessions":[]}));
+        assert!(!legacy.can_request_first_model());
+        assert!(!legacy.note_gateway_ready(false));
+        assert!(
+            !legacy.note_gateway_ready(true),
+            "late advertisements cannot upgrade"
+        );
+        let ticket = create_api(true);
+        assert!(!ticket.can_request_first_model());
+        for api in [&legacy, &ticket] {
+            assert!(matches!(
+                api.first_create("must-not-write", Some(&choice), &Permit::default())
+                    .await,
+                Err(CreateFailure::ModelUnconfirmed)
+            ));
+        }
+        assert!(wire.try_recv().is_err());
+        let next = create_api(false);
+        assert!(next.note_gateway_ready(true));
+        assert!(!next.note_gateway_ready(false));
+        assert!(next.can_request_first_model());
+        assert!(!legacy.can_request_first_model() && !ticket.can_request_first_model());
     }
 
     #[test]

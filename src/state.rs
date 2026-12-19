@@ -261,6 +261,7 @@ pub enum BackendEvent {
         data: serde_json::Value,
     },
     DesktopApi(crate::desktop_api::Api),
+    CanonicalGatewayReady(crate::desktop_api::Api),
     ConnectionChanged(ConnectionStatus),
     ConnectionNote(String),
     ManagementError(String),

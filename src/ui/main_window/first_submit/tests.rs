@@ -37,6 +37,32 @@ fn create(id: &str) -> Value {
                 "profile_id":"opaque-owner","title":id}})
 }
 
+fn manual_create(id: &str) -> Value {
+    let mut reply = create(id);
+    let info = &mut reply["info"];
+    info["model"] = json!("shared-model");
+    info["provider"] = json!("p-two");
+    info["launch_request"] = json!({"source":"gui","model":"shared-model","provider":"p-two"});
+    reply
+}
+
+fn find_in(
+    parent: &impl IsA<gtk4::Widget>,
+    filter: &impl Fn(&gtk4::Widget) -> bool,
+) -> Option<gtk4::Widget> {
+    let mut child = parent.first_child();
+    while let Some(w) = child {
+        if filter(&w) {
+            return Some(w);
+        }
+        if let Some(found) = find_in(&w, filter) {
+            return Some(found);
+        }
+        child = w.next_sibling();
+    }
+    None
+}
+
 fn admitted(id: &str) -> Value {
     json!({"ref":{"session_id":id,"profile_id":"opaque-owner"},"status":"queued",
         "admission_id":"admission-id","sequence":1,"authority_epoch":4,"execution_generation":null,"outcome":null})
@@ -540,6 +566,195 @@ impl MainWindow {
         );
         assert_eq!(count(), 16);
         assert!(answers.lock().unwrap().is_empty());
+
+        // A plan is local to this provisional draft, not an already
+        // working provider. The same model id from another provider is
+        // a different choice. All requests still use the first-send gate.
+        self.inner.new_session_btn.emit_clicked();
+        let original = self.state().borrow().config.hermes.clone();
+        let canonical = self.api().unwrap();
+        let catalog = crate::protocol::model_picker::catalogue(&json!({"model":"shared-model","provider":"p-one",
+            "providers":[
+                {"slug":"p-one","name":"First service","authenticated":true,"models":["shared-model"]},
+                {"slug":"p-two","name":"Second service","authenticated":true,"models":["shared-model"]}
+            ]
+        })).unwrap();
+        event(BackendEvent::ModelCatalogue {
+            owner: Some(canonical.clone()),
+            state: crate::state::ModelCatalogue::Ready(Arc::new(catalog)),
+        });
+        let choice_row = || {
+            find_in(&self.inner.model_btn, &|w| {
+                w.has_css_class("model-picker-choice")
+                    && w.tooltip_text()
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("shared-model · Second service"))
+            })
+            .unwrap()
+            .downcast::<gtk4::Button>()
+            .unwrap()
+        };
+        let reset = || {
+            find_in(&self.inner.model_btn, &|w| {
+                w.has_css_class("model-picker-default")
+            })
+            .unwrap()
+            .downcast::<gtk4::Button>()
+            .unwrap()
+        };
+        let search = || {
+            find_in(&self.inner.model_btn, &|w| w.is::<gtk4::SearchEntry>())
+                .unwrap()
+                .downcast::<gtk4::SearchEntry>()
+                .unwrap()
+        };
+        let plan = || self.draft_model_label().flatten().map(|c| c.provider);
+        let parked = || self.close_model_popover();
+        put("planned first text", vec![file("planned-file", false)]);
+        self.inner.model_btn.emit_clicked();
+        settle().await;
+        assert!(!choice_row().is_sensitive() && !reset().is_sensitive());
+        choice_row().emit_clicked();
+        assert_eq!(plan(), None);
+        search().set_text("second");
+        assert!(canonical.note_gateway_ready(true));
+        event(BackendEvent::CanonicalGatewayReady(canonical.clone()));
+        settle().await;
+        assert_eq!(search().text(), "second");
+        assert!(choice_row().is_sensitive());
+        choice_row().emit_clicked();
+        assert_eq!(plan().as_deref(), Some("p-two"));
+        assert!(choice_row().has_css_class("model-picker-current"));
+        assert_eq!(editor(), "planned first text");
+        assert_eq!(labels(), ["planned-file"]);
+        assert_eq!(buf.cursor_position(), 3);
+        assert!(parked());
+        settle().await;
+        assert!(self.inner.input_view.has_focus() || self.inner.model_btn.has_focus());
+        assert_eq!(
+            count(),
+            16,
+            "opening, filtering and choosing changed no RPC"
+        );
+        assert!(commands.try_recv().is_err());
+
+        // The slash bootstrap needs an explicit reset. It is never
+        // resubmitted as text or silently sent with a default.
+        put("/help", vec![file("planned-file", false)]);
+        assert!(!self.inner.send_btn.is_sensitive());
+        self.send_or_stop();
+        self.inner.model_btn.emit_clicked();
+        settle().await;
+        assert!(!choice_row().is_sensitive() && reset().is_sensitive());
+        reset().emit_clicked();
+        assert_eq!(plan(), None);
+        assert_eq!(editor(), "/help");
+        assert_eq!(count(), 16);
+        assert!(parked());
+        settle().await;
+        put("planned first text", vec![file("planned-file", false)]);
+
+        for (style, lang, width, title) in [
+            ("desktop", "ru", 410, "Для нового чата"),
+            ("classic", "en", 1100, "For new chat"),
+            ("desktop", "de", 410, "Für neuen Chat"),
+        ] {
+            {
+                let mut s = self.state().borrow_mut();
+                s.config.language = lang.into();
+                s.config.appearance.ui_style = style.into();
+            }
+            self.window.set_default_size(width, 640);
+            self.retranslate();
+            settle().await;
+            assert!(self.inner.model_lbl.text().starts_with(title));
+            self.inner.model_btn.emit_clicked();
+            settle().await;
+            if plan().is_none() {
+                choice_row().emit_clicked();
+            }
+            assert!(choice_row().has_css_class("model-picker-current") && reset().is_sensitive());
+            assert!(self.inner.input_view.is_mapped() && self.inner.send_btn.is_mapped());
+            shot(&format!("prechat-model-{lang}"));
+            assert!(parked());
+            settle().await;
+        }
+        assert_eq!(count(), 16);
+
+        // A receipt with the same model/provider strings but a derived
+        // endpoint is not authorization to send this draft or its file.
+        let mut alias = manual_create("alias-route");
+        alias["info"]["launch_request"]["base_url"] = json!("https://example.invalid/fixture");
+        queue(Then::Now(Ok(alias)));
+        self.send_or_stop();
+        wait_for("the alias decision retires the attempt", || !pending()).await;
+        assert!(banner.is_revealed() && banner.title().contains("nicht bestätigt"));
+        assert!(self.active_id().is_none());
+        assert_eq!(count(), 17);
+        assert_eq!(editor(), "planned first text");
+        assert_eq!(labels(), ["planned-file"]);
+        assert_eq!(plan().as_deref(), Some("p-two"));
+
+        let held = Arc::new(Notify::new());
+        queue(Then::Hold(
+            held.clone(),
+            Ok(manual_create("retired-model-plan")),
+        ));
+        self.send_or_stop();
+        self.send_or_stop();
+        wait_for("one create with a locked model", || count() == 18).await;
+        {
+            let mut s = self.state().borrow_mut();
+            let mut active = s.config.active_instance();
+            active.profile = "different".into();
+            let id = s.config.hermes.active_instance_id.clone();
+            s.config.hermes.instances.retain(|i| i.id != id);
+            active.id = id;
+            s.config.hermes.instances.push(active);
+        }
+        self.refresh_chat();
+        assert!(!pending() && editor().is_empty() && labels().is_empty() && plan().is_none());
+        self.state().borrow_mut().config.hermes = original;
+        self.refresh_chat();
+        assert_eq!(plan().as_deref(), Some("p-two"));
+        assert_eq!(editor(), "planned first text");
+        held.notify_one();
+        settle().await;
+        assert_eq!(
+            count(),
+            18,
+            "late receipt must not launch its file or prompt"
+        );
+
+        queue(Then::Now(Ok(manual_create("confirmed-model"))));
+        queue(Then::Now(Ok(ack_file("planned-file.txt"))));
+        queue(Then::Now(Ok(admitted("confirmed-model"))));
+        self.send_or_stop();
+        wait_for("confirmed model gets the first message", || {
+            self.active_id().as_deref() == Some("confirmed-model")
+        })
+        .await;
+        assert!(editor().is_empty() && labels().is_empty());
+        assert_eq!(self.inner.model_lbl.text(), "shared-model");
+        assert_eq!(count(), 21);
+        {
+            let wire = log.lock().unwrap();
+            assert_eq!(wire[18].0, "session.create");
+            assert_eq!(wire[18].1["model"], "shared-model");
+            assert_eq!(wire[18].1["provider"], "p-two");
+            assert!(uuid::Uuid::parse_str(wire[18].1["request_id"].as_str().unwrap()).is_ok());
+            assert_eq!(wire[19].0, "file.attach");
+            assert_eq!(wire[20].0, "prompt.submit");
+            assert_eq!(
+                wire[20].1["text"],
+                "planned first text @file:planned-file.txt"
+            );
+        }
+        self.inner.new_session_btn.emit_clicked();
+        assert_eq!(plan(), None);
+        assert_eq!(self.inner.model_lbl.text(), "Für neuen Chat");
+        assert!(answers.lock().unwrap().is_empty());
+        no_submit();
 
         *self.state().borrow_mut() = backup;
         self.inner.shell.set_show_sidebar(drawers.0);

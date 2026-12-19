@@ -578,7 +578,10 @@ where
         &out_tx,
     );
     send_rpc(
-        build_model_options(model_request.as_deref().unwrap()),
+        build_model_options(
+            model_request.as_deref().unwrap(),
+            desktop.as_ref().map(|api| api.profile.as_str()),
+        ),
         PendingRpc::ModelOptions {
             owner: desktop.clone(),
         },
@@ -860,7 +863,7 @@ where
                                 }
                                 let id = next_id("models");
                                 send_rpc(
-                                    build_model_options(&id),
+                                    build_model_options(&id, desktop.as_ref().map(|api| api.profile.as_str())),
                                     PendingRpc::ModelOptions { owner: desktop.clone() },
                                     &mut pending,
                                     &out_tx,
@@ -1671,7 +1674,9 @@ async fn handle_incoming_frame(
         },
         IncomingFrame::Event(ev) => {
             let mapped = match ev {
-                GatewayEvent::GatewayReady => None,
+                GatewayEvent::GatewayReady { canonical } => desktop
+                    .filter(|api| api.note_gateway_ready(canonical))
+                    .map(|api| BackendEvent::CanonicalGatewayReady(api.clone())),
                 GatewayEvent::Generation {
                     session_id,
                     generation,

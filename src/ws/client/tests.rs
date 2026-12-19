@@ -617,7 +617,7 @@ async fn wire_model_catalogue_loads_once_and_failures_stay_scoped() {
             assert!(!matches!(method, "config.set" | "session.mutate" | "prompt.submit"));
             routes.push(method.to_owned());
             let response = if method == "model.options" {
-                assert_eq!(req["params"], json!({}));
+                assert_eq!(req["params"], json!({"profile":"demo"}));
                 json!({"jsonrpc":"2.0","id":req["id"],"error":{"code":-32014,"message":"synthetic unavailable"}})
             } else {
                 json!({"jsonrpc":"2.0","id":req["id"],"result":{"sessions":[],"servers":[],"plugins":[]}})
@@ -779,7 +779,7 @@ async fn wire_first_message_uses_one_live_admission_and_no_retired_frames() {
     });
     let retired = Permit::default();
     assert!(!retired.retire());
-    assert!(api.first_create("no-first", &retired).await.is_err());
+    assert!(api.first_create("no-first", None, &retired).await.is_err());
     tokio::time::timeout(Duration::from_secs(3), async {
         while let Ok(event) = events.recv().await {
             if matches!(
@@ -793,10 +793,13 @@ async fn wire_first_message_uses_one_live_admission_and_no_retired_frames() {
     .await
     .unwrap();
     let wrong = Permit::default();
-    assert!(api.first_create("wrong-dialect", &wrong).await.is_err());
+    assert!(api
+        .first_create("wrong-dialect", None, &wrong)
+        .await
+        .is_err());
     assert!(!wrong.retire());
     let owner = Permit::default();
-    let created = api.first_create("one-key", &owner).await.unwrap();
+    let created = api.first_create("one-key", None, &owner).await.unwrap();
     assert!(owner.confirm_created());
     let (left, right) = tokio::join!(
         api.first_admit(&created, "one-key", "fixture once", &[], &owner),
@@ -850,6 +853,151 @@ async fn wire_first_message_uses_one_live_admission_and_no_retired_frames() {
     .unwrap();
     assert_eq!(observed, ["generation", "start", "delta", "complete"]);
     assert_eq!(wire.await.unwrap(), ["create", "create", "submit"]);
+    worker.abort();
+}
+
+#[tokio::test]
+async fn prechat_model_is_pinned_only_to_the_existing_canonical_create() {
+    use crate::{
+        desktop_api::first_submit::{CreateFailure, Permit},
+        protocol::model_picker::Choice,
+    };
+    use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+    let (a, b) = tokio::io::duplex(128 * 1024);
+    let sock = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+    let mut server = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+    let (_cmd, rx) = async_channel::unbounded();
+    let (tx_events, events) = async_channel::unbounded();
+    let (tx, rpc_rx) = mpsc::channel(16);
+    let api = Api::new("ws://127.0.0.1:9/api/ws", false, None, "demo", tx).unwrap();
+    let owner = api.clone();
+    let worker = tokio::spawn(async move {
+        handle_connection(
+            sock,
+            &mut Config::default(),
+            false,
+            &rx,
+            &tx_events,
+            rpc_rx,
+            Some(owner),
+        )
+        .await
+    });
+    let wire = tokio::spawn(async move {
+        server
+            .send(Message::Text(
+                json!({"jsonrpc":"2.0","method":"event","params":{
+                    "type":"gateway.ready","payload":{"session_authority":true}
+                }})
+                .to_string()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        let mut creates = Vec::new();
+        let mut catalogues = 0;
+        while let Some(Ok(frame)) = server.next().await {
+            let req: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            let result = match req["method"].as_str().unwrap() {
+                "session.create" => {
+                    let p = &req["params"];
+                    let key = p["request_id"].as_str().unwrap();
+                    let mut expected = json!({"source":"gui","profile":"demo","request_id":key});
+                    if key != "use-default" {
+                        expected["model"] = json!("vendor/model");
+                        expected["provider"] = json!("p-two");
+                    }
+                    assert_eq!(*p, expected);
+                    creates.push(key.to_owned());
+                    let mut info = json!({"desktop_protocol":"hermes-gateway-v1","source":"gui",
+                         "profile_name":"demo","profile_id":"opaque","launch_request":{"source":"gui"}});
+                    if key != "use-default" {
+                        for field in ["provider", "model"] {
+                            info[field] = p[field].clone();
+                            info["launch_request"][field] = p[field].clone();
+                        }
+                    }
+                    if key == "alias" {
+                        info["launch_request"]["base_url"] = json!("https://example.invalid/alias");
+                    }
+                    json!({"session_id":key,"stored_session_id":key,"running":false,"messages":[],"message_count":0,
+                        "pending":[],"prompts":[],"revision":0,"authority_epoch":8,"execution_generation":0,
+                        "last_sequence":0,"replay_epoch":"e","subscription_id":"sub","info":info})
+                }
+                "model.options" => {
+                    assert_eq!(req["params"], json!({"profile":"demo"}));
+                    catalogues += 1;
+                    json!({"providers":[]})
+                }
+                "session.list" => json!({"sessions":[],"scope":"stored"}),
+                "client.capabilities"
+                | "commands.catalog"
+                | "mcp.servers.list"
+                | "mcp.servers.status"
+                | "plugins.list" => json!({"sessions":[],"servers":[],"plugins":[]}),
+                other => panic!("unexpected wire operation {other}"),
+            };
+            server
+                .send(Message::Text(
+                    json!({"jsonrpc":"2.0","id":req["id"],"result":result})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            if creates.len() == 3 {
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(100), server.next())
+                        .await
+                        .is_err()
+                );
+                return (creates, catalogues);
+            }
+        }
+        panic!("fake connection closed early")
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while let Ok(event) = events.recv().await {
+            if let BackendEvent::CanonicalGatewayReady(peer) = event {
+                assert!(peer.same_connection(&api));
+                assert_eq!(peer.profile, "demo");
+                return;
+            }
+        }
+        panic!("expected attestation");
+    })
+    .await
+    .unwrap();
+    let choice = Choice {
+        provider: "p-two".into(),
+        model: "vendor/model".into(),
+    };
+    assert_eq!(
+        api.first_create("exact", Some(&choice), &Permit::default())
+            .await
+            .unwrap()
+            .info["provider"],
+        "p-two"
+    );
+    assert!(matches!(
+        api.first_create("alias", Some(&choice), &Permit::default())
+            .await,
+        Err(CreateFailure::ModelUnconfirmed)
+    ));
+    assert_eq!(
+        api.first_create("use-default", None, &Permit::default())
+            .await
+            .unwrap()
+            .stored,
+        "use-default"
+    );
+    assert_eq!(
+        wire.await.unwrap(),
+        (
+            ["exact".into(), "alias".into(), "use-default".into()].to_vec(),
+            1
+        )
+    );
     worker.abort();
 }
 

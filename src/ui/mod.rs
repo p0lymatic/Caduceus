@@ -159,6 +159,17 @@ pub fn handle_backend_event(
             main_win.refresh_status_only();
             main_win.refresh_saved_history();
         }
+        BackendEvent::CanonicalGatewayReady(api) => {
+            if state
+                .borrow()
+                .desktop_api
+                .as_ref()
+                .is_some_and(|active| active.same_connection(&api) && active.profile == api.profile)
+            {
+                main_win.refresh_model_selector();
+                main_win.refresh_status_only();
+            }
+        }
         BackendEvent::ConnectionChanged(status) => {
             let connected = matches!(status, ConnectionStatus::Connected);
             {
