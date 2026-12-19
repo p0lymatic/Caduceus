@@ -1,6 +1,7 @@
 //! Desktop REST and JSON-RPC requests are bound to one live chat connection.
 //! A window opened on a previous connection cannot dispatch to its replacement.
 pub(crate) mod artifacts;
+pub(crate) mod first_submit;
 pub(crate) mod model_picker;
 pub(crate) mod saved_history;
 pub(crate) mod sessions;
@@ -21,7 +22,37 @@ pub type Result<T> = std::result::Result<T, String>;
 pub struct Rpc {
     pub method: &'static str,
     pub params: Value,
-    pub reply: oneshot::Sender<Result<Value>>,
+    pub reply: oneshot::Sender<std::result::Result<Value, WireError>>,
+    pub(crate) first: Option<first_submit::Transmission>,
+}
+
+#[derive(Debug)]
+pub enum WireError {
+    Transport(String),
+    Remote(crate::protocol::RpcError),
+    Invalid,
+}
+
+impl From<&str> for WireError {
+    fn from(value: &str) -> Self {
+        Self::Transport(value.to_owned())
+    }
+}
+
+impl From<String> for WireError {
+    fn from(value: String) -> Self {
+        Self::Transport(value)
+    }
+}
+
+impl WireError {
+    fn message(self) -> String {
+        match self {
+            Self::Transport(message) => message,
+            Self::Remote(error) => error.message,
+            Self::Invalid => "Invalid Hermes reply".into(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -255,23 +286,40 @@ impl Api {
     }
 
     pub async fn rpc(&self, method: &'static str, params: Value) -> Result<Value> {
+        self.rpc_wire(method, params, None)
+            .await
+            .map_err(WireError::message)
+    }
+
+    async fn rpc_wire(
+        &self,
+        method: &'static str,
+        params: Value,
+        first: Option<first_submit::Transmission>,
+    ) -> std::result::Result<Value, WireError> {
         let sender = self.inner.rpc.clone();
+        let limit = if first.is_some() { 30 } else { 60 };
         let task = self.inner.runtime.spawn(async move {
-            let (reply, result) = oneshot::channel();
-            sender
-                .send(Rpc {
-                    method,
-                    params,
-                    reply,
-                })
-                .await
-                .map_err(|_| "Hermes disconnected")?;
-            timeout(Duration::from_secs(60), result)
-                .await
-                .map_err(|_| "Hermes request timed out")?
-                .map_err(|_| "Hermes disconnected")?
+            timeout(Duration::from_secs(limit), async {
+                let (reply, result) = oneshot::channel();
+                sender
+                    .send(Rpc {
+                        method,
+                        params,
+                        reply,
+                        first,
+                    })
+                    .await
+                    .map_err(|_| WireError::from("Hermes disconnected"))?;
+                result
+                    .await
+                    .map_err(|_| WireError::from("Hermes disconnected"))?
+            })
+            .await
+            .map_err(|_| WireError::from("Hermes request timed out"))?
         });
-        task.await.map_err(|_| "Hermes request cancelled")?
+        task.await
+            .map_err(|_| WireError::from("Hermes request cancelled"))?
     }
 
     pub async fn get(&self, path: &str) -> Result<Value> {

@@ -1,0 +1,629 @@
+use super::*;
+use crate::{
+    desktop_api::{
+        first_submit::{Admission, Attached, CreateFailure, Created, Permit},
+        Api,
+    },
+    i18n::ResolvedLang as Lang,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct DraftOwner {
+    instance: String,
+    profile: String,
+}
+
+struct Visit {
+    draft: DraftOwner,
+    selected: Option<String>,
+    chat: bool,
+    api: Option<Api>,
+}
+
+impl Visit {
+    fn same(&self, other: &Self) -> bool {
+        self.draft == other.draft
+            && self.selected == other.selected
+            && self.chat == other.chat
+            && match (&self.api, &other.api) {
+                (Some(a), Some(b)) => a.same_connection(b) && a.profile == b.profile,
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+struct Packet {
+    raw: String,
+    text: String,
+    files: Vec<Attachment>,
+}
+
+#[derive(Clone)]
+struct Attempt {
+    serial: u64,
+    draft: DraftOwner,
+    api: Api,
+    id: String,
+    permit: Permit,
+    packet: Rc<Packet>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Notice {
+    Creating,
+    Attaching,
+    Confirming,
+    CreateUnconfirmed,
+    NotSent,
+    FileRefused,
+    Rejected,
+    Unknown,
+}
+
+impl Notice {
+    fn text(self, l: Lang) -> &'static str {
+        match self {
+            Self::Creating => l.t("Открываю новый чат…","Opening a new chat…","Neuer Chat wird geöffnet…"),
+            Self::Attaching => l.t("Готовлю вложения…","Preparing attachments…","Anhänge werden vorbereitet…"),
+            Self::Confirming => l.t("Жду подтверждения первого сообщения…","Waiting for first-message confirmation…","Bestätigung für die erste Nachricht steht aus…"),
+            Self::CreateUnconfirmed => l.t(
+                "Не удалось подтвердить создание чата. Сообщение не отправлено, черновик сохранён.",
+                "Could not verify the new chat. The message was not sent, and the draft was kept.",
+                "Der neue Chat wurde nicht bestätigt. Die Nachricht blieb ungesendet und der Entwurf erhalten."),
+            Self::NotSent => l.t("Сообщение не отправлено. Черновик сохранён.",
+                "Message not sent. Draft kept.","Nachricht nicht gesendet. Entwurf erhalten."),
+            Self::FileRefused => l.t(
+                "Hermes не подтвердил вложение. Сообщение не отправлено, черновик сохранён.",
+                "Hermes did not confirm an attachment. The message was not sent, and the draft was kept.",
+                "Hermes hat einen Anhang nicht bestätigt. Die Nachricht blieb ungesendet und der Entwurf erhalten."),
+            Self::Rejected => l.t(
+                "Hermes не принял сообщение. Черновик сохранён.",
+                "Hermes did not accept the message. Draft kept.",
+                "Hermes hat die Nachricht nicht angenommen. Entwurf erhalten."),
+            Self::Unknown => l.t(
+                "Hermes мог получить предыдущее сообщение. Черновик сохранён. Проверьте историю, прежде чем отправлять его снова.",
+                "Hermes may have received the previous message. Draft kept. Check history before sending it again.",
+                "Hermes könnte die vorherige Nachricht erhalten haben. Entwurf erhalten. Prüfe vor einem erneuten Senden den Verlauf."),
+        }
+    }
+}
+
+struct Signature {
+    text: String,
+    files: Vec<String>,
+}
+
+impl Signature {
+    fn of(packet: &Packet) -> Self {
+        Self {
+            text: packet.text.clone(),
+            files: packet.files.iter().map(|file| file.id.clone()).collect(),
+        }
+    }
+
+    fn same(&self, text: &str, files: &[Attachment]) -> bool {
+        if self.text.is_empty() {
+            text.trim().is_empty() && files.iter().any(|f| self.files.contains(&f.id))
+        } else {
+            self.text == text.trim()
+        }
+    }
+}
+
+#[derive(Default)]
+struct Memo {
+    notice: Option<Notice>,
+    uncertain: Vec<Signature>,
+}
+
+pub(super) struct FirstSubmit {
+    pub banner: adw::Banner,
+    scope: RefCell<Option<Visit>>,
+    serial: std::cell::Cell<u64>,
+    active: RefCell<Option<Attempt>>,
+    phase: std::cell::Cell<Notice>,
+    memos: RefCell<HashMap<DraftOwner, Memo>>,
+}
+
+impl FirstSubmit {
+    pub fn new() -> Self {
+        let banner = adw::Banner::builder()
+            .revealed(false)
+            .use_markup(false)
+            .build();
+        banner.add_css_class("first-submit-status");
+        Self {
+            banner,
+            scope: Default::default(),
+            serial: Default::default(),
+            active: Default::default(),
+            phase: std::cell::Cell::new(Notice::Creating),
+            memos: Default::default(),
+        }
+    }
+
+    pub fn bind(&self, mw: &MainWindow) {
+        let inner = Rc::downgrade(&mw.inner);
+        let win = mw.window.downgrade();
+        self.banner.connect_button_clicked(move |_| {
+            if let (Some(inner), Some(window)) = (inner.upgrade(), win.upgrade()) {
+                let mw = MainWindow { inner, window };
+                mw.retire_first_submit();
+                mw.refresh_first_submit();
+                mw.update_send_button(mw.is_current_generating());
+            }
+        });
+        let inner = Rc::downgrade(&mw.inner);
+        let win = mw.window.downgrade();
+        mw.inner.page_stack.connect_visible_child_notify(move |_| {
+            if let (Some(inner), Some(window)) = (inner.upgrade(), win.upgrade()) {
+                let mw = MainWindow { inner, window };
+                mw.refresh_first_submit();
+                mw.update_send_button(mw.is_current_generating());
+            }
+        });
+    }
+
+    fn next_serial(&self) -> u64 {
+        let n = self
+            .serial
+            .get()
+            .checked_add(1)
+            .expect("first submit serial exhausted");
+        self.serial.set(n);
+        n
+    }
+
+    fn notice(&self, attempt: &Attempt, note: Notice) {
+        let mut records = self.memos.borrow_mut();
+        let memo = records.entry(attempt.draft.clone()).or_default();
+        memo.notice = Some(note);
+        if note == Notice::Unknown {
+            // Keep enough to block an unchanged draft without retaining a
+            // second copy of its attachment bytes after the attempt retires.
+            if memo.uncertain.len() == 16 {
+                memo.uncertain.remove(0);
+            }
+            memo.uncertain.push(Signature::of(&attempt.packet));
+        }
+    }
+}
+
+impl MainWindow {
+    fn first_visit(&self) -> Visit {
+        let st = self.state().borrow();
+        let active = st.config.active_instance();
+        let profile = if active.profile.is_empty() {
+            "default"
+        } else {
+            active.profile.as_str()
+        };
+        let api = st.desktop_api.as_ref().filter(|a| {
+            st.connection == ConnectionStatus::Connected
+                && active.kind == AgentKind::Hermes
+                && a.is_active()
+                && a.profile == profile
+        });
+        Visit {
+            draft: DraftOwner {
+                instance: st.config.hermes.active_instance_id.clone(),
+                profile: profile.into(),
+            },
+            selected: st.main_session_id.clone(),
+            chat: self.inner.page_stack.visible_child_name().as_deref() == Some("chat")
+                && self.inner.opening.get().is_none(),
+            api: api.cloned(),
+        }
+    }
+
+    fn sync_first_visit(&self) -> Visit {
+        let first = &self.inner.first_submit;
+        let visit = self.first_visit();
+        if first
+            .scope
+            .borrow()
+            .as_ref()
+            .is_none_or(|old| !old.same(&visit))
+        {
+            first.next_serial();
+            self.retire_first_submit();
+            // The serial is the A -> B -> A fence. Looking at just the
+            // current text or session id again isn't enough.
+            first.scope.replace(Some(Visit {
+                draft: visit.draft.clone(),
+                selected: visit.selected.clone(),
+                chat: visit.chat,
+                api: visit.api.clone(),
+            }));
+        }
+        visit
+    }
+
+    fn retire_first_submit(&self) {
+        let first = &self.inner.first_submit;
+        if let Some(attempt) = first.active.take() {
+            let note = if attempt.permit.retire() {
+                Notice::Unknown
+            } else {
+                Notice::NotSent
+            };
+            first.notice(&attempt, note);
+        }
+    }
+
+    pub(in crate::ui) fn first_submit_pending(&self) -> bool {
+        self.inner.first_submit.active.borrow().is_some()
+    }
+
+    pub(in crate::ui) fn keeps_local_first_draft(&self) -> bool {
+        let visit = self.first_visit();
+        visit.selected.is_none()
+            && (self.first_submit_pending()
+                || self
+                    .inner
+                    .first_submit
+                    .memos
+                    .borrow()
+                    .get(&visit.draft)
+                    .is_some_and(|memo| memo.notice.is_some() || !memo.uncertain.is_empty()))
+    }
+
+    pub(in crate::ui) fn refresh_first_submit(&self) {
+        let visit = self.sync_first_visit();
+        let first = &self.inner.first_submit;
+        let active = first.active.borrow();
+        let l = self.lang();
+        let notice = if !visit.chat || visit.selected.is_some() {
+            None
+        } else if active.is_some() {
+            Some(first.phase.get())
+        } else {
+            first
+                .memos
+                .borrow()
+                .get(&visit.draft)
+                .and_then(|m| m.notice)
+        };
+        first.banner.set_button_label(
+            active
+                .as_ref()
+                .is_some_and(|p| {
+                    visit.chat
+                        && !p.permit.may_have_sent()
+                        && first.phase.get() != Notice::Confirming
+                })
+                .then_some(l.t("Отмена", "Cancel", "Abbrechen")),
+        );
+        first
+            .banner
+            .set_title(notice.map(|n| n.text(l)).unwrap_or_default());
+        first.banner.set_revealed(notice.is_some());
+    }
+
+    pub(super) fn first_submit_block(&self, text: &str) -> Option<&'static str> {
+        let visit = self.first_visit();
+        if visit.selected.is_some() {
+            return None;
+        }
+        let first = &self.inner.first_submit;
+        let l = self.lang();
+        if first.active.borrow().is_some() {
+            return Some(first.phase.get().text(l));
+        }
+        let files = self.inner.pending_attachments.borrow();
+        if first
+            .memos
+            .borrow()
+            .get(&visit.draft)
+            .is_some_and(|m| m.uncertain.iter().any(|s| s.same(text, &files)))
+        {
+            return Some(Notice::Unknown.text(l));
+        }
+        if visit.api.is_none() {
+            return Some(l.t(
+                "Нет подтверждённого подключения для нового чата",
+                "No confirmed connection for a new chat",
+                "Keine bestätigte Verbindung für einen neuen Chat",
+            ));
+        }
+        None
+    }
+
+    pub(super) fn start_local_new_chat(&self) {
+        self.cancel_opening();
+        self.return_to_chat();
+        {
+            let mut s = self.state().borrow_mut();
+            s.main_session_id = None;
+            s.auto_resume_attempted = true;
+            s.startup_session = None;
+        }
+        self.refresh_chat();
+        self.refresh_sessions();
+        if self.inner.shell.is_collapsed() {
+            self.inner.shell.set_show_sidebar(false);
+        }
+        self.inner.input_view.grab_focus();
+    }
+
+    pub(super) fn submit_first(&self, raw: String, text: String, allow_files: bool) {
+        let visit = self.sync_first_visit();
+        if !visit.chat || visit.selected.is_some() || self.first_submit_block(&raw).is_some() {
+            return;
+        }
+        let Some(api) = visit.api else { return };
+        let first = &self.inner.first_submit;
+        let files = if allow_files {
+            self.inner.pending_attachments.borrow().clone()
+        } else {
+            Vec::new()
+        };
+        let packet = Rc::new(Packet { raw, text, files });
+        let attempt = Attempt {
+            serial: first.next_serial(),
+            draft: visit.draft,
+            api,
+            id: uuid::Uuid::new_v4().to_string(),
+            permit: Permit::default(),
+            packet,
+        };
+        let previous_ids = {
+            let mut st = self.state().borrow_mut();
+            st.auto_resume_attempted = true;
+            st.startup_session = None;
+            let mut ids = st
+                .sessions
+                .iter()
+                .map(|s| s.stored_id.clone())
+                .collect::<HashSet<_>>();
+            for s in st.live_sessions.values() {
+                ids.insert(s.live_id.clone());
+                ids.insert(s.stored_id.clone());
+            }
+            ids
+        };
+        first.active.replace(Some(attempt.clone()));
+        first.phase.set(Notice::Creating);
+        self.hide_slash_popover();
+        self.refresh_first_submit();
+        self.update_send_button(false);
+
+        let inner = Rc::downgrade(&self.inner);
+        let win = self.window.downgrade();
+        glib::spawn_future_local(async move {
+            let current = || {
+                let mw = MainWindow {
+                    inner: inner.upgrade()?,
+                    window: win.upgrade()?,
+                };
+                let first = &mw.inner.first_submit;
+                let visit = mw.sync_first_visit();
+                (visit.chat
+                    && visit.selected.is_none()
+                    && first.serial.get() == attempt.serial
+                    && first
+                        .active
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|a| a.id == attempt.id))
+                .then_some(mw)
+            };
+            if current().is_none() {
+                return;
+            }
+            let created = attempt.api.first_create(&attempt.id, &attempt.permit).await;
+            let Some(mw) = current() else { return };
+            let created = match created {
+                Ok(created) if mw.stage_created(&attempt, &created, &previous_ids) => created,
+                Ok(_) | Err(CreateFailure::Unconfirmed) => {
+                    mw.finish_first_failure(&attempt, Notice::CreateUnconfirmed);
+                    return;
+                }
+                Err(CreateFailure::Refused) => {
+                    mw.finish_first_failure(&attempt, Notice::Rejected);
+                    return;
+                }
+            };
+            mw.first_phase(Notice::Attaching);
+            drop(mw);
+            let mut text = attempt.packet.text.clone();
+            let mut images = Vec::new();
+            for file in &attempt.packet.files {
+                let Some(mw) = current() else { return };
+                if !mw.staged_first_is_current(&attempt, &created) {
+                    mw.finish_first_failure(&attempt, Notice::NotSent);
+                    return;
+                }
+                drop(mw);
+                let staged = attempt
+                    .api
+                    .first_attach(&created, file, &attempt.permit)
+                    .await;
+                let Some(mw) = current() else { return };
+                match staged {
+                    Some(Attached::Image { path, mime }) => images.push((path, mime)),
+                    Some(Attached::File(reference)) => {
+                        if !text.is_empty() {
+                            text.push(' ');
+                        }
+                        text.push_str(&reference);
+                    }
+                    None => {
+                        mw.finish_first_failure(&attempt, Notice::FileRefused);
+                        return;
+                    }
+                }
+            }
+            let Some(mw) = current() else { return };
+            if !mw.staged_first_is_current(&attempt, &created) {
+                mw.finish_first_failure(&attempt, Notice::NotSent);
+                return;
+            }
+            if text.trim().is_empty() && !images.is_empty() {
+                text.push(' ');
+            }
+            let insert_at = {
+                let mut st = mw.state().borrow_mut();
+                let session = st
+                    .live_sessions
+                    .get_mut(&created.live)
+                    .expect("guarded candidate");
+                session.await_local_turn();
+                session.messages.len()
+            };
+            mw.first_phase(Notice::Confirming);
+            drop(mw);
+            let reply = attempt
+                .api
+                .first_admit(&created, &attempt.id, &text, &images, &attempt.permit)
+                .await;
+            let Some(mw) = current() else { return };
+            match reply {
+                Admission::Accepted { terminal } if attempt.permit.may_have_sent() => {
+                    mw.accept_first(&attempt, &created, insert_at, terminal)
+                }
+                Admission::Refused => mw.finish_first_failure(&attempt, Notice::Rejected),
+                _ if attempt.permit.may_have_sent() => {
+                    mw.finish_first_failure(&attempt, Notice::Unknown)
+                }
+                _ => mw.finish_first_failure(&attempt, Notice::NotSent),
+            }
+        });
+    }
+
+    fn first_phase(&self, phase: Notice) {
+        self.inner.first_submit.phase.set(phase);
+        self.refresh_first_submit();
+        self.update_send_button(false);
+    }
+
+    fn stage_created(
+        &self,
+        attempt: &Attempt,
+        c: &Created,
+        previous_ids: &HashSet<String>,
+    ) -> bool {
+        let mut st = self.state().borrow_mut();
+        if previous_ids.contains(&c.live)
+            || previous_ids.contains(&c.stored)
+            || st
+                .live_sessions
+                .values()
+                .any(|s| s.live_id == c.live || s.stored_id == c.stored)
+        {
+            return false;
+        }
+        // Subscribe the local event model before sending. A real gateway can
+        // publish message.start, a delta or even completion before the RPC ack.
+        if !attempt.permit.confirm_created() {
+            return false;
+        }
+        st.live_sessions.insert(
+            c.live.clone(),
+            crate::state::SessionState {
+                live_id: c.live.clone(),
+                stored_id: c.stored.clone(),
+                title: c.title.clone(),
+                model_connection: Some(attempt.api.model_connection_proof()),
+                execution_generation: c.generation,
+                info: c.info.clone(),
+                ..Default::default()
+            },
+        );
+        true
+    }
+
+    fn staged_first_is_current(&self, attempt: &Attempt, c: &Created) -> bool {
+        self.state()
+            .borrow()
+            .live_sessions
+            .get(&c.live)
+            .is_some_and(|s| {
+                s.stored_id == c.stored
+                    && s.execution_generation == c.generation
+                    && s.stream_loss.is_none()
+                    && !s.is_generating
+                    && s.model_connection
+                        .as_ref()
+                        .is_some_and(|proof| proof.matches(&attempt.api))
+            })
+    }
+
+    fn finish_first_failure(&self, attempt: &Attempt, notice: Notice) {
+        let first = &self.inner.first_submit;
+        first.active.take();
+        attempt.permit.retire();
+        first.notice(attempt, notice);
+        self.refresh_first_submit();
+        self.update_send_button(false);
+    }
+
+    fn accept_first(&self, attempt: &Attempt, created: &Created, index: usize, terminal: bool) {
+        let first = &self.inner.first_submit;
+        let packet = &attempt.packet;
+        {
+            let mut st = self.state().borrow_mut();
+            let Some(s) = st.live_sessions.get_mut(&created.live).filter(|s| {
+                s.stored_id == created.stored
+                    && s.model_connection
+                        .as_ref()
+                        .is_some_and(|p| p.matches(&attempt.api))
+            }) else {
+                drop(st);
+                self.finish_first_failure(attempt, Notice::Unknown);
+                return;
+            };
+            s.messages.insert(
+                index.min(s.messages.len()),
+                ChatMessage {
+                    id: attempt.id.clone(),
+                    role: MessageRole::User,
+                    text: packet.text.clone(),
+                    thinking: String::new(),
+                    thinking_duration_s: None,
+                    tools: Vec::new(),
+                    attachments: packet.files.clone(),
+                    is_streaming: false,
+                },
+            );
+            if terminal && s.is_generating {
+                // Receipt means admitted, not that any specific answer
+                // arrived. Don't reopen a turn which already settled.
+                s.lose_turn();
+            }
+            st.main_session_id = Some(created.live.clone());
+        }
+        first.active.take();
+        attempt.permit.retire();
+        if let Some(memo) = first.memos.borrow_mut().get_mut(&attempt.draft) {
+            memo.notice = None;
+        }
+        // Keep typing, cursor and files that changed during delivery right
+        // here in the newly opened chat. Only untouched sent content leaves.
+        self.inner.draft_key.replace(Some((
+            attempt.draft.instance.clone(),
+            Some(created.stored.clone()),
+        )));
+        let buffer = self.inner.input_view.buffer();
+        if buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) == packet.raw {
+            buffer.set_text("");
+        }
+        self.inner.pending_attachments.borrow_mut().retain(|file| {
+            !packet.files.iter().any(|sent| {
+                sent.id == file.id
+                    && sent.name == file.name
+                    && sent.mime == file.mime
+                    && sent.base64_data == file.base64_data
+            })
+        });
+        self.refresh_attachments_strip();
+        *self.inner.auto_scroll.borrow_mut() = true;
+        self.refresh_chat();
+        self.refresh_sessions();
+        let _ = self.inner.ui_tx.try_send(UiCommand::FetchSessions);
+    }
+}
+
+#[cfg(test)]
+mod tests;

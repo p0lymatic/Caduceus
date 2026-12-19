@@ -46,7 +46,11 @@ struct AttachmentPlan {
 #[derive(Debug)]
 enum PendingRpc {
     Answer(crate::prompts::Key),
-    Desktop(tokio::sync::oneshot::Sender<crate::desktop_api::Result<serde_json::Value>>),
+    Desktop {
+        reply:
+            tokio::sync::oneshot::Sender<Result<serde_json::Value, crate::desktop_api::WireError>>,
+        first: bool,
+    },
     Capabilities,
     Ping,
     SessionList,
@@ -614,8 +618,22 @@ where
                 if !call.reply.is_closed() {
                     let req = JsonRpcRequest::new(next_id("desktop"), call.method, call.params);
                     let line = req.to_json_line();
-                    pending.insert(req.id, PendingRpc::Desktop(call.reply));
-                    let _ = out_tx.send(line);
+                    if let Some(first) = call.first {
+                        // This is the last check before writing on the captured socket.
+                        // A retired UI visit can never launch a later upload or submit.
+                        if !first.dispatch() || call.reply.is_closed() {
+                            let _ = call.reply.send(Err("First message no longer active".into()));
+                            continue;
+                        }
+                        pending.insert(req.id, PendingRpc::Desktop { reply: call.reply, first: true });
+                        if let Err(err) = write.send(Message::Text(line.into())).await {
+                            tracing::warn!("WS write failed: {err}");
+                            return false;
+                        }
+                    } else {
+                        pending.insert(req.id, PendingRpc::Desktop { reply: call.reply, first: false });
+                        let _ = out_tx.send(line);
+                    }
                 }
             }
             Some(line) = out_rx.recv() => {
@@ -625,7 +643,7 @@ where
                 }
             }
             _ = ping_interval.tick() => {
-                pending.retain(|_, rpc| !matches!(rpc, PendingRpc::Desktop(reply) if reply.is_closed()));
+                pending.retain(|_, rpc| !matches!(rpc, PendingRpc::Desktop { reply, .. } if reply.is_closed()));
                 send_rpc(build_ping(&next_id("ping")), PendingRpc::Ping, &mut pending, &out_tx);
             }
             _ = &mut model_deadline, if model_request.is_some() => {
@@ -752,7 +770,9 @@ where
                                         &out_tx,
                                         debug_ws,
                                     );
-                                } else {
+                                } else if for_spotlight {
+                                    // The main composer owns its first send through
+                                    // a socket-fenced create and staged admission.
                                     send_rpc(
                                         build_session_create(&next_id("create")),
                                         PendingRpc::SessionCreate {
@@ -902,21 +922,6 @@ where
                                         &mut pending,
                                         &out_tx,
                                     );
-                                } else {
-                                    let req = build_session_create(&next_id("create"));
-                                    let line = req.to_json_line();
-                                    if debug_ws {
-                                        eprintln!("[WS ->] {line}");
-                                    }
-                                    pending.insert(
-                                        req.id,
-                                        PendingRpc::SessionCreate {
-                                            owner: desktop.clone(),
-                                            for_spotlight: false,
-                                            pending_prompt: Some((command, Vec::new())),
-                                        },
-                                    );
-                                    let _ = out_tx.send(line);
                                 }
                             }
                             UiCommand::FetchCommandsCatalog => {
@@ -1162,7 +1167,12 @@ async fn handle_incoming_frame(
     verified: &mut bool,
 ) {
     match frame {
-        IncomingFrame::Response { id, result, error } => {
+        IncomingFrame::Response {
+            id,
+            result,
+            error,
+            well_formed,
+        } => {
             let Some(rpc) = pending.remove(&id) else {
                 return;
             };
@@ -1174,10 +1184,14 @@ async fn handle_incoming_frame(
                 let _ = ev_tx.send(BackendEvent::AnswerResult { key, error }).await;
                 return;
             }
-            if let PendingRpc::Desktop(reply) = rpc {
-                let _ = reply.send(match error {
-                    Some(err) => Err(err.message),
-                    None => Ok(result.unwrap_or(serde_json::Value::Null)),
+            if let PendingRpc::Desktop { reply, first } = rpc {
+                let _ = reply.send(if first && !well_formed {
+                    Err(crate::desktop_api::WireError::Invalid)
+                } else {
+                    match error {
+                        Some(err) => Err(crate::desktop_api::WireError::Remote(err)),
+                        None => Ok(result.unwrap_or(serde_json::Value::Null)),
+                    }
                 });
                 return;
             }
@@ -1277,7 +1291,7 @@ async fn handle_incoming_frame(
                     .await;
             }
             match rpc {
-                PendingRpc::Desktop(_) | PendingRpc::Answer(_) => unreachable!(),
+                PendingRpc::Desktop { .. } | PendingRpc::Answer(_) => unreachable!(),
                 PendingRpc::Capabilities
                 | PendingRpc::Ping
                 | PendingRpc::SimpleAck
@@ -1334,6 +1348,24 @@ async fn handle_incoming_frame(
                         .and_then(|v| v.as_str())
                         .unwrap_or(&live_id)
                         .to_string();
+                    let invalid = !crate::desktop_api::saved_history::valid_id(&live_id)
+                        || !crate::desktop_api::saved_history::valid_id(&stored_id)
+                        || val.get("ok").is_some_and(|ok| ok.as_bool() != Some(true))
+                        || owner.as_ref().is_some_and(|api| {
+                            val["info"]
+                                .get("profile_name")
+                                .is_some_and(|p| p.as_str() != Some(&api.profile))
+                        });
+                    if invalid {
+                        if for_spotlight {
+                            let _ = ev_tx
+                                .send(BackendEvent::SpotlightStartFailed(
+                                    "Hermes did not confirm the new chat".into(),
+                                ))
+                                .await;
+                        }
+                        return;
+                    }
                     let title = val
                         .get("info")
                         .and_then(|i| i.get("title"))

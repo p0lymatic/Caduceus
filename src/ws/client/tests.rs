@@ -682,3 +682,172 @@ async fn wire_model_catalogue_loads_once_and_failures_stay_scoped() {
     );
     worker.abort();
 }
+
+#[tokio::test]
+async fn wire_first_message_uses_one_live_admission_and_no_retired_frames() {
+    use crate::desktop_api::first_submit::{Admission, Permit};
+    use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+    let (a, b) = tokio::io::duplex(128 * 1024);
+    let sock = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+    let mut server = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+    let (_cmd, rx) = async_channel::unbounded();
+    let (tx_events, _events) = async_channel::unbounded();
+    let (tx, rpc_rx) = mpsc::channel(16);
+    let api = Api::new("ws://127.0.0.1:9/api/ws", false, None, "demo", tx).unwrap();
+    let owner = api.clone();
+    let worker = tokio::spawn(async move {
+        handle_connection(
+            sock,
+            &mut Config::default(),
+            false,
+            &rx,
+            &tx_events,
+            rpc_rx,
+            Some(owner),
+        )
+        .await
+    });
+    let wire = tokio::spawn(async move {
+        let mut operations = Vec::new();
+        while let Some(Ok(frame)) = server.next().await {
+            let req: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            let method = req["method"].as_str().unwrap();
+            let params = &req["params"];
+            let result = match method {
+                "session.create" => {
+                    operations.push("create");
+                    assert_eq!(params, &json!({"source":"gui","profile":"demo"}));
+                    json!({"session_id":"only","stored_session_id":"only","running":false,
+                        "messages":[],"message_count":0,"pending":[],"prompts":[],"revision":0,
+                        "authority_epoch":8,"execution_generation":0,"last_sequence":0,
+                        "replay_epoch":"e","subscription_id":"sub",
+                        "info":{"desktop_protocol":"hermes-gateway-v1","source":"gui","profile_name":"demo","profile_id":"opaque"}})
+                }
+                "prompt.submit" => {
+                    operations.push("submit");
+                    assert_eq!(
+                        params,
+                        &json!({"session_id":"only","profile":"demo","text":"fixture once","submission_id":"one-key"})
+                    );
+                    json!({"ref":{"session_id":"only","profile_id":"opaque"},"authority_epoch":8,
+                        "execution_generation":1,"admission_id":"admit-once","status":"started","sequence":1,"outcome":null})
+                }
+                "file.attach" | "image.attach_bytes" | "session.resume" => {
+                    panic!("unexpected {method}")
+                }
+                _ => json!({"sessions":[],"servers":[],"plugins":[]}),
+            };
+            server
+                .send(Message::Text(
+                    json!({"jsonrpc":"2.0","id":req["id"],"result":result})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            if operations.len() == 2 {
+                let more = tokio::time::timeout(Duration::from_millis(100), server.next()).await;
+                assert!(
+                    more.is_err(),
+                    "a duplicate or retired request reached the socket"
+                );
+                return operations;
+            }
+        }
+        panic!("fake connection closed early")
+    });
+    let retired = Permit::default();
+    assert!(!retired.retire());
+    assert!(api.first_create("no-first", &retired).await.is_err());
+    let owner = Permit::default();
+    let created = api.first_create("one-key", &owner).await.unwrap();
+    assert!(owner.confirm_created());
+    let (left, right) = tokio::join!(
+        api.first_admit(&created, "one-key", "fixture once", &[], &owner),
+        api.first_admit(&created, "one-key", "fixture once", &[], &owner)
+    );
+    assert!([left, right].contains(&Admission::Accepted { terminal: false }));
+    assert!([left, right].contains(&Admission::Unknown));
+    assert!(owner.retire());
+    assert_eq!(wire.await.unwrap(), ["create", "submit"]);
+    worker.abort();
+}
+
+#[tokio::test]
+async fn spotlight_malformed_create_never_queues_files_or_prompt() {
+    use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+    let (a, b) = tokio::io::duplex(128 * 1024);
+    let sock = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+    let mut server = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+    let (cmd, rx) = async_channel::unbounded();
+    let (tx_events, events) = async_channel::unbounded();
+    let (_tx, rpc_rx) = mpsc::channel(16);
+    let worker = tokio::spawn(async move {
+        handle_connection(
+            sock,
+            &mut Config::default(),
+            false,
+            &rx,
+            &tx_events,
+            rpc_rx,
+            None,
+        )
+        .await
+    });
+    cmd.send(UiCommand::SubmitPrompt {
+        live_session_id: None,
+        for_spotlight: true,
+        text: "fixture only".into(),
+        attachments: vec![Attachment {
+            id: "file".into(),
+            name: "file.txt".into(),
+            mime: "text/plain".into(),
+            base64_data: "dGVzdA==".into(),
+            raw_bytes: b"test".to_vec(),
+            is_image: false,
+        }],
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(Ok(frame)) = server.next().await {
+            let req: Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            let method = req["method"].as_str().unwrap();
+            assert!(!matches!(
+                method,
+                "prompt.submit" | "file.attach" | "image.attach_bytes"
+            ));
+            let reply = if method == "session.create" {
+                json!({"session_id":"","stored_session_id":"bad"})
+            } else {
+                json!({"sessions":[],"servers":[],"plugins":[]})
+            };
+            server
+                .send(Message::Text(
+                    json!({"jsonrpc":"2.0","id":req["id"],"result":reply})
+                        .to_string()
+                        .into(),
+                ))
+                .await
+                .unwrap();
+            if method == "session.create" {
+                break;
+            }
+        }
+        loop {
+            match events.recv().await.unwrap() {
+                BackendEvent::SessionCreated { .. } => panic!("malformed create was projected"),
+                BackendEvent::SpotlightStartFailed(_) => break,
+                _ => {}
+            }
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), server.next())
+                .await
+                .is_err()
+        );
+    })
+    .await
+    .unwrap();
+    worker.abort();
+}

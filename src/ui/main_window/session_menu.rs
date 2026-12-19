@@ -65,6 +65,7 @@ impl MainWindow {
         self.inner.opening_serial.set(selection);
         self.inner.opening.set(Some(selection));
         self.refresh_saved_history();
+        self.refresh_first_submit();
         self.refresh_model_selector();
         let st = self.state().borrow();
         let name = st
@@ -102,6 +103,7 @@ impl MainWindow {
         }
         self.inner.opening_banner.set_revealed(false);
         self.refresh_saved_history();
+        self.refresh_first_submit();
         self.refresh_model_selector();
         self.inner.input_view.set_editable(true);
         self.inner.add_menu_btn.set_sensitive(true);

@@ -92,6 +92,24 @@ subscription-loss event. Leaving the view, switching chat/owner, or closing
 the preview prevents a delayed response from opening or replacing a view,
 even when the user has since returned to the original chat.
 
+## First message in a new Hermes chat
+
+New Chat opens a local draft. Send creates the chat on the selected Hermes
+connection, validates that exact fresh session and profile, stages each
+attachment, then sends one prompt. An attachment missing its confirmation
+stops the send. Leaving the draft or changing gateway retires the pending
+work; a late response cannot send to a different chat or move its focus.
+The composer keeps text, cursor and files while it waits. Only a verified
+admission clears the unchanged sent text and sent files; subsequent typing
+and new files stay in the composer.
+
+If delivery cannot be confirmed after the prompt may have gone out, the
+draft stays available and its unchanged payload is not submitted again.
+There is no automatic resend or deletion of remote drafts/files. Accepted
+for delivery does not mean the answer finished. Existing-chat submission
+and Spotlight keep their existing workflows; a malformed Spotlight create
+cannot send attachments or a prompt to an empty session ID.
+
 ## Model picker
 
 The Desktop and Classic picker share the gateway's initial model catalogue,

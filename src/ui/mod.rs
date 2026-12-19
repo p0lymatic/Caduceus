@@ -154,8 +154,9 @@ pub fn handle_backend_event(
                 }
                 st.desktop_api = Some(api);
             }
+            main_win.refresh_first_submit();
             main_win.refresh_model_selector();
-            main_win.refresh_workspace();
+            main_win.refresh_status_only();
             main_win.refresh_saved_history();
         }
         BackendEvent::ConnectionChanged(status) => {
@@ -200,10 +201,15 @@ pub fn handle_backend_event(
             spotlight.refresh_connection();
         }
         BackendEvent::SessionsLoaded(sessions) => {
+            let keep_draft = main_win.keeps_local_first_draft();
             let auto_resume = {
                 let mut st = state.borrow_mut();
                 st.sessions = sessions;
-                if let Some(id) = st.startup_session.take() {
+                if keep_draft {
+                    // A reconnect/list refresh is not permission to move
+                    // away from a retained, possibly already delivered draft.
+                    None
+                } else if let Some(id) = st.startup_session.take() {
                     st.auto_resume_attempted = true;
                     Some(id)
                 } else if st.main_session_id.is_none() && !st.auto_resume_attempted {
@@ -246,15 +252,25 @@ pub fn handle_backend_event(
             execution_generation,
         } => {
             {
+                if !for_spotlight && main_win.first_submit_pending() {
+                    return;
+                }
                 let mut st = state.borrow_mut();
                 let mut messages = Vec::new();
                 let mut is_generating = false;
                 let mut agent_status = AgentStatus::Idle;
                 let mut turn_started_at = None;
+                if owner.as_ref().is_some_and(|o| {
+                    st.desktop_api.as_ref().is_none_or(|a| {
+                        !a.is_active() || !a.same_connection(o) || a.profile != o.profile
+                    })
+                }) {
+                    return;
+                }
                 let pending = if for_spotlight {
                     st.pending_spotlight_user_msg.take()
                 } else {
-                    st.pending_main_user_msg.take()
+                    None
                 };
                 if let Some(pending_msg) = pending {
                     messages.push(pending_msg);

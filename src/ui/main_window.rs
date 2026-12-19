@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod composer_tests;
+mod first_submit;
 mod inspector;
 mod message_actions;
 mod model_picker;
@@ -62,6 +63,7 @@ struct MainWindowInner {
     opening: std::cell::Cell<Option<u64>>,
     opening_banner: adw::Banner,
     saved_history: saved_history::Strip,
+    first_submit: first_submit::FirstSubmit,
     model_picker: model_picker::Picker,
     draft_key: RefCell<Option<DraftKey>>,
     drafts: RefCell<HashMap<DraftKey, Draft>>,
@@ -473,6 +475,8 @@ impl MainWindow {
             .revealed(false)
             .build();
         content_vbox.append(&opening_banner);
+        let first_submit = first_submit::FirstSubmit::new();
+        content_vbox.append(&first_submit.banner);
         let saved_history = saved_history::Strip::new();
         content_vbox.append(&saved_history.root);
         let notices = adw::ToastOverlay::new();
@@ -763,6 +767,7 @@ impl MainWindow {
             opening: Default::default(),
             opening_banner,
             saved_history,
+            first_submit,
             model_picker: Default::default(),
             draft_key: RefCell::new(None),
             drafts: RefCell::new(HashMap::new()),
@@ -1077,6 +1082,7 @@ impl MainWindow {
         });
 
         mw.inner.saved_history.bind(&mw);
+        mw.inner.first_submit.bind(&mw);
         mw.inner.model_picker.bind(&mw);
         mw.connect_signals(
             &new_session_btn,
@@ -1482,11 +1488,15 @@ impl MainWindow {
         let tx_new = self.inner.ui_tx.clone();
         let new_chat = self.clone();
         new_session_btn.connect_clicked(move |_| {
-            new_chat.cancel_opening();
-            new_chat.return_to_chat();
-            let _ = tx_new.send_blocking(UiCommand::CreateSession {
-                for_spotlight: false,
-            });
+            if new_chat.state().borrow().config.active_instance().kind == AgentKind::Hermes {
+                new_chat.start_local_new_chat();
+            } else {
+                new_chat.cancel_opening();
+                new_chat.return_to_chat();
+                let _ = tx_new.send_blocking(UiCommand::CreateSession {
+                    for_spotlight: false,
+                });
+            }
         });
 
         let mw_prefs = self.clone();
@@ -1994,6 +2004,12 @@ impl MainWindow {
         }
 
         let is_slash = trimmed.starts_with('/');
+        let live_id = self.active_id();
+        if live_id.is_none() {
+            self.submit_first(text, trimmed, !is_slash);
+            return;
+        }
+
         buf.set_text("");
         // Slash execution, like a steer, only transports text. Leave unsent
         // attachments in this chat's draft rather than claiming they were sent.
@@ -2017,29 +2033,14 @@ impl MainWindow {
             is_streaming: false,
         };
 
-        let live_id = {
+        {
             let mut st = self.inner.state.borrow_mut();
-            let lid = st.main_session_id.clone();
-            match &lid {
-                Some(id) => {
-                    if let Some(sess) = st.live_sessions.get_mut(id) {
-                        sess.messages.push(user_msg);
-                        sess.await_local_turn();
-                    }
-                }
-                None => {
-                    // No session yet: stash the bubble so SessionCreated
-                    // can prepend it (previously never set -> first user
-                    // message of a new chat never rendered).
-                    st.pending_main_user_msg = Some(user_msg);
-                }
+            if let Some(sess) = live_id.as_ref().and_then(|id| st.live_sessions.get_mut(id)) {
+                sess.messages.push(user_msg);
+                sess.await_local_turn();
             }
-            lid
-        };
-
-        if live_id.is_some() {
-            self.refresh_chat();
         }
+        self.refresh_chat();
 
         if is_slash {
             let _ = self.inner.ui_tx.send_blocking(UiCommand::ExecuteSlash {
@@ -2057,6 +2058,7 @@ impl MainWindow {
     }
 
     pub fn refresh_connection(&self) {
+        self.refresh_first_submit();
         self.refresh_model_selector();
         self.refresh_saved_history();
         self.refresh_workspace();
@@ -2754,15 +2756,22 @@ impl MainWindow {
         } else {
             self.inner.send_btn.set_icon_name("go-next-symbolic");
             let picking = self.model_pick_pending();
-            self.inner.send_btn.set_tooltip_text(Some(if picking {
-                model_picker::pending_text(lang)
-            } else {
-                tr(lang, "send")
-            }));
+            let first_block = self.first_submit_block(&text);
+            self.inner
+                .send_btn
+                .set_tooltip_text(Some(if let Some(hint) = first_block {
+                    hint
+                } else if picking {
+                    model_picker::pending_text(lang)
+                } else {
+                    tr(lang, "send")
+                }));
             self.inner.send_btn.remove_css_class("destructive-action");
             self.inner.send_btn.add_css_class("suggested-action");
             // Keep the draft and wait for an explicitly selected route.
-            self.inner.send_btn.set_sensitive(has_input && !picking);
+            self.inner
+                .send_btn
+                .set_sensitive(has_input && !picking && first_block.is_none());
         }
     }
 
@@ -2872,6 +2881,7 @@ impl MainWindow {
     }
 
     pub fn refresh_chat(&self) {
+        self.refresh_first_submit();
         self.refresh_model_selector();
         self.refresh_saved_history();
         self.refresh_agents_count();

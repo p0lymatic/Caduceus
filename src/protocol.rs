@@ -37,6 +37,7 @@ pub enum IncomingFrame {
         id: String,
         result: Option<Value>,
         error: Option<RpcError>,
+        well_formed: bool,
     },
     Event(GatewayEvent),
     ServerRequest {
@@ -50,6 +51,7 @@ pub enum IncomingFrame {
 pub struct RpcError {
     pub code: Option<i64>,
     pub message: String,
+    pub data: Option<Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -254,7 +256,15 @@ pub fn parse_frame_value(val: Value) -> IncomingFrame {
             .get("error")
             .cloned()
             .and_then(|e| serde_json::from_value::<RpcError>(e).ok());
-        return IncomingFrame::Response { id, result, error };
+        let well_formed = val["jsonrpc"] == "2.0"
+            && ((result.is_some() && val.get("error").is_none())
+                || (result.is_none() && error.as_ref().is_some_and(|e| e.code.is_some())));
+        return IncomingFrame::Response {
+            id,
+            result,
+            error,
+            well_formed,
+        };
     }
 
     if has_method {

@@ -938,6 +938,7 @@ fn desktop_workflows() {
             mw.exercise_tool_steps(&commands, &event, |name|shot(&mw,name)).await;
             mw.exercise_saved_history(&commands, &event, |name|shot(&mw,name)).await;
             mw.exercise_model_picker(&commands, &event).await;
+            mw.exercise_first_submit(&commands, &event, |name|shot(&mw,name)).await;
             // Real gateway events, both shell styles, no keyboard or pointer injection.
             let payload = json!({"display_kind":"process_complete","display_text":"Fixture process exited","turn_id":"test-turn",
                 "text":format!("[IMPORTANT: Background process proc_001122334455 completed normally (exit code 0).\nCommand: fixture\nOutput:\n<a href='invalid'>literal</a>]\n\n{}",crate::transcript::FOOTER)});
