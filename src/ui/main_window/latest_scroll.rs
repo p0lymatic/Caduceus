@@ -370,7 +370,8 @@ impl MainWindow {
         let mapped = self.inner.messages_scroll.is_mapped();
         let below = Geometry::read(&self.inner.messages_scroll.vadjustment())
             .is_some_and(|g| g.gap() > SHOW_GAP);
-        let visible = self.latest_interactive() && mapped && below;
+        let visible =
+            self.latest_interactive() && !self.inner.chat_outline.active() && mapped && below;
         if s.button.is_visible()
             && !visible
             && gtk4::prelude::GtkWindowExt::focus(&self.window).is_some_and(|w| {
@@ -431,7 +432,7 @@ impl MainWindow {
         self.update_latest_button();
     }
 
-    pub(super) fn latest_find_started(&self) {
+    pub(super) fn pause_latest_for_transcript_navigation(&self) {
         let s = &self.inner.latest_scroll;
         s.invalidate();
         s.follow.set(false);
@@ -443,7 +444,7 @@ impl MainWindow {
         self.update_latest_button();
     }
 
-    pub(super) fn latest_find_ended(&self) {
+    pub(super) fn end_latest_transcript_navigation(&self) {
         let s = &self.inner.latest_scroll;
         s.reflow.set(false);
         self.sync_latest_scroll();
@@ -459,11 +460,24 @@ impl MainWindow {
         }
     }
 
+    pub(super) fn latest_outline_scroll(&self, value: f64) {
+        if !self.latest_interactive() {
+            return;
+        }
+        // Explicit navigation behaves like choosing a reading position,
+        // never like re-arming follow-to-bottom.
+        self.pause_latest_for_transcript_navigation();
+        self.write_latest_value(value);
+        self.remember_latest_reading();
+        self.update_latest_button();
+    }
+
     fn manual_latest_motion(&self, motion: Motion) {
         let s = &self.inner.latest_scroll;
         if !self.latest_interactive() {
             return;
         }
+        self.invalidate_outline_jump();
         // A fast A → B → A can remount with an identical physical
         // extent, so GTK need not send another 'changed'. Use current
         // bounds before native keyboard/wheel/thumb motion moves them.
@@ -482,7 +496,8 @@ impl MainWindow {
             Motion::Later => {
                 s.scrollbar_held.set(false);
                 s.manual.set(Some(Instant::now() + MANUAL_SETTLE));
-                if physical.is_some_and(|g| g.gap() <= END_EPS) {
+                if !self.inner.chat_outline.active() && physical.is_some_and(|g| g.gap() <= END_EPS)
+                {
                     // GTK doesn't signal when End or a wheel-down action
                     // lands where we already are after a layout clamp.
                     s.follow.set(true);
@@ -516,8 +531,11 @@ impl MainWindow {
                     s.reflow.set(false);
                     let user = s.scrollbar_held.get()
                         || s.manual.get().is_some_and(|until| Instant::now() <= until);
-                    s.follow
-                        .set(new.gap() <= END_EPS && (s.follow.get() || user));
+                    s.follow.set(
+                        !self.inner.chat_outline.active()
+                            && new.gap() <= END_EPS
+                            && (s.follow.get() || user),
+                    );
                     if s.follow.get() {
                         s.manual.set(None);
                     }
@@ -534,6 +552,7 @@ impl MainWindow {
         if !s.button.is_visible() || !self.latest_interactive() {
             return;
         }
+        self.invalidate_outline_jump();
         s.invalidate();
         s.follow.set(true);
         s.explicit.set(true);

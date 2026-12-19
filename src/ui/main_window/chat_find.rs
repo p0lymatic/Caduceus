@@ -8,6 +8,7 @@ use crate::{
 use std::{cell::Cell, collections::VecDeque, time::Duration};
 
 mod code;
+pub(super) mod outline;
 
 const ROW_LIMIT: usize = 512;
 const ROW_BYTES: usize = 32 * 1024;
@@ -712,6 +713,7 @@ impl MainWindow {
         let page = self.transcript_page_context();
         self.sync_code_wrap(page.as_ref());
         let current = page.filter(|_| !self.chat_obscured_by_drawer());
+        self.sync_chat_outline(current.as_ref());
         let same = match (&*f.context.borrow(), &current) {
             (Some(a), Some(b)) => a.same(b),
             (None, None) => true,
@@ -741,6 +743,7 @@ impl MainWindow {
         if !f.button.is_sensitive() || self.window.visible_dialog().is_some() {
             return false;
         }
+        self.retire_chat_outline(true);
         let focus = gtk4::prelude::GtkWindowExt::focus(&self.window);
         if f.active() {
             f.focus_search();
@@ -751,7 +754,7 @@ impl MainWindow {
         f.root.set_visible(true);
         f.button
             .update_state(&[gtk4::accessible::State::Expanded(Some(true))]);
-        self.latest_find_started();
+        self.pause_latest_for_transcript_navigation();
         if !f.focus_search() {
             let get = weak_window(self);
             let serial = f.serial.get();
@@ -807,7 +810,7 @@ impl MainWindow {
         for row in &f.mounted.borrow().rows {
             row.projection.take();
         }
-        self.latest_find_ended();
+        self.end_latest_transcript_navigation();
     }
 
     pub(super) fn close_focused_chat_find(&self) -> bool {
@@ -831,6 +834,7 @@ impl MainWindow {
         f.mounted.replace(mounted);
         f.dirty.set(true);
         self.sync_chat_find();
+        self.refresh_chat_outline();
         self.schedule_chat_find();
     }
 

@@ -124,6 +124,7 @@ struct MainWindowInner {
     first_submit: first_submit::FirstSubmit,
     model_picker: model_picker::Picker,
     chat_find: chat_find::Find,
+    chat_outline: chat_find::outline::Outline,
     code_wrap: code_wrap::Wraps,
     draft_key: RefCell<Option<DraftKey>>,
     draft_serial: std::cell::Cell<u64>,
@@ -434,6 +435,7 @@ impl MainWindow {
         let profiles_btn = gtk4::Button::from_icon_name(desktop::Route::Profiles.icon());
         profiles_btn.set_tooltip_text(Some(desktop::Route::Profiles.label(lang)));
         let chat_find = chat_find::Find::new(lang);
+        let chat_outline = chat_find::outline::Outline::new(lang);
         let header_shortcuts = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         let header_wide = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
         let menu = gtk4::Popover::new();
@@ -559,6 +561,9 @@ impl MainWindow {
         transcript_overlay.set_child(Some(&messages_scroll));
         transcript_overlay.add_overlay(&latest_scroll.button);
         transcript_overlay.set_clip_overlay(&latest_scroll.button, true);
+        transcript_overlay.add_overlay(&chat_outline.root);
+        transcript_overlay.set_measure_overlay(&chat_outline.root, false);
+        transcript_overlay.set_clip_overlay(&chat_outline.root, true);
         messages_scroll.set_focusable(true);
         let notices = adw::ToastOverlay::new();
         notices.set_child(Some(&transcript_overlay));
@@ -855,6 +860,7 @@ impl MainWindow {
             first_submit,
             model_picker: Default::default(),
             chat_find,
+            chat_outline,
             code_wrap: Default::default(),
             draft_key: RefCell::new(None),
             draft_serial: Default::default(),
@@ -1085,7 +1091,10 @@ impl MainWindow {
         esc.set_name(Some("main-chat-keys"));
         esc.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let m = mw.clone();
-        esc.connect_key_pressed(move |_, key, _, _| {
+        esc.connect_key_pressed(move |_, key, code, mods| {
+            if let Some(result) = m.outline_key_pressed(key, code, mods) {
+                return result;
+            }
             if key != gdk::Key::Escape || m.window.visible_dialog().is_some() {
                 return glib::Propagation::Proceed;
             }
@@ -1134,6 +1143,8 @@ impl MainWindow {
             }
             glib::Propagation::Proceed
         });
+        let m = mw.clone();
+        esc.connect_key_released(move |_, key, code, _| m.outline_key_released(key, code));
         shortcuts::bind(&mw, &esc);
         mw.window.add_controller(esc);
         let m = mw.clone();
@@ -1182,6 +1193,7 @@ impl MainWindow {
         mw.inner.first_submit.bind(&mw);
         mw.inner.model_picker.bind(&mw);
         mw.inner.chat_find.bind(&mw);
+        mw.inner.chat_outline.bind(&mw);
         mw.inner.latest_scroll.bind(&mw);
         mw.connect_signals(
             &new_session_btn,
@@ -1347,6 +1359,7 @@ impl MainWindow {
             .model_btn
             .set_tooltip_text(Some(tr(lang, "select_model")));
         self.translate_chat_find(lang);
+        self.translate_chat_outline(lang);
         self.inner.latest_scroll.translate(lang);
         *self.inner.last_chat_sig.borrow_mut() = String::new();
         *self.inner.last_sessions_sig.borrow_mut() = String::new();
@@ -2558,6 +2571,7 @@ impl MainWindow {
         if self.window.visible_dialog().is_some() {
             return;
         }
+        self.retire_chat_outline(true);
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let previous = gtk4::prelude::GtkWindowExt::focus(&self.window).map(|w| w.downgrade());
         let dialog = gtk4::Window::builder()
@@ -2598,6 +2612,20 @@ impl MainWindow {
         quick.connect_clicked(move |_| {
             mw.open_quick_switch(quick_focus.clone());
         });
+        let outline = self.chat_outline_ticket().map(|(context, serial)| {
+            let action = gtk4::Button::new();
+            let mw = self.clone();
+            let focus = previous.clone();
+            action.connect_clicked(move |_| {
+                if mw
+                    .chat_outline_ticket()
+                    .is_some_and(|(now, current)| serial == current && context.same(&now))
+                {
+                    mw.open_chat_outline(focus.clone());
+                }
+            });
+            (chat_find::outline::title(lang), action)
+        });
         let help = gtk4::Button::new();
         let mw = self.clone();
         help.connect_clicked(move |_| {
@@ -2621,8 +2649,9 @@ impl MainWindow {
             .chain([
                 (quick_switch::title(lang), quick.clone()),
                 (chat_find::title(lang), self.inner.chat_find.button.clone()),
-                (shortcuts::title(lang), help),
             ])
+            .chain(outline)
+            .chain([(shortcuts::title(lang), help)])
             .chain(routes)
         {
             let button = gtk4::Button::builder()

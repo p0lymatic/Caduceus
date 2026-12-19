@@ -134,6 +134,10 @@ impl Strip {
         n
     }
 
+    pub(super) fn preview_visible(&self) -> bool {
+        self.panel.is_visible()
+    }
+
     fn contains_focus(&self) -> bool {
         self.root
             .root()
@@ -335,6 +339,7 @@ impl MainWindow {
         )));
         strip.body.append(&message);
         let ticket = strip.next_serial();
+        self.retire_chat_outline(true);
         strip.panel.set_visible(true);
 
         let inner = Rc::downgrade(&self.inner);

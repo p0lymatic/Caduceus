@@ -294,6 +294,7 @@ impl MainWindow {
         if self.close_model_popover() || !anchor.is_mapped() {
             return;
         }
+        self.retire_chat_outline(true);
         let l = self.lang();
         let popover = gtk4::Popover::new();
         popover.add_css_class("model-picker");
