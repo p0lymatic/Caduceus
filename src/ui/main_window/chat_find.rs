@@ -1,6 +1,10 @@
 //! Find over the mounted, displayed conversation, not gateway history.
 use super::*;
-use crate::{desktop_api::Api, i18n::ResolvedLang as Lang};
+use crate::{
+    desktop_api::Api,
+    i18n::ResolvedLang as Lang,
+    ui::markdown::{is_table_cell, reveal_cell, visit_cells},
+};
 use std::{cell::Cell, collections::VecDeque, time::Duration};
 
 const ROW_LIMIT: usize = 512;
@@ -170,6 +174,11 @@ impl Projection {
                         if let Some(label) = rendered_code(&w, 4) {
                             result.append(&label);
                         }
+                    } else {
+                        visit_cells(&w, |label| {
+                            result.append(label);
+                            !result.limited
+                        });
                     }
                     if result.limited {
                         break;
@@ -987,13 +996,25 @@ impl MainWindow {
                 return;
             };
             let adj = mw.inner.messages_scroll.vadjustment();
-            let (line_y, height) = matching_line(&w, &query, target.visible_bytes)
-                .unwrap_or((0., f64::from(bounds.height())));
-            let top = f64::from(bounds.y()) + line_y;
             let viewport = adj.page_size();
+            let cell_height = f64::from(bounds.height());
+            let (line_y, height) = if is_table_cell(&w) && cell_height <= viewport {
+                // A short wrapped match may span several lines in a narrow
+                // column. Show the whole cell when it physically fits.
+                (0., cell_height)
+            } else {
+                matching_line(&w, &query, target.visible_bytes).unwrap_or((0., cell_height))
+            };
+            let top = f64::from(bounds.y()) + line_y;
             if viewport <= 0. || top + height.min(viewport) > adj.upper() + 1. {
                 // Allocation and scroll geometry can settle on different
                 // frames. Never clamp a requested hit to the old bottom.
+                retry();
+                return;
+            }
+            // A table's own viewport may need horizontal motion. Only an
+            // explicit, still-owned Find jump adjusts it; live indexing does not.
+            if !reveal_cell(&w) {
                 retry();
                 return;
             }
@@ -1020,3 +1041,6 @@ impl MainWindow {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod table_workflows;

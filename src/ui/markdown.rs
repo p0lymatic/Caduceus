@@ -2,10 +2,15 @@ use crate::i18n::{tr, ResolvedLang};
 use gtk4::prelude::*;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
+mod table;
+pub use table::Table;
+pub(crate) use table::{is_table_cell, reveal_cell, visit_cells};
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum MdBlock {
     RichText(String),
     Code { lang: String, code: String },
+    Table(Table),
 }
 
 pub fn escape_pango(input: &str) -> String {
@@ -41,7 +46,7 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
     opts.insert(Options::ENABLE_STRIKETHROUGH);
     opts.insert(Options::ENABLE_TABLES);
 
-    let parser = Parser::new_ext(md, opts);
+    let mut parser = Parser::new_ext(md, opts);
     let mut blocks: Vec<MdBlock> = Vec::new();
     let mut markup = String::new();
     let mut in_code_block = false;
@@ -50,16 +55,16 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
     let mut list_stack: Vec<Option<u64>> = Vec::new();
     let mut link_url: Option<String> = None;
 
-    let flush_markup = |buf: &mut String, out: &mut Vec<MdBlock>| {
-        let trimmed = buf.trim();
-        if !trimmed.is_empty() {
-            out.push(MdBlock::RichText(trimmed.to_string()));
-        }
-        buf.clear();
-    };
-
-    for event in parser {
+    let mut quote_depth = 0usize;
+    let mut tables = table::Budget::default();
+    while let Some(event) = parser.next() {
         match event {
+            Event::Start(Tag::Table(alignments)) => {
+                flush_markup(&mut markup, &mut blocks, quote_depth, false);
+                if let Some(table) = tables.read(alignments, &mut parser) {
+                    blocks.push(MdBlock::Table(table));
+                }
+            }
             Event::Start(tag) => match tag {
                 Tag::Paragraph => {}
                 Tag::Heading { level, .. } => {
@@ -75,10 +80,11 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
                     markup.push_str(&format!("<span size=\"{size}\" weight=\"bold\">"));
                 }
                 Tag::BlockQuote(_) => {
+                    quote_depth += 1;
                     markup.push_str("<i>");
                 }
                 Tag::CodeBlock(kind) => {
-                    flush_markup(&mut markup, &mut blocks);
+                    flush_markup(&mut markup, &mut blocks, quote_depth, false);
                     in_code_block = true;
                     code_buf.clear();
                     code_lang = match kind {
@@ -121,6 +127,7 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
                     markup.push_str("</span>\n\n");
                 }
                 TagEnd::BlockQuote(_) => {
+                    quote_depth = quote_depth.saturating_sub(1);
                     markup.push_str("</i>\n");
                 }
                 TagEnd::CodeBlock => {
@@ -195,10 +202,44 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
             code: code_buf.trim_end_matches('\n').to_string(),
         });
     } else {
-        flush_markup(&mut markup, &mut blocks);
+        flush_markup(&mut markup, &mut blocks, quote_depth, true);
     }
 
     blocks
+}
+
+fn flush_markup(
+    buf: &mut String,
+    blocks: &mut Vec<MdBlock>,
+    open_quotes: usize,
+    final_document_flush: bool,
+) {
+    // When a table or code block splits a quote, complete the Pango tags
+    // for this label and start balanced tags for subsequent prose.
+    if open_quotes != 0 {
+        buf.truncate(buf.trim_end().len());
+        for _ in 0..open_quotes {
+            buf.push_str("</i>");
+        }
+    }
+    let value = buf.trim();
+    let mut content = value;
+    while let Some(rest) = content
+        .strip_prefix("<i>")
+        .or_else(|| content.strip_prefix("</i>"))
+    {
+        content = rest.trim_start();
+    }
+    // A standalone quote can intentionally project no visible text
+    // (for example it contains only an HTML comment). Keep that inert
+    // projection at EOF so the renderer does not fall back to raw input.
+    if !content.is_empty() || (final_document_flush && blocks.is_empty() && !value.is_empty()) {
+        blocks.push(MdBlock::RichText(value.into()));
+    }
+    buf.clear();
+    for _ in 0..open_quotes {
+        buf.push_str("<i>");
+    }
 }
 
 pub fn render_markdown_into(container: &gtk4::Box, md: &str, ui_lang: ResolvedLang) {
@@ -221,6 +262,7 @@ pub fn render_markdown_into(container: &gtk4::Box, md: &str, ui_lang: ResolvedLa
 
     for block in blocks {
         match block {
+            MdBlock::Table(table) => container.append(&table.widget(ui_lang)),
             MdBlock::RichText(pango) => {
                 let lbl = gtk4::Label::builder()
                     .wrap(true)
@@ -290,6 +332,14 @@ mod tests {
     #[test]
     fn test_escape_pango() {
         assert_eq!(escape_pango("a < b & c > d"), "a &lt; b &amp; c &gt; d");
+    }
+
+    #[test]
+    fn comment_only_quote_retains_its_empty_display_projection() {
+        assert_eq!(
+            parse_markdown_blocks("> <!-- not visible -->\n"),
+            [MdBlock::RichText("<i></i>".into())]
+        );
     }
 
     #[test]

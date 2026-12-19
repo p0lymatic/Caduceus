@@ -322,6 +322,20 @@ const BASE_CSS: &str = r#"
     background: @view_bg_color;
     border-bottom: 1px solid @borders;
 }
+.markdown-table-scroll {
+    border: 1px solid @borders;
+    border-radius: 8px;
+}
+.markdown-table-cell {
+    padding: 6px 9px;
+    border-right: 1px solid @borders;
+    border-bottom: 1px solid @borders;
+}
+.markdown-table-header {
+    background-color: alpha(@view_fg_color, 0.07);
+    font-weight: bold;
+}
+
 .chat-find-current { background: alpha(@accent_bg_color, 0.18); border-radius: 6px; }
 
 .saved-history-preview {

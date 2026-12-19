@@ -142,7 +142,25 @@ Unicode case-insensitive, limited to 512 loaded text messages and up to
 change the transcript, or copy text. A new transcript scope discards the old
 query; live text can update the count without scrolling the reader away.
 Long messages scroll to the matching line, while horizontal scrolling inside
-a code block stays under the reader's control.
+a code block stays under the reader's control. An explicit hit in a Markdown
+table also reveals its cell horizontally when needed.
+
+### Markdown tables
+
+Markdown tables render as separate native grids. Cells wrap, column alignment
+is retained, and a table that is wider than the conversation gets its own
+horizontal scrollbar instead of widening the chat. The displayed cell text
+is searchable; link destinations, image sources, raw HTML and the limit
+notice are not. Links and images inside cells show their visible text only.
+Large messages can contain a shortened table view; the app marks it and leaves
+the underlying message unchanged.
+
+An additional private GTK test covers the table renderer, Find, and the shared
+Spotlight and import-preview surfaces without connecting to a gateway:
+
+```sh
+bash scripts/test-desktop.sh cargo test --locked markdown_table_workflows -- --ignored --test-threads=1
+```
 
 ### Reading saved history after a lost live stream
 
