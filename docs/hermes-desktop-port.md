@@ -461,9 +461,11 @@ interleaving of text and calls that the local transcript doesn't record.
 ## Reproducing coverage
 
 Run `bash scripts/coverage.sh` (optionally followed by a report directory).
-It instruments only Caduceus and runs unit tests plus the integrated
-`desktop_workflows` against fixtures on private D-Bus/Wayland, then writes a
-file-by-file report, LLVM summary JSON and LCOV. Requires Mutter,
+It instruments only Caduceus and runs unit tests, the integrated desktop
+workflow and separate checks for Hermes preferences, Spotlight placement
+and resizing during quick switch dismissal. Each GTK scenario uses private
+D-Bus and Wayland sessions. The script writes a file-by-file report, LLVM
+summary JSON and LCOV. Requires Mutter,
 GTK/libadwaita development libraries, Python 3 and matching `llvm-cov`/`llvm-profdata` (`rustup component add
 llvm-tools-preview` or compatible system LLVM). No external provider, mic, or
 real gateway is required. The opt-in `disposable_gateway` test is not part
