@@ -1319,9 +1319,13 @@ mod tests {
         malformed = ready;
         malformed["params"]["session_id"] = json!("some-other-chat");
         assert!(matches!(
-            parse_frame_value(malformed.clone()),
+            parse_frame_value(malformed),
             IncomingFrame::Unknown
         ));
+        let scoped = wire(json!({"type":"gateway.ready","payload":{
+            "session_authority":true,"profile_name":"foreign"
+        }}));
+        assert!(matches!(parse_frame_value(scoped), IncomingFrame::Unknown));
     }
 
     #[test]

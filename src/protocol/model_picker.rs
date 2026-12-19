@@ -75,6 +75,7 @@ fn add_ids(
 pub fn catalogue(v: &Value) -> Option<Catalogue> {
     if !v.is_object()
         || v.get("ok").is_some_and(|ok| ok.as_bool() != Some(true))
+        || v.get("error").is_some_and(|e| !e.is_null())
         || (v.get("providers").is_none() && v.get("models").is_none())
     {
         return None;

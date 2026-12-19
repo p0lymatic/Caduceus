@@ -134,8 +134,8 @@ Legacy gateways and non-Hermes connections do not make a guessed write.
 Before the first chat exists, the picker labels its choice “For new chat”.
 This is an in-memory draft preference for the configured instance, route and
 profile, not an active model or a profile setting. It can be reset to the
-Hermes default. Only the exact socket's first canonical advertisement, along
-with an available pair in its already loaded profile-specific catalogue,
+Hermes default. Only the exact socket's canonical advertisement before
+bootstrap answers, along with an available pair in its already loaded profile-specific catalogue,
 enables a manual pick. Opening, filtering, choosing and resetting create
 nothing and add no RPC, provider probe or inventory refresh.
 

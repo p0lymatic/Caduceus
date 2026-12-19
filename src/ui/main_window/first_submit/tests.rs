@@ -657,6 +657,7 @@ impl MainWindow {
         for (style, lang, width, title) in [
             ("desktop", "ru", 410, "Для нового чата"),
             ("classic", "en", 1100, "For new chat"),
+            ("classic", "en", 410, "For new chat"),
             ("desktop", "de", 410, "Für neuen Chat"),
         ] {
             {
@@ -675,9 +676,12 @@ impl MainWindow {
             }
             assert!(choice_row().has_css_class("model-picker-current") && reset().is_sensitive());
             assert!(self.inner.input_view.is_mapped() && self.inner.send_btn.is_mapped());
-            shot(&format!("prechat-model-{lang}"));
+            assert!(self.window.width() <= width + 24);
+            let send = self.inner.send_btn.compute_bounds(&self.window).unwrap();
+            assert!(send.x() + send.width() <= self.window.width() as f32);
             assert!(parked());
             settle().await;
+            shot(&format!("prechat-model-{lang}-{width}"));
         }
         assert_eq!(count(), 16);
 

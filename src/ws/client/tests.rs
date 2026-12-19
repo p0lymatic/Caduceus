@@ -645,6 +645,52 @@ async fn wire_model_catalogue_loads_once_and_failures_stay_scoped() {
     assert!(owner.same_connection(&api));
     assert_eq!(owner.profile, "demo");
     assert!(matches!(state, ModelCatalogue::Failed));
+    server
+        .send(Message::Text(
+            json!({"jsonrpc":"2.0","method":"event","params":{
+                "type":"gateway.ready","payload":{"session_authority":true}
+            }})
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    // A real canonical owner sends ready before session.list, not after.
+    for (version, result) in [
+        ("1.0", json!({"model":"bad-frame","providers":[]})),
+        (
+            "2.0",
+            json!({"profile":"foreign","model":"wrong-profile","providers":[]}),
+        ),
+        (
+            "2.0",
+            json!({"profile_name":"foreign","model":"wrong-profile","providers":[]}),
+        ),
+        ("2.0", json!({"ok":false,"model":"failed","providers":[]})),
+        (
+            "2.0",
+            json!({"error":"not found","model":"failed","providers":[]}),
+        ),
+    ] {
+        cmd.send(UiCommand::FetchModels).await.unwrap();
+        let request = tokio::time::timeout(Duration::from_secs(3), server.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let req: Value = serde_json::from_str(request.to_text().unwrap()).unwrap();
+        assert_eq!(req["params"], json!({"profile":"demo"}));
+        server
+            .send(Message::Text(
+                json!({"jsonrpc":version,"id":req["id"],"result":result})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(next().await.1, ModelCatalogue::Failed));
+        assert!(!api.can_request_first_model(), "a late ready cannot opt in");
+    }
     // Preferences can already explicitly refresh; superseded inventory
     // results never replace a newer read even if the old response arrives last.
     let mut ids = Vec::new();
@@ -920,9 +966,13 @@ async fn prechat_model_is_pinned_only_to_the_existing_canonical_create() {
                     if key == "alias" {
                         info["launch_request"]["base_url"] = json!("https://example.invalid/alias");
                     }
-                    json!({"session_id":key,"stored_session_id":key,"running":false,"messages":[],"message_count":0,
+                    let mut reply = json!({"session_id":key,"stored_session_id":key,"running":false,"messages":[],"message_count":0,
                         "pending":[],"prompts":[],"revision":0,"authority_epoch":8,"execution_generation":0,
-                        "last_sequence":0,"replay_epoch":"e","subscription_id":"sub","info":info})
+                        "last_sequence":0,"replay_epoch":"e","subscription_id":"sub","info":info});
+                    if key == "top-level-alias" {
+                        reply["route_derived"] = json!(["base_url"]);
+                    }
+                    reply
                 }
                 "model.options" => {
                     assert_eq!(req["params"], json!({"profile":"demo"}));
@@ -945,7 +995,7 @@ async fn prechat_model_is_pinned_only_to_the_existing_canonical_create() {
                 ))
                 .await
                 .unwrap();
-            if creates.len() == 3 {
+            if creates.len() == 4 {
                 assert!(
                     tokio::time::timeout(Duration::from_millis(100), server.next())
                         .await
@@ -984,6 +1034,11 @@ async fn prechat_model_is_pinned_only_to_the_existing_canonical_create() {
             .await,
         Err(CreateFailure::ModelUnconfirmed)
     ));
+    assert!(matches!(
+        api.first_create("top-level-alias", Some(&choice), &Permit::default())
+            .await,
+        Err(CreateFailure::ModelUnconfirmed)
+    ));
     assert_eq!(
         api.first_create("use-default", None, &Permit::default())
             .await
@@ -994,7 +1049,9 @@ async fn prechat_model_is_pinned_only_to_the_existing_canonical_create() {
     assert_eq!(
         wire.await.unwrap(),
         (
-            ["exact".into(), "alias".into(), "use-default".into()].to_vec(),
+            ["exact", "alias", "top-level-alias", "use-default"]
+                .map(str::to_string)
+                .to_vec(),
             1
         )
     );

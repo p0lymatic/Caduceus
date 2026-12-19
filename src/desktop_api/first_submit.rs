@@ -312,6 +312,12 @@ fn created(v: Value, profile: &str, canonical: bool) -> Option<Created> {
     })
 }
 
+fn concrete_route(v: &Value) -> bool {
+    ["base_url", "model_requested", "route_derived", "api_key"]
+        .iter()
+        .all(|field| v.get(field).is_none())
+}
+
 fn confirmed_initial(session: &Created, choice: &Choice) -> bool {
     // The local owner projects the actual route and the launch policy.
     // A request echo alone is insufficient; an alias/fallback that the
@@ -328,9 +334,8 @@ fn confirmed_initial(session: &Created, choice: &Choice) -> bool {
         && pair(info)
         // The owner can expand a direct alias to another endpoint even
         // while keeping the explicit provider label and the same model id.
-        && ["base_url", "model_requested", "route_derived", "api_key"]
-            .iter()
-            .all(|field| launch.get(field).is_none())
+        && concrete_route(launch)
+        && concrete_route(info)
 }
 
 fn attachment(v: &Value, session: &Created, profile: &str, image: bool) -> Option<Attached> {
@@ -456,6 +461,9 @@ impl Api {
             .await
         {
             Ok(reply) => {
+                if choice.is_some() && !concrete_route(&reply) {
+                    return Err(CreateFailure::ModelUnconfirmed);
+                }
                 let session = created(reply, &self.profile, self.expects_canonical_first())
                     .ok_or(CreateFailure::Unconfirmed)?;
                 if choice.is_some_and(|c| !confirmed_initial(&session, c)) {
@@ -664,7 +672,10 @@ mod tests {
             ("api_key", Value::Null),
         ] {
             let mut mutated = reply.clone();
-            mutated["info"]["launch_request"][field] = wrong;
+            mutated["info"]["launch_request"][field] = wrong.clone();
+            assert!(!proof(mutated));
+            let mut mutated = reply.clone();
+            mutated["info"][field] = wrong;
             assert!(!proof(mutated));
         }
         assert!(!selectable_initial(&Choice {

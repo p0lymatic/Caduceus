@@ -1201,6 +1201,14 @@ async fn handle_incoming_frame(
                 });
                 return;
             }
+            // Hermes sends its initial gateway.ready before dispatching any
+            // RPC. When bootstrap answers first, this socket never advertised
+            // canonical create options; a late notification cannot arm it.
+            if !*verified && matches!(rpc, PendingRpc::SessionList) {
+                if let Some(api) = desktop {
+                    api.note_gateway_ready(false);
+                }
+            }
             if let Some(err) = error {
                 if !*verified && matches!(rpc, PendingRpc::SessionList) {
                     // Chat readiness depends on the session API, not optional plugins.
@@ -1563,7 +1571,15 @@ async fn handle_incoming_frame(
                         .await;
                 }
                 PendingRpc::ModelOptions { owner } => {
-                    let state = crate::protocol::model_picker::catalogue(&val)
+                    let scoped = owner.as_ref().is_none_or(|api| {
+                        ["profile", "profile_name"].iter().all(|field| {
+                            val.get(field)
+                                .is_none_or(|v| v.as_str() == Some(&api.profile))
+                        })
+                    });
+                    let state = (well_formed && scoped)
+                        .then(|| crate::protocol::model_picker::catalogue(&val))
+                        .flatten()
                         .map(|catalogue| {
                             crate::state::ModelCatalogue::Ready(std::sync::Arc::new(catalogue))
                         })
