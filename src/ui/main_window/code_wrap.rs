@@ -1,10 +1,12 @@
-//! Per-view line wrapping for settled code blocks in the main transcript.
+//! Per-view controls for settled code blocks in the main transcript.
 use super::{chat_find::Context, *};
 use crate::{i18n::ResolvedLang as Lang, ui::markdown::CodeView};
 use std::{
     cell::Cell,
     hash::{DefaultHasher, Hash, Hasher},
 };
+
+mod fold;
 
 const TOGGLE: &str = "markdown-code-wrap";
 // Only this many explicit choices are carried through a widget rebuild.
@@ -36,17 +38,22 @@ impl Key {
 pub(super) struct Wraps {
     scope: RefCell<Option<Context>>,
     retained: RefCell<HashSet<Key>>,
+    collapsed: RefCell<HashSet<Key>>,
     resetting: Cell<bool>,
+}
+
+fn remember_in(retained: &RefCell<HashSet<Key>>, key: &Key, enabled: bool) {
+    let mut retained = retained.borrow_mut();
+    if !enabled {
+        retained.remove(key);
+    } else if retained.len() < RETAINED {
+        retained.insert(key.clone());
+    }
 }
 
 impl Wraps {
     fn remember(&self, key: &Key, enabled: bool) {
-        let mut retained = self.retained.borrow_mut();
-        if !enabled {
-            retained.remove(key);
-        } else if retained.len() < RETAINED {
-            retained.insert(key.clone());
-        }
+        remember_in(&self.retained, key, enabled);
     }
 }
 
@@ -89,17 +96,19 @@ impl MainWindow {
         }
         let previous = wrap.scope.replace(now.cloned());
         wrap.retained.borrow_mut().clear();
-        if previous.is_none() {
-            return;
-        }
+        wrap.collapsed.borrow_mut().clear();
 
         // Embedded destinations can leave the chat widgets mounted. Reset
-        // their local switches as well as choices for future rebuilds.
+        // Wrap on retirement. Reopen folded contents only when a chat
+        // returns to view, not behind a destination transition.
         wrap.resetting.set(true);
         for row in siblings(&self.inner.messages_box) {
             for body in siblings(&row).filter(|w| w.has_css_class("assistant-text-body")) {
                 for card in siblings(&body).filter(|w| w.has_css_class("code-block")) {
-                    if let Some(header) = card.first_child() {
+                    if now.is_some() {
+                        fold::reset(&card);
+                    }
+                    if let Some(header) = card.first_child().filter(|_| previous.is_some()) {
                         for button in siblings(&header).filter_map(|w| {
                             w.downcast::<gtk4::ToggleButton>()
                                 .ok()
@@ -114,6 +123,20 @@ impl MainWindow {
             }
         }
         wrap.resetting.set(false);
+    }
+
+    fn code_control_allowed(&self, button: &impl IsA<gtk4::Widget>) -> bool {
+        button.is_mapped()
+            && button.is_ancestor(&self.inner.messages_box)
+            && self.window.visible_dialog().is_none()
+            && self.transcript_view_context().as_ref().is_some_and(|now| {
+                self.inner
+                    .code_wrap
+                    .scope
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|scope| scope.same(now))
+            })
     }
 
     pub(super) fn mount_code_wrap(&self, message: &str, at: usize, l: Lang, view: CodeView<'_>) {
@@ -132,6 +155,7 @@ impl MainWindow {
         view.label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
         present(&button, view.label, view.scroll, enabled);
         view.header.insert_child_after(&button, Some(view.language));
+        self.mount_code_fold(&view, &key, l, &button);
 
         let shown = Cell::new(enabled);
         let inner = Rc::downgrade(&self.inner);
@@ -158,16 +182,7 @@ impl MainWindow {
                 present(button, &label, &scroll, false);
                 return;
             }
-            let allowed = button.is_mapped()
-                && button.is_ancestor(&mw.inner.messages_box)
-                && mw.window.visible_dialog().is_none()
-                && mw.transcript_view_context().as_ref().is_some_and(|now| {
-                    wrap.scope
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|scope| scope.same(now))
-                });
-            if !allowed {
+            if !button.is_sensitive() || !button.is_visible() || !mw.code_control_allowed(button) {
                 button.set_active(shown.get());
                 return;
             }

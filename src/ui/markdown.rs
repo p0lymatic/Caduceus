@@ -245,8 +245,10 @@ fn flush_markup(
 }
 
 pub(crate) struct CodeView<'a> {
+    pub card: &'a gtk4::Box,
     pub header: &'a gtk4::Box,
     pub language: &'a gtk4::Label,
+    pub copy: &'a gtk4::Button,
     pub label: &'a gtk4::Label,
     pub scroll: &'a gtk4::ScrolledWindow,
     pub ordinal: usize,
@@ -340,16 +342,18 @@ pub(crate) fn render_markdown_with_code(
                     .css_classes(["code-content"])
                     .build();
                 scroller.set_child(Some(&code_lbl));
+                card.append(&scroller);
                 decorate_code(CodeView {
+                    card: &card,
                     header: &header,
                     language: &lang_lbl,
+                    copy: &copy_btn,
                     label: &code_lbl,
                     scroll: &scroller,
                     ordinal,
                     source: &code,
                 });
                 ordinal += 1;
-                card.append(&scroller);
                 container.append(&card);
             }
         }

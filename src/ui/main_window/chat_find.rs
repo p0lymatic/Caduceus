@@ -233,6 +233,7 @@ struct Results {
 enum Change {
     Query,
     Live,
+    Visibility,
     Next,
     Previous,
 }
@@ -851,6 +852,39 @@ impl MainWindow {
         }
     }
 
+    /// A local disclosure changes one already mounted assistant body,
+    /// including older rows. Refresh its visible projection immediately,
+    /// without treating this as a query edit or navigation.
+    pub(super) fn chat_find_code_visibility_changed(&self, body: &gtk4::Box) {
+        let f = &self.inner.chat_find;
+        if !f.active() || !body.is_ancestor(&self.inner.messages_box) {
+            return;
+        }
+        let mounted = f.mounted.borrow();
+        let Some(row) = mounted
+            .rows
+            .iter()
+            .find(|r| matches!(&r.body, Body::Assistant(w) if w.upgrade().as_ref() == Some(body)))
+        else {
+            return;
+        };
+        {
+            let r = f.results.borrow();
+            if r.hits.get(r.at).is_some_and(|h| h.key == row.key) {
+                // Invalidate both a scheduled tick and any idle job already
+                // queued for an earlier layout of this selected result.
+                f.jump.set(f.jump.get().wrapping_add(1));
+                if let Some(tick) = f.pending_jump.take() {
+                    tick.remove();
+                }
+            }
+        }
+        row.projection.take();
+        drop(mounted);
+        f.dirty.set(true);
+        self.change_chat_find(Change::Visibility);
+    }
+
     fn schedule_chat_find(&self) {
         let f = &self.inner.chat_find;
         if !f.active() || f.pending.borrow().is_some() || f.results.borrow().query.is_empty() {
@@ -1028,7 +1062,7 @@ impl MainWindow {
             };
             let Some(bounds) = w
                 .compute_bounds(&mw.inner.messages_clamp)
-                .filter(|bounds| bounds.height() > 0. && bounds.width() > 0.)
+                .filter(|bounds| w.is_mapped() && bounds.height() > 0. && bounds.width() > 0.)
             else {
                 retry();
                 return;

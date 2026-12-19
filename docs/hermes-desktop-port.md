@@ -162,6 +162,12 @@ its text or what Copy will copy. Choices stay in the current chat view and
 reset after leaving it. A streaming reply keeps the usual code view until
 it finishes.
 
+Code blocks with at least 48 source lines also have **Collapse code**. It
+shows a short excerpt; **Show all N lines** restores the whole block. Find
+searches only the excerpt while the block is collapsed, and rechecks the
+current query when it is opened. **Copy** still copies the full original
+code.
+
 ### Markdown tables
 
 Markdown tables render as separate native grids. Cells wrap, column alignment
