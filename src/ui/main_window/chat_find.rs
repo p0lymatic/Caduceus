@@ -613,9 +613,9 @@ fn weak_window(mw: &MainWindow) -> impl Fn() -> Option<MainWindow> + Clone + 'st
 fn matching_line(label: &gtk4::Label, query: &str, visible_bytes: usize) -> Option<(f64, f64)> {
     let layout = label.layout();
     let input = layout.text();
-    let input = input.get(..visible_bytes)?;
+    let input = utf8_prefix(&input, visible_bytes);
     let query = fold(query);
-    let cutoff = i32::try_from(visible_bytes).ok()?;
+    let cutoff = i32::try_from(input.len()).ok()?;
     let (last, _) = layout.index_to_line_x(cutoff, false);
     let mut lo = 0;
     let mut hi = last.min(layout.line_count() - 1);
