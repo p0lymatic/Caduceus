@@ -6,6 +6,7 @@ mod chat_find;
 mod code_wrap;
 #[cfg(test)]
 mod composer_tests;
+mod copy_feedback;
 mod first_submit;
 mod inspector;
 mod latest_scroll;
@@ -129,6 +130,7 @@ struct MainWindowInner {
     draft_key: RefCell<Option<DraftKey>>,
     draft_serial: std::cell::Cell<u64>,
     attachment_feedback: glib::WeakRef<adw::Toast>,
+    copy_feedback: glib::WeakRef<adw::Toast>,
     draft_reuse: message_actions::DraftReuse,
     drafts: RefCell<HashMap<DraftKey, Draft>>,
     state: Rc<RefCell<AppState>>,
@@ -865,6 +867,7 @@ impl MainWindow {
             draft_key: RefCell::new(None),
             draft_serial: Default::default(),
             attachment_feedback: Default::default(),
+            copy_feedback: Default::default(),
             draft_reuse: Default::default(),
             drafts: RefCell::new(HashMap::new()),
             state: state.clone(),

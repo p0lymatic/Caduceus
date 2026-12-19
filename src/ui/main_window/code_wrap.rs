@@ -155,6 +155,7 @@ impl MainWindow {
         view.label.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
         present(&button, view.label, view.scroll, enabled);
         view.header.insert_child_after(&button, Some(view.language));
+        self.observe_completed_code_copy(view.copy, l);
         self.mount_code_fold(&view, &key, l, &button);
 
         let shown = Cell::new(enabled);

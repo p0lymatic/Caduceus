@@ -139,7 +139,12 @@ impl MainWindow {
             };
             let copy_title = if expanded { tr(l, "copy") } else { copy_full };
             copy.set_tooltip_text(Some(copy_title));
-            copy.update_property(&[gtk4::accessible::Property::Label(copy_title)]);
+            let copy_name = if expanded {
+                super::super::copy_feedback::code_copy_name(l)
+            } else {
+                copy_full
+            };
+            copy.update_property(&[gtk4::accessible::Property::Label(copy_name)]);
             let title = if expanded { open } else { &show };
             text.set_label(title);
             button.set_tooltip_text(Some(title));

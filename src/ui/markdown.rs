@@ -323,6 +323,10 @@ pub(crate) fn render_markdown_with_code(
                     .build();
                 let code_for_copy = code.clone();
                 copy_btn.connect_clicked(move |btn| {
+                    #[cfg(test)]
+                    if crate::ui::copy_test::record(&code_for_copy) {
+                        return;
+                    }
                     btn.display().clipboard().set_text(&code_for_copy);
                 });
                 header.append(&copy_btn);

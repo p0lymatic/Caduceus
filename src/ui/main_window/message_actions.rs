@@ -157,10 +157,9 @@ impl MainWindow {
             .spacing(2)
             .css_classes(["message-actions"])
             .build();
-        let copy = action(
-            "edit-copy-symbolic",
-            l.t("Копировать сообщение", "Copy message", "Nachricht kopieren"),
-        );
+        let copy_label = l.t("Копировать сообщение", "Copy message", "Nachricht kopieren");
+        let copy = action("edit-copy-symbolic", copy_label);
+        copy.update_property(&[gtk4::accessible::Property::Label(copy_label)]);
         let live = session.live_id.clone();
         let key = message.id.clone();
         let mw = self.clone();
@@ -175,7 +174,9 @@ impl MainWindow {
                 .get(&live)
                 .and_then(|s| s.messages.iter().find(|m| m.id == key && eligible(m)))
             {
-                mw.window.clipboard().set_text(&m.text);
+                mw.write_message_copy(&m.text);
+                drop(state);
+                mw.show_copy_feedback();
             }
         });
         strip.append(&copy);

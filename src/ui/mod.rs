@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod copy_test;
 mod desktop;
 pub mod icons;
 pub mod main_window;
