@@ -1,18 +1,65 @@
 name: Build packages
 
 on:
-  pull_request:
+  workflow_call:
+    inputs:
+      revision:
+        type: string
+        required: true
   workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  REVISION: ${{ inputs.revision || github.sha }}
+  CADUCEUS_CHANNEL: ${{ (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/master') && 'beta' || 'bleeding-edge' }}
+
 jobs:
-  deb-and-appimage:
-    name: Build Debian and AppImage packages
+  check:
+    name: Format, lint, test
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REVISION }}
+          persist-credentials: false
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy, llvm-tools-preview
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Unit tests with LLVM coverage
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "1"
+        run: bash scripts/coverage.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ env.REVISION }}
+          path: target/coverage-report/
+          if-no-files-found: error
+          overwrite: true
+
+  deb-and-appimage:
+    name: Build Ubuntu binary, Debian package, and AppImage
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REVISION }}
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -21,43 +68,39 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgtk-4-dev libadwaita-1-dev librsvg2-bin pkg-config
 
-      - name: Build application
-        run: cargo build --release --locked
+      - run: cargo build --release --locked
 
-      - name: Build Debian package
-        run: |
-          cargo install cargo-deb --locked
-          cargo deb --no-build
-          mkdir -p dist
-          cp target/debian/*.deb dist/Caduceus-Bleeding-edge.deb
-
-      - name: Build AppImage
+      - name: Package the same executable for each format
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
-          mkdir -p AppDir/usr/bin dist
-          install -m 755 target/release/caduceus AppDir/usr/bin/caduceus
-          install -Dm 644 assets/poly.caduceus.app-bleeding.svg AppDir/usr/share/icons/hicolor/scalable/apps/poly.caduceus.app.svg
-          install -Dm 644 packaging/poly.caduceus.app.desktop AppDir/usr/share/applications/poly.caduceus.app.desktop
-          install -Dm 755 packaging/poly.caduceus.app.desktop AppDir/poly.caduceus.app.desktop
+          mkdir -p dist AppDir/usr/bin
+          install -m755 target/release/caduceus dist/caduceus.bin
+          install -m755 target/release/caduceus AppDir/usr/bin/caduceus
+          icon=assets/poly.caduceus.app-bleeding.svg
+          if [[ "$CADUCEUS_CHANNEL" == beta ]]; then
+            icon=assets/poly.caduceus.app.svg
+            sed -i 's/poly.caduceus.app-bleeding.svg/poly.caduceus.app.svg/' Cargo.toml
+          fi
+          cargo install cargo-deb --locked
+          cargo deb --no-build
+          cp target/debian/*.deb dist/caduceus.deb
+          install -Dm644 "$icon" AppDir/usr/share/icons/hicolor/scalable/apps/poly.caduceus.app.svg
+          install -Dm644 packaging/poly.caduceus.app.desktop AppDir/usr/share/applications/poly.caduceus.app.desktop
+          install -Dm755 packaging/poly.caduceus.app.desktop AppDir/poly.caduceus.app.desktop
           ln -s usr/bin/caduceus AppDir/AppRun
-          rsvg-convert -w 256 -h 256 assets/poly.caduceus.app-bleeding.svg > AppDir/poly.caduceus.app.png
+          rsvg-convert -w 256 -h 256 "$icon" > AppDir/poly.caduceus.app.png
           ln -s poly.caduceus.app.png AppDir/.DirIcon
           wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool-x86_64.AppImage
-          ./appimagetool-x86_64.AppImage -n AppDir dist/Caduceus-Bleeding-edge-x86_64.AppImage
+          ./appimagetool-x86_64.AppImage -n AppDir dist/caduceus.AppImage
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Caduceus-Bleeding-edge-deb
-          path: dist/Caduceus-Bleeding-edge.deb
+          name: packages-${{ env.REVISION }}-ubuntu
+          path: dist/*
           if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Caduceus-Bleeding-edge-appimage
-          path: dist/Caduceus-Bleeding-edge-x86_64.AppImage
-          if-no-files-found: error
+          overwrite: true
 
   arch:
     name: Build Arch Linux package
@@ -65,31 +108,99 @@ jobs:
     container: archlinux:latest
     steps:
       - name: Install build tools
-        run: |
-          pacman -Syu --noconfirm --needed base-devel git gtk4 libadwaita pkgconf rust
+        run: pacman -Syu --noconfirm --needed base-devel git gtk4 libadwaita pkgconf rust
 
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REVISION }}
+          persist-credentials: false
 
       - name: Build package
+        shell: bash
         run: |
           useradd --create-home builder
           chown -R builder:builder "$GITHUB_WORKSPACE"
           su builder -c '
-            set -e
+            set -eu
             VERSION=$(sed -n "s/^version = \"\\([^\"]*\\)\"/\\1/p" Cargo.toml | head -n 1)
             mkdir -p package
             sed "s/^pkgver=.*/pkgver=${VERSION}/" packaging/PKGBUILD > package/PKGBUILD
+            if [[ "$CADUCEUS_CHANNEL" == beta ]]; then
+              sed -i "s/poly.caduceus.app-bleeding.svg/poly.caduceus.app.svg/" package/PKGBUILD
+            fi
             git archive --format=tar.gz --prefix=caduceus/ HEAD > "package/caduceus-${VERSION}.tar.gz"
             cd package
             makepkg --noconfirm --clean
           '
           mkdir -p dist
-          ARCH_PACKAGE=$(find package -maxdepth 1 -type f -name 'caduceus-bleeding-edge-*.pkg.tar.zst' ! -name '*-debug-*' | head -n 1)
-          test -n "$ARCH_PACKAGE"
-          cp "$ARCH_PACKAGE" dist/Caduceus-Bleeding-edge-ArchLinux.pkg.tar.zst
+          package=$(find package -maxdepth 1 -type f -name 'caduceus-bleeding-edge-*.pkg.tar.zst' ! -name '*-debug-*' -print -quit)
+          cp "$package" dist/caduceus.pkg.tar.zst
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Caduceus-Bleeding-edge-arch
-          path: dist/Caduceus-Bleeding-edge-ArchLinux.pkg.tar.zst
+          name: packages-${{ env.REVISION }}-arch
+          path: dist/*
           if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish release
+    needs: [check, deb-and-appimage, arch]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-${{ inputs.revision || github.sha }}-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-${{ env.REVISION }}-*
+          path: dist
+          merge-multiple: true
+
+      - name: Name release assets
+        id: names
+        run: |
+          set -eu
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          mkdir release
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"
+            version="${tag#v}"
+            mv dist/caduceus.bin release/caduceus-linux-x86_64
+            mv dist/caduceus.deb "release/Caduceus-$version.deb"
+            mv dist/caduceus.AppImage "release/Caduceus-$version-x86_64.AppImage"
+            mv dist/caduceus.pkg.tar.zst "release/Caduceus-$version-ArchLinux.pkg.tar.zst"
+          else
+            tag="caduceus-$CADUCEUS_CHANNEL-${REVISION:0:7}"
+            for suffix in bin deb AppImage pkg.tar.zst; do
+              mv "dist/caduceus.$suffix" "release/$tag.$suffix"
+            done
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the tag belongs to this revision on reruns
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.names.outputs.tag }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --silent 2>lookup.err; then
+            target=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+            [[ "$target" == "$REVISION" ]] || { echo "Tag $TAG points to another revision" >&2; exit 1; }
+          elif ! grep -q 'HTTP 404' lookup.err; then
+            cat lookup.err >&2
+            exit 1
+          fi
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.names.outputs.tag }}
+          target_commitish: ${{ env.REVISION }}
+          name: ${{ steps.names.outputs.tag }}
+          files: release/*
+          fail_on_unmatched_files: true
+          generate_release_notes: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          prerelease: true
+          make_latest: false
