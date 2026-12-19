@@ -218,12 +218,18 @@ impl MainWindow {
         // Pointer activation must not move GTK focus away from the editor,
         // alter its selection, or trigger Send/Stop. New deltas then follow.
         assert!(!scroll.button.gets_focus_on_click());
+        assert!(self.inner.input_view.grab_focus());
+        let prior_focus = gtk4::prelude::GtkWindowExt::focus(&self.window);
         scroll.button.emit_clicked();
         wait_for("jump brings the viewport to the physical end", || {
             at_end() && !scroll.button.is_visible()
         })
         .await;
-        assert!(scroll.follow.get() && self.inner.input_view.has_focus());
+        assert!(scroll.follow.get());
+        assert_eq!(
+            gtk4::prelude::GtkWindowExt::focus(&self.window),
+            prior_focus
+        );
         check_draft();
         let upper = g().upper;
         delta(&format!("\n\n{}", "Followed synthetic tail. ".repeat(80)));
@@ -275,11 +281,23 @@ impl MainWindow {
         self.request_latest_motion();
         assert!(self.open_chat_find());
         scroll.button.emit_clicked();
+        delta(&format!(
+            "\n\n{}",
+            "Growth while Find owns the viewport. ".repeat(48)
+        ));
         settle().await;
         assert!(self.inner.chat_find.active() && !scroll.button.is_visible());
         assert!(!scroll.follow.get() && (adj.value() - y).abs() < 2.);
         assert!(self.close_focused_chat_find());
+        settle().await;
         assert!(scroll.button.is_visible() && !scroll.follow.get());
+        adj.set_value(g().end());
+        assert!(
+            scroll.follow.get() && !scroll.button.is_visible(),
+            "a later explicit scrollbar position must rearm, even after Find reflow"
+        );
+        adj.set_value(row(5) + 6.);
+        assert!(!scroll.follow.get() && scroll.button.is_visible());
 
         // Keyboard focus lands in a neutral, still-mounted native view
         // after the button vanishes, not on the busy composer's Stop.

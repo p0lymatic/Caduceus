@@ -348,6 +348,9 @@ impl MainWindow {
     }
 
     pub(super) fn before_latest_layout(&self) {
+        if self.inner.chat_find.active() {
+            return; // Find owns any pending position in this viewport.
+        }
         let s = &self.inner.latest_scroll;
         if self.latest_interactive() && !s.follow.get() && !s.reflow.get() {
             self.remember_latest_reading();
@@ -369,6 +372,15 @@ impl MainWindow {
         s.reflow.set(false);
         self.remember_latest_reading();
         self.update_latest_button();
+    }
+
+    pub(super) fn latest_find_ended(&self) {
+        let s = &self.inner.latest_scroll;
+        s.reflow.set(false);
+        self.sync_latest_scroll();
+        if self.latest_interactive() && !s.follow.get() {
+            self.remember_latest_reading();
+        }
     }
 
     pub(super) fn latest_find_scroll(&self, value: f64) {

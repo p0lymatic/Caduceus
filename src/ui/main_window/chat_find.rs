@@ -781,7 +781,7 @@ impl MainWindow {
         for row in &f.mounted.borrow().rows {
             row.projection.take();
         }
-        self.sync_latest_scroll();
+        self.latest_find_ended();
     }
 
     pub(super) fn close_focused_chat_find(&self) -> bool {
