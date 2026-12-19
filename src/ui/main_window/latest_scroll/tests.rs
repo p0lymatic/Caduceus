@@ -394,12 +394,32 @@ impl MainWindow {
             gtk4::prelude::GtkWindowExt::focus(&self.window).as_ref()
                 == Some(self.inner.messages_scroll.upcast_ref())
         };
+        let editor_snapshot = || {
+            (
+                buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
+                buffer.cursor_position(),
+                buffer
+                    .selection_bounds()
+                    .map(|(a, b)| (a.offset(), b.offset())),
+                self.inner
+                    .pending_attachments
+                    .borrow()
+                    .iter()
+                    .map(|a| a.id.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
         let retired = focus_streaming_label();
+        // GTK can transfer PRIMARY on the test's deliberate text-label
+        // focus. Compare the editor after that input, before the redraw.
+        let editor_before_delta = editor_snapshot();
         delta("\n\nRerender when a selectable reply is focused.");
         settle().await;
         assert!(retired.upgrade().is_none_or(|w| !w.is_mapped()));
         assert!(still_scroller(), "focus never remains in the retired body");
+        assert_eq!(editor_snapshot(), editor_before_delta);
         let retired = focus_streaming_label();
+        let editor_before_remount = editor_snapshot();
         {
             let mut s = self.state().borrow_mut();
             let m = s
@@ -416,7 +436,9 @@ impl MainWindow {
         settle().await;
         assert!(retired.upgrade().is_none_or(|w| !w.is_mapped()));
         assert!(still_scroller(), "focus never remains in a retired row");
-        check_draft();
+        assert_eq!(editor_snapshot(), editor_before_remount);
+        assert_eq!(editor_before_remount.0, draft);
+        assert_eq!(editor_before_remount.3, ["latest-file"]);
         assert!(commands.try_recv().is_err());
 
         adj.set_value(row(4) + 6.);
