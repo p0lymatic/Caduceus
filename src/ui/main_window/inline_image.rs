@@ -154,6 +154,7 @@ impl MainWindow {
         let button = gtk4::Button::builder()
             .css_classes(["flat", OPEN])
             .tooltip_text(label)
+            .focus_on_click(false)
             .halign(gtk4::Align::Start)
             .child(&thumb)
             .build();

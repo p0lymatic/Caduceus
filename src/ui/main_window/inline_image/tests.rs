@@ -248,13 +248,24 @@ async fn exercise(mw: &MainWindow, ui: &async_channel::Receiver<UiCommand>) {
         )
         .await;
         label(&b, open);
-        assert!(b.is_sensitive() && b.is_focusable());
-        assert!(editor.grab_focus());
+        assert!(b.is_sensitive() && b.is_focusable() && !b.gets_focus_on_click());
+        // Pointer activation must not move focus out of the selected
+        // composer first. Key activation starts with the button already
+        // focused; take its baseline after that stock GTK focus transition.
+        let prior_focus = if style == "classic" {
+            assert!(b.grab_focus());
+            b.clone().upcast::<gtk4::Widget>()
+        } else {
+            assert!(editor.grab_focus());
+            editor.clone().upcast::<gtk4::Widget>()
+        };
         buffer.select_range(&buffer.iter_at_offset(7), &buffer.iter_at_offset(2));
         let before = editor_state(mw);
         assert_eq!(before.2, Some((2, 7)));
-
-        assert!(b.grab_focus());
+        assert_eq!(
+            gtk4::prelude::GtkWindowExt::focus(&mw.window).as_ref(),
+            Some(&prior_focus)
+        );
         if style == "classic" {
             // GtkButton's stock keyboard activation signal, not a new shortcut.
             b.emit_activate();
@@ -272,6 +283,10 @@ async fn exercise(mw: &MainWindow, ui: &async_channel::Receiver<UiCommand>) {
         dismissed(mw, &dialog).await;
         assert!(viewer.active.borrow().is_none());
         assert_eq!(editor_state(mw), before);
+        assert_eq!(
+            gtk4::prelude::GtkWindowExt::focus(&mw.window).as_ref(),
+            Some(&prior_focus)
+        );
         assert!(ui.try_recv().is_err());
     }
 
