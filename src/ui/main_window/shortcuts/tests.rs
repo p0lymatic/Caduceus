@@ -1,5 +1,5 @@
 use super::*;
-use crate::state::{Attachment, ChatMessage, MessageRole, UiCommand};
+use crate::state::{Attachment, ChatMessage, MessageRole, SlashCommand, UiCommand};
 use glib::translate::IntoGlib;
 use std::cell::Cell;
 use std::time::Duration;
@@ -249,6 +249,41 @@ impl MainWindow {
         assert!(press(&capture, gdk::Key::F1, 67, mods));
         release(&capture, gdk::Key::F1, 67);
         assert!(closed());
+
+        let original_commands = std::mem::replace(
+            &mut self.state().borrow_mut().slash_commands,
+            vec![SlashCommand {
+                name: "help".into(),
+                description: "Synthetic command, never run".into(),
+                category: "Fixture".into(),
+            }],
+        );
+        let typed = editor_state().0;
+        buf.set_text("/h");
+        wait_for("the native slash suggestions open", || {
+            self.slash_popover_visible()
+        })
+        .await;
+        assert_eq!(focus(&self.window).as_ref(), Some(editor.upcast_ref()));
+        let before_popup = editor_state();
+        assert!(!press(&capture, gdk::Key::F1, 67, mods));
+        settle().await;
+        assert!(closed() && self.slash_popover_visible());
+        self.hide_slash_popover();
+        wait_for("explicit dismissal of suggestions", || {
+            !self.slash_popover_visible()
+        })
+        .await;
+        assert!(press(&capture, gdk::Key::F1, 67, mods));
+        release(&capture, gdk::Key::F1, 67);
+        assert!(
+            closed(),
+            "a held F1 does not arm after the popup disappears"
+        );
+        assert_eq!(editor_state(), before_popup);
+        assert!(commands.try_recv().is_err());
+        buf.set_text(&typed);
+        self.state().borrow_mut().slash_commands = original_commands;
 
         for (style, lang, width) in [
             ("desktop", "ru", 410),

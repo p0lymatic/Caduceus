@@ -308,6 +308,8 @@ impl MainWindow {
     fn keyboard_help_allowed(&self) -> bool {
         self.inner.root_stack.visible_child_name().as_deref() == Some("main")
             && self.window.visible_dialog().is_none()
+            // The slash popup intentionally leaves focus on the composer.
+            && !self.slash_popover_visible()
             && !focus(&self.window)
                 .is_some_and(|w| w.ancestor(gtk4::Popover::static_type()).is_some())
     }
