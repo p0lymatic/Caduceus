@@ -1,6 +1,94 @@
-//! Local copy and a revision-checked, non-destructive fork. No prompt submission.
+//! Local copy and draft reuse, plus a revision-checked fork. No prompt submission.
 use super::*;
 use crate::{desktop_api::Api, i18n::ResolvedLang, state::SessionState};
+use std::cell::Cell;
+
+// Reuse does not turn a visible message into a slash command. Unusually
+// long or control-bearing messages can still use the existing Copy action.
+const REUSE_BYTES: usize = 128 * 1024;
+
+#[derive(Default)]
+pub(super) struct DraftReuse {
+    pub mounted: RefCell<Option<Rc<Target>>>,
+    pub inserting: Cell<bool>,
+    pub edit: Cell<u64>,
+}
+
+pub(super) struct Target {
+    api: Api,
+    key: DraftKey,
+    live: String,
+    generation: u64,
+}
+
+impl Target {
+    pub fn from_state(st: &AppState, session: &SessionState) -> Option<Self> {
+        let active = st.config.active_instance();
+        let owner = DraftOwner::from_config(&st.config);
+        let api = st.desktop_api.as_ref()?;
+        let profile = if active.profile.is_empty() {
+            "default"
+        } else {
+            &active.profile
+        };
+        // Same displayed IDs on another socket or a settings edit ahead of
+        // reconnect cannot prove that the rendered chat owns this draft.
+        if active.kind != AgentKind::Hermes
+            || st.connection != ConnectionStatus::Connected
+            || !api.is_active()
+            || api.profile != profile
+            || !api.is_first_route(&owner, &active.ws_url, &active.auth_token)
+            || !session
+                .model_connection
+                .as_ref()
+                .is_some_and(|p| p.matches(api))
+            || session.stream_loss.is_some()
+            || session.live_id.trim().is_empty()
+            || session.stored_id.trim().is_empty()
+            || st.main_session_id.as_ref() != Some(&session.live_id)
+        {
+            return None;
+        }
+        Some(Self {
+            api: api.clone(),
+            key: (owner, Some(session.stored_id.clone())),
+            live: session.live_id.clone(),
+            generation: session.execution_generation,
+        })
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        self.api.same_connection(&other.api)
+            && self.api.profile == other.api.profile
+            && self.key == other.key
+            && self.live == other.live
+            && self.generation == other.generation
+    }
+}
+
+fn slash(text: &str) -> bool {
+    text.trim_start().starts_with('/')
+}
+
+fn reusable(m: &ChatMessage) -> bool {
+    matches!(m.role, MessageRole::User)
+        && !m.is_streaming
+        && m.text.len() <= REUSE_BYTES
+        && !m.text.trim().is_empty()
+        && !slash(&m.text)
+        && !m
+            .text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+}
+
+fn separator(last: Option<char>, source: &str) -> &'static str {
+    if last.is_none_or(|c| matches!(c, '\n' | '\r')) || source.starts_with(['\n', '\r']) {
+        ""
+    } else {
+        "\n"
+    }
+}
 
 fn eligible(m: &ChatMessage) -> bool {
     !m.is_streaming
@@ -23,6 +111,7 @@ impl MainWindow {
         session: &SessionState,
         message: &ChatMessage,
         l: ResolvedLang,
+        reuse: Option<(&gtk4::Label, usize, &Rc<Target>)>,
     ) {
         if !eligible(message) {
             return;
@@ -54,6 +143,50 @@ impl MainWindow {
             }
         });
         strip.append(&copy);
+        if let Some((body, index, target)) = reuse.filter(|_| reusable(message)) {
+            let label = l.t(
+                "Добавить текст в черновик",
+                "Add text to draft",
+                "Text zum Entwurf hinzufügen",
+            );
+            let button = action("insert-text-symbolic", label);
+            button.add_css_class("message-to-draft");
+            button.set_focus_on_click(false);
+            button.update_property(&[gtk4::accessible::Property::Label(label)]);
+            let inner = Rc::downgrade(&self.inner);
+            let window = self.window.downgrade();
+            let body = body.downgrade();
+            let row = row.downgrade();
+            let target = target.clone();
+            let key = message.id.clone();
+            let used = Cell::new(None);
+            button.connect_clicked(move |button| {
+                let (Some(inner), Some(window), Some(body), Some(row)) = (
+                    inner.upgrade(),
+                    window.upgrade(),
+                    body.upgrade(),
+                    row.upgrade(),
+                ) else {
+                    return;
+                };
+                if !button.is_sensitive()
+                    || !button.is_mapped()
+                    || !body.is_mapped()
+                    || !body.is_ancestor(&row)
+                    || !button.is_ancestor(&row)
+                    || !row.is_ancestor(&inner.messages_box)
+                    || used.get() == Some(inner.draft_reuse.edit.get())
+                {
+                    return;
+                }
+                let mw = MainWindow { inner, window };
+                let text = body.text();
+                if mw.append_message_text(&target, index, &key, &text) {
+                    used.set(Some(mw.inner.draft_reuse.edit.get()));
+                }
+            });
+            strip.append(&button);
+        }
         if let (Some(row_id), Some(api)) = (message.saved_row(), self.api()) {
             if !session.stored_id.is_empty() {
                 let fork = action(
@@ -109,6 +242,99 @@ impl MainWindow {
         row.append(&strip);
     }
 
+    fn append_message_text(
+        &self,
+        target: &Rc<Target>,
+        index: usize,
+        key: &str,
+        displayed: &str,
+    ) -> bool {
+        let reuse = &self.inner.draft_reuse;
+        if reuse.inserting.get()
+            || self.first_submit_pending()
+            || !self.inner.input_view.is_editable()
+            || self.window.visible_dialog().is_some()
+            || self.transcript_view_context().is_none()
+            || self.inner.draft_key.borrow().as_ref() != Some(&target.key)
+            || !reuse
+                .mounted
+                .borrow()
+                .as_ref()
+                .is_some_and(|mounted| Rc::ptr_eq(mounted, target))
+        {
+            return false;
+        }
+        {
+            let st = self.state().borrow();
+            let Some(session) = st.live_sessions.get(&target.live) else {
+                return false;
+            };
+            if !Target::from_state(&st, session).is_some_and(|now| now.same(target))
+                || !session
+                    .messages
+                    .get(index)
+                    .is_some_and(|m| m.id == key && reusable(m) && m.text == displayed)
+            {
+                return false;
+            }
+        }
+
+        let buffer = self.inner.input_view.buffer();
+        let l = self.lang();
+        let mut start = buffer.start_iter();
+        while !start.is_end() && start.char().is_whitespace() {
+            start.forward_char();
+        }
+        if !start.is_end() && start.char() == '/' {
+            // Don't rewrite or submit somebody's already-entered command.
+            self.show_backend_notice(l.t(
+                "Сначала закончите или очистите команду в черновике",
+                "Finish or clear the slash command in the draft first",
+                "Schließe zuerst den Slash-Befehl ab oder lösche ihn aus dem Entwurf",
+            ));
+            return true; // One explanation per unchanged draft, even with held Return.
+        }
+        let mut end = buffer.end_iter();
+        let mut prior = buffer.end_iter();
+        let last = prior.backward_char().then(|| prior.char());
+        let lead = separator(last, displayed);
+        let insert_pos = buffer.cursor_position();
+        let bound_pos = buffer.iter_at_mark(&buffer.selection_bound()).offset();
+        let keep_position = insert_pos != bound_pos || insert_pos < end.offset();
+        let text = if lead.is_empty() {
+            std::borrow::Cow::Borrowed(displayed)
+        } else {
+            std::borrow::Cow::Owned(format!("{lead}{displayed}"))
+        };
+
+        // One GTK undo item; explicitly insert at the end, never replace a
+        // selection. GtkTextBuffer.changed may update Send/placeholder, but
+        // must not open slash suggestions or ask the gateway for a catalogue.
+        reuse.inserting.set(true);
+        buffer.begin_user_action();
+        buffer.insert(&mut end, &text);
+        if keep_position {
+            buffer.select_range(
+                &buffer.iter_at_offset(insert_pos),
+                &buffer.iter_at_offset(bound_pos),
+            );
+        }
+        buffer.end_user_action();
+        reuse.inserting.set(false);
+        self.inner.notices.add_toast(
+            adw::Toast::builder()
+                .title(l.t(
+                    "Текст добавлен в черновик",
+                    "Text added to draft",
+                    "Text zum Entwurf hinzugefügt",
+                ))
+                .use_markup(false)
+                .timeout(2)
+                .build(),
+        );
+        true
+    }
+
     fn can_branch(&self, api: &Api, live: &str, stored: &str, row: u64) -> bool {
         if !self.owns(api) {
             return false;
@@ -124,3 +350,6 @@ impl MainWindow {
             })
     }
 }
+
+#[cfg(test)]
+mod tests;

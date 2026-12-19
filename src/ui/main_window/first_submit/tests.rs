@@ -160,6 +160,12 @@ impl MainWindow {
                     live_id: "peer".into(),
                     stored_id: "peer".into(),
                     title: "Peer fixture".into(),
+                    model_connection: Some(api.model_connection_proof()),
+                    messages: vec![ChatMessage::plain(
+                        "peer-old-user".into(),
+                        MessageRole::User,
+                        "Previous peer text".into(),
+                    )],
                     ..Default::default()
                 },
             );
@@ -213,6 +219,7 @@ impl MainWindow {
         };
 
         // New stays entirely local until the user actually sends.
+        let previous_chat_action = self.message_to_draft_buttons().pop().unwrap();
         self.inner.new_session_btn.emit_clicked();
         assert!(self.active_id().is_none());
         assert_eq!(count(), 0);
@@ -224,6 +231,7 @@ impl MainWindow {
         self.send_or_stop();
         wait_for("one create, no uploads while held", || count() == 1).await;
         assert!(pending() && !self.inner.send_btn.is_sensitive());
+        previous_chat_action.emit_clicked();
         assert!(self.inner.input_view.is_editable());
         assert_eq!(editor(), initial);
         assert_eq!(buf.cursor_position(), 3);
@@ -367,6 +375,7 @@ impl MainWindow {
         assert!(uuid::Uuid::parse_str(rows[3].1["submission_id"].as_str().unwrap()).is_ok());
         no_submit();
 
+        let previous_first_action = self.message_to_draft_buttons().pop().unwrap();
         self.inner.new_session_btn.emit_clicked();
         put(
             "possible delivery, do not repeat",
@@ -400,6 +409,8 @@ impl MainWindow {
             },
         ]));
         assert!(self.active_id().is_none());
+        previous_first_action.emit_clicked();
+        assert_eq!(editor(), "possible delivery, do not repeat");
         no_submit();
         self.send_or_stop();
         assert!(!self.inner.send_btn.is_sensitive());

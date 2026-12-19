@@ -71,6 +71,7 @@ struct MainWindowInner {
     model_picker: model_picker::Picker,
     chat_find: chat_find::Find,
     draft_key: RefCell<Option<DraftKey>>,
+    draft_reuse: message_actions::DraftReuse,
     drafts: RefCell<HashMap<DraftKey, Draft>>,
     state: Rc<RefCell<AppState>>,
     ui_tx: async_channel::Sender<UiCommand>,
@@ -793,6 +794,7 @@ impl MainWindow {
             model_picker: Default::default(),
             chat_find,
             draft_key: RefCell::new(None),
+            draft_reuse: Default::default(),
             drafts: RefCell::new(HashMap::new()),
             state: state.clone(),
             ui_tx,
@@ -1603,6 +1605,8 @@ impl MainWindow {
         });
         let mw_buf = self.clone();
         buf.connect_changed(move |_| {
+            let edit = &mw_buf.inner.draft_reuse.edit;
+            edit.set(edit.get().wrapping_add(1));
             let generating = mw_buf.is_current_generating();
             mw_buf.update_send_button(generating);
             mw_buf.refresh_model_picker();
@@ -2971,6 +2975,7 @@ impl MainWindow {
 
         let container = &self.inner.messages_box;
         let clear = || {
+            self.inner.draft_reuse.mounted.take();
             self.before_latest_layout();
             let focus = self.park_latest_focus(container);
             while let Some(c) = container.first_child() {
@@ -3011,6 +3016,16 @@ impl MainWindow {
             return;
         };
 
+        let reuse = message_actions::Target::from_state(&st, sess).map(Rc::new);
+        let same_reuse = match (
+            self.inner.draft_reuse.mounted.borrow().as_ref(),
+            reuse.as_ref(),
+        ) {
+            (Some(old), Some(new)) => old.same(new),
+            (None, None) => true,
+            _ => false,
+        };
+
         // Skip the expensive full rebuild when nothing visible changed
         // (status/usage events also funnel through refresh_chat).
         let sig = {
@@ -3046,11 +3061,12 @@ impl MainWindow {
             h.push_str(&format!("|{}", content.finish()));
             h
         };
-        if *self.inner.last_chat_sig.borrow() == sig {
+        if same_reuse && *self.inner.last_chat_sig.borrow() == sig {
             drop(st);
             return;
         }
         let tool_focus = clear().filter(|_| !session_changed);
+        self.inner.draft_reuse.mounted.replace(reuse.clone());
         *self.inner.last_chat_sig.borrow_mut() = sig;
 
         let msg_count = sess.messages.len();
@@ -3160,7 +3176,7 @@ impl MainWindow {
                         row.append(&att_row);
                     }
 
-                    if !msg.text.trim().is_empty() {
+                    let body = (!msg.text.trim().is_empty()).then(|| {
                         let lbl = gtk4::Label::builder()
                             .label(&msg.text)
                             .wrap(true)
@@ -3170,8 +3186,13 @@ impl MainWindow {
                             .build();
                         row.append(&lbl);
                         mounted.user(&msg.id, idx, &lbl);
-                    }
-                    self.message_actions(&row, sess, msg, lang);
+                        lbl
+                    });
+                    let action = body
+                        .as_ref()
+                        .zip(reuse.as_ref())
+                        .map(|(body, target)| (body, idx, target));
+                    self.message_actions(&row, sess, msg, lang, action);
                     latest_rows.add(&msg.id, &row);
                     container.append(&row);
                 }
@@ -3225,7 +3246,7 @@ impl MainWindow {
                         *self.inner.streaming_body_box.borrow_mut() = Some(body_box.clone());
                     }
                     row.append(&body_box);
-                    self.message_actions(&row, sess, msg, lang);
+                    self.message_actions(&row, sess, msg, lang, None);
                     latest_rows.add(&msg.id, &row);
                     container.append(&row);
                 }
@@ -3397,6 +3418,9 @@ impl MainWindow {
     }
 
     pub fn refresh_slash_popover(&self) {
+        if self.inner.draft_reuse.inserting.get() {
+            return;
+        }
         let buf = self.inner.input_view.buffer();
         let text = buf
             .text(&buf.start_iter(), &buf.end_iter(), false)

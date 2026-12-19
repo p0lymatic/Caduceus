@@ -74,6 +74,16 @@ Legacy gateways returning `inflight` can restore a partial response, error
 and corrections. Committed display text wins over related model-only snapshots.
 This does not implement full canonical owner-event replay or queued-turn recovery.
 
+### Reusing a message in the current draft
+
+**Add text to draft** appends the visible text of an eligible user-role
+message in the current confirmed Hermes chat. It does not replace selected
+draft text, copy the old message's files, move focus to Send, edit history
+or contact the gateway. Repeat activation of the same button on an
+unchanged draft does not append twice. Slash commands and control-bearing
+or unusually long messages retain Copy instead; an already typed slash
+command is left alone. Spotlight is unchanged.
+
 ### Returning to the latest loaded messages
 
 Desktop and Classic show **Jump to latest** above the composer when there is
