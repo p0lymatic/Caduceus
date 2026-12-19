@@ -42,7 +42,54 @@ fn candidates() -> Vec<PathBuf> {
             }));
         }
     }
+    // Managed installs keep their workspace in a per-environment directory.
+    if let Ok(installs) = home.join("installs").read_dir() {
+        for install in installs.flatten() {
+            for modules in [
+                install
+                    .path()
+                    .join("environments")
+                    .join("workspace")
+                    .join("node_modules"),
+                install.path().join("workspace/node_modules"),
+            ] {
+                paths.push(modules.join("@nous-research/ui/dist/fonts").join(FILE));
+            }
+        }
+    }
     paths
+}
+
+/// Pango cannot enumerate WOFF2 faces, so decode the packaged webfont once
+/// into the user cache and hand Fontconfig a real TrueType file.
+fn decoded(path: &Path) -> Option<PathBuf> {
+    if path.extension().and_then(|e| e.to_str()) != Some("woff2") {
+        return Some(path.to_path_buf());
+    }
+    let cache = glib::user_cache_dir()
+        .join("caduceus/fonts")
+        .join("Collapse-Bold.ttf");
+    if let (Ok(src), Ok(dst)) = (std::fs::metadata(path), std::fs::metadata(&cache)) {
+        if let (Ok(a), Ok(b)) = (src.modified(), dst.modified()) {
+            if b >= a {
+                return Some(cache);
+            }
+        }
+    }
+    let bytes = std::fs::read(path).ok()?;
+    let ttf = woff2_patched::convert_woff2_to_ttf(&mut &bytes[..]).ok()?;
+    for target in [
+        cache,
+        std::env::temp_dir().join("caduceus-Collapse-Bold.ttf"),
+    ] {
+        if let Some(dir) = target.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if std::fs::write(&target, &ttf).is_ok() {
+            return Some(target);
+        }
+    }
+    None
 }
 
 fn register(path: &Path) -> bool {
@@ -52,6 +99,9 @@ fn register(path: &Path) -> bool {
     extern "C" {
         fn FcConfigAppFontAddFile(config: *mut c_void, file: *const u8) -> c_int;
     }
+    let Some(path) = decoded(path) else {
+        return false;
+    };
     if !path.is_file() {
         return false;
     }
@@ -66,17 +116,19 @@ fn register(path: &Path) -> bool {
 fn display_family(area: &gtk4::DrawingArea) -> &'static str {
     static FAMILY: OnceLock<&str> = OnceLock::new();
     FAMILY.get_or_init(|| {
-        if candidates().iter().any(|f| register(f))
-            || area
-                .pango_context()
-                .list_families()
-                .iter()
-                .any(|f| f.name() == "Collapse")
-        {
-            "Collapse"
-        } else {
-            "Nimbus Roman"
+        let registered = candidates().iter().any(|f| register(f));
+        let installed = area
+            .pango_context()
+            .list_families()
+            .iter()
+            .any(|f| f.name() == "Collapse");
+        if !registered && !installed {
+            tracing::warn!("Collapse is unavailable; Fontconfig will substitute it");
         }
+        // The prompt asks for Collapse on every install. Fontconfig resolves
+        // the registered app font when present and picks a sans substitute
+        // instead of silently switching the wordmark to a serif face.
+        "Collapse"
     })
 }
 
@@ -125,4 +177,19 @@ pub fn lettering() -> gtk4::DrawingArea {
         let _ = cr.show_glyphs(&glyphs);
     });
     area
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_local_collapse_asset_decodes_to_truetype() {
+        let Some(source) = candidates().into_iter().find(|path| path.is_file()) else {
+            return;
+        };
+        let ttf = decoded(&source).expect("decoded font");
+        assert!(ttf.is_file());
+        assert!(std::fs::metadata(&ttf).map(|m| m.len()).unwrap_or(0) > 1_000);
+    }
 }
