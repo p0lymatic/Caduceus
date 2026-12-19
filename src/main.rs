@@ -308,6 +308,13 @@ const BASE_CSS: &str = r#"
     padding: 6px 10px;
 }
 
+.chat-find-bar {
+    padding: 5px 12px;
+    background: @view_bg_color;
+    border-bottom: 1px solid @borders;
+}
+.chat-find-current { background: alpha(@accent_bg_color, 0.18); border-radius: 6px; }
+
 .saved-history-preview {
     background-color: @view_bg_color;
     border-bottom: 1px solid @borders;

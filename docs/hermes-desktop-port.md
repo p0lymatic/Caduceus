@@ -74,6 +74,22 @@ Legacy gateways returning `inflight` can restore a partial response, error
 and corrections. Committed display text wins over related model-only snapshots.
 This does not implement full canonical owner-event replay or queued-turn recovery.
 
+### Finding text in the current chat
+
+Use **Ctrl+F** or **Find in chat** in the chat actions or command palette.
+Enter and Shift+Enter visit the next and previous matching message and wrap
+at either end. Escape returns focus without sending the draft. The sidebar
+filter, which searches chat names, is separate.
+
+Find works offline on the user and assistant text the chat already renders,
+including labels and displayed code. It does not search link destinations,
+tool receipts, thinking, notices, prompts, attachments, or other chats.
+It counts matching messages rather than individual occurrences. Search is
+Unicode case-insensitive, limited to 512 loaded text messages and up to
+32 KiB of each, and marks partial counts. It does not fetch unloaded pages,
+change the transcript, or copy text. A new transcript scope discards the old
+query; live text can update the count without scrolling the reader away.
+
 ### Reading saved history after a lost live stream
 
 A previously confirmed saved chat shows when its connection or subscription

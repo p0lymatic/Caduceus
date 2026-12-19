@@ -1,3 +1,4 @@
+mod chat_find;
 #[cfg(test)]
 mod composer_tests;
 mod first_submit;
@@ -67,6 +68,7 @@ struct MainWindowInner {
     saved_history: saved_history::Strip,
     first_submit: first_submit::FirstSubmit,
     model_picker: model_picker::Picker,
+    chat_find: chat_find::Find,
     draft_key: RefCell<Option<DraftKey>>,
     drafts: RefCell<HashMap<DraftKey, Draft>>,
     state: Rc<RefCell<AppState>>,
@@ -371,16 +373,26 @@ impl MainWindow {
         desktop_prefs.set_tooltip_text(Some(tr(lang, "settings")));
         let profiles_btn = gtk4::Button::from_icon_name(desktop::Route::Profiles.icon());
         profiles_btn.set_tooltip_text(Some(desktop::Route::Profiles.label(lang)));
+        let chat_find = chat_find::Find::new(lang);
         let header_shortcuts = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         let header_wide = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
         let menu = gtk4::Popover::new();
         let items = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
         let mut header_items = vec![];
-        for original in [&profiles_btn, &desktop_prefs, &artifacts_btn] {
+        for original in [
+            &chat_find.button,
+            &profiles_btn,
+            &desktop_prefs,
+            &artifacts_btn,
+        ] {
             header_wide.append(original);
             let proxy = gtk4::Button::builder()
                 .label(original.tooltip_text().as_deref().unwrap_or(""))
                 .css_classes(["flat"])
+                .build();
+            original
+                .bind_property("sensitive", &proxy, "sensitive")
+                .sync_create()
                 .build();
             let original_weak = original.downgrade();
             let pop = menu.downgrade();
@@ -481,6 +493,7 @@ impl MainWindow {
         content_vbox.append(&first_submit.banner);
         let saved_history = saved_history::Strip::new();
         content_vbox.append(&saved_history.root);
+        content_vbox.append(&chat_find.root);
         let notices = adw::ToastOverlay::new();
         notices.set_child(Some(&messages_scroll));
         content_vbox.append(&notices);
@@ -771,6 +784,7 @@ impl MainWindow {
             saved_history,
             first_submit,
             model_picker: Default::default(),
+            chat_find,
             draft_key: RefCell::new(None),
             drafts: RefCell::new(HashMap::new()),
             state: state.clone(),
@@ -999,7 +1013,7 @@ impl MainWindow {
             if key != gdk::Key::Escape || m.window.visible_dialog().is_some() {
                 return glib::Propagation::Proceed;
             }
-            if m.close_model_popover() {
+            if m.close_model_popover() || m.close_focused_chat_find() {
                 return glib::Propagation::Stop;
             }
             if m.inner.search_toggle_btn.is_active()
@@ -1086,6 +1100,7 @@ impl MainWindow {
         mw.inner.saved_history.bind(&mw);
         mw.inner.first_submit.bind(&mw);
         mw.inner.model_picker.bind(&mw);
+        mw.inner.chat_find.bind(&mw);
         mw.connect_signals(
             &new_session_btn,
             &skills_btn,
@@ -1120,6 +1135,22 @@ impl MainWindow {
                     }
                 }
                 glib::Propagation::Stop
+            })),
+        ));
+        let weak_inner = Rc::downgrade(&inner);
+        let weak_window = mw.window.downgrade();
+        shortcut.add_shortcut(gtk4::Shortcut::new(
+            gtk4::ShortcutTrigger::parse_string("<Control>f"),
+            Some(gtk4::CallbackAction::new(move |_, _| {
+                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
+                    let mw = MainWindow { window, inner };
+                    let popup = gtk4::prelude::GtkWindowExt::focus(&mw.window)
+                        .is_some_and(|w| w.ancestor(gtk4::Popover::static_type()).is_some());
+                    if mw.window.is_active() && !popup && mw.open_chat_find() {
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
             })),
         ));
         mw.window.add_controller(shortcut);
@@ -1215,6 +1246,7 @@ impl MainWindow {
         self.inner
             .model_btn
             .set_tooltip_text(Some(tr(lang, "select_model")));
+        self.translate_chat_find(lang);
         *self.inner.last_chat_sig.borrow_mut() = String::new();
         *self.inner.last_sessions_sig.borrow_mut() = String::new();
         self.refresh_connection();
@@ -1558,6 +1590,9 @@ impl MainWindow {
         let vadj = self.inner.messages_scroll.vadjustment();
         let inner_scroll = self.inner.clone();
         vadj.connect_value_changed(move |adj| {
+            if inner_scroll.chat_find.active() {
+                return;
+            }
             let at_bottom = adj.value() + adj.page_size() >= adj.upper() - 24.0;
             *inner_scroll.auto_scroll.borrow_mut() = at_bottom;
         });
@@ -2103,6 +2138,7 @@ impl MainWindow {
     }
 
     pub fn refresh_connection(&self) {
+        self.sync_chat_find();
         self.refresh_first_submit();
         self.refresh_model_selector();
         self.refresh_saved_history();
@@ -2473,6 +2509,7 @@ impl MainWindow {
         for (text, target) in actions
             .into_iter()
             .map(|(key, target)| (tr(lang, key), target))
+            .chain([(chat_find::title(lang), self.inner.chat_find.button.clone())])
             .chain(routes)
         {
             let button = gtk4::Button::builder()
@@ -2605,6 +2642,7 @@ impl MainWindow {
     }
 
     pub fn refresh_status_only(&self) {
+        self.sync_chat_find();
         self.refresh_workspace();
         self.refresh_usage();
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
@@ -2848,6 +2886,7 @@ impl MainWindow {
             if due {
                 *self.inner.stream_render_at.borrow_mut() = Some(now);
                 render_markdown_into(body_box, &text, lang);
+                self.chat_find_body_changed(body_box);
             }
             self.scroll_to_bottom_if_enabled();
             return;
@@ -2921,6 +2960,7 @@ impl MainWindow {
     }
 
     pub fn refresh_chat(&self) {
+        self.sync_chat_find();
         self.refresh_first_submit();
         self.refresh_model_selector();
         self.refresh_saved_history();
@@ -2946,12 +2986,15 @@ impl MainWindow {
         let st = self.inner.state.borrow();
         let lang = resolve_lang(&st.config.language);
         let desktop = st.config.appearance.ui_style != "classic";
+        let mut mounted = chat_find::Mounted::new(chat_find::TranscriptScope::from_state(&st));
         let Some(sid) = st.main_session_id.clone() else {
             let _ = clear();
             if desktop {
                 container.append(&sidebar::welcome(lang));
             }
             *self.inner.last_rendered_session.borrow_mut() = None;
+            drop(st);
+            self.mount_chat_find(mounted);
             return;
         };
         let prev_rendered = self.inner.last_rendered_session.borrow().clone();
@@ -2960,6 +3003,8 @@ impl MainWindow {
 
         let Some(sess) = st.live_sessions.get(&sid) else {
             let _ = clear();
+            drop(st);
+            self.mount_chat_find(mounted);
             return;
         };
 
@@ -3009,6 +3054,8 @@ impl MainWindow {
         if msg_count == 0 && !sess.is_generating && sess.prompts.is_empty() {
             if desktop {
                 container.append(&sidebar::welcome(lang));
+                drop(st);
+                self.mount_chat_find(mounted);
                 return;
             }
             let lang = resolve_lang(&st.config.language);
@@ -3046,6 +3093,7 @@ impl MainWindow {
             );
             container.append(&empty);
             drop(st);
+            self.mount_chat_find(mounted);
             self.scroll_to_bottom_if_enabled();
             return;
         }
@@ -3115,6 +3163,7 @@ impl MainWindow {
                             .xalign(0.0)
                             .build();
                         row.append(&lbl);
+                        mounted.user(&msg.id, idx, &lbl);
                     }
                     self.message_actions(&row, sess, msg, lang);
                     container.append(&row);
@@ -3164,6 +3213,7 @@ impl MainWindow {
                         .css_classes(["assistant-text-body"])
                         .build();
                     render_markdown_into(&body_box, &msg.text, lang);
+                    mounted.assistant(&msg.id, idx, &body_box);
                     if is_last && msg.is_streaming {
                         *self.inner.streaming_body_box.borrow_mut() = Some(body_box.clone());
                     }
@@ -3182,6 +3232,7 @@ impl MainWindow {
             &self.inner.ui_tx,
         );
         drop(st);
+        self.mount_chat_find(mounted);
         if let Some(focus) = tool_focus {
             focus.restore(container);
         }
@@ -4095,12 +4146,27 @@ impl MainWindow {
     }
 
     fn scroll_to_bottom_if_enabled(&self) {
-        if !*self.inner.auto_scroll.borrow() {
+        if self.inner.chat_find.active() || !*self.inner.auto_scroll.borrow() {
             return;
         }
-        let scroll = self.inner.messages_scroll.clone();
+        let inner = Rc::downgrade(&self.inner);
+        let window = self.window.downgrade();
+        let serial = self.inner.chat_find.serial.get();
+        let session = self.active_id();
         glib::idle_add_local_once(move || {
-            let vadj = scroll.vadjustment();
+            let (Some(inner), Some(window)) = (inner.upgrade(), window.upgrade()) else {
+                return;
+            };
+            let mw = MainWindow { inner, window };
+            mw.sync_chat_find();
+            if mw.inner.chat_find.active()
+                || mw.inner.chat_find.serial.get() != serial
+                || mw.active_id() != session
+                || !*mw.inner.auto_scroll.borrow()
+            {
+                return;
+            }
+            let vadj = mw.inner.messages_scroll.vadjustment();
             vadj.set_value((vadj.upper() - vadj.page_size()).max(0.0));
         });
     }

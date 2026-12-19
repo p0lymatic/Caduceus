@@ -64,6 +64,7 @@ impl MainWindow {
         }
         self.inner.opening_serial.set(selection);
         self.inner.opening.set(Some(selection));
+        self.sync_chat_find();
         self.refresh_saved_history();
         self.refresh_first_submit();
         self.refresh_model_selector();
@@ -102,6 +103,7 @@ impl MainWindow {
             return;
         }
         self.inner.opening_banner.set_revealed(false);
+        self.sync_chat_find();
         self.refresh_saved_history();
         self.refresh_first_submit();
         self.refresh_model_selector();
