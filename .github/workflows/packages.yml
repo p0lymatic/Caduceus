@@ -1,0 +1,98 @@
+name: Build packages
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deb-and-appimage:
+    name: Build Debian and AppImage packages
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev librsvg2-bin pkg-config
+
+      - name: Build application
+        run: cargo build --release --locked
+
+      - name: Build Debian package
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb --no-build
+          mkdir -p dist
+          cp target/debian/*.deb dist/Caduceus-Bleeding-edge.deb
+
+      - name: Build AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          mkdir -p AppDir/usr/bin dist
+          install -m 755 target/release/caduceus AppDir/usr/bin/caduceus
+          install -Dm 644 assets/poly.caduceus.app.svg AppDir/usr/share/icons/hicolor/scalable/apps/poly.caduceus.app.svg
+          install -Dm 644 packaging/poly.caduceus.app.desktop AppDir/usr/share/applications/poly.caduceus.app.desktop
+          install -Dm 755 packaging/poly.caduceus.app.desktop AppDir/poly.caduceus.app.desktop
+          ln -s usr/bin/caduceus AppDir/AppRun
+          rsvg-convert -w 256 -h 256 assets/poly.caduceus.app.svg > AppDir/poly.caduceus.app.png
+          ln -s poly.caduceus.app.png AppDir/.DirIcon
+          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+          ./appimagetool-x86_64.AppImage -n AppDir dist/Caduceus-Bleeding-edge-x86_64.AppImage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Caduceus-Bleeding-edge-deb
+          path: dist/Caduceus-Bleeding-edge.deb
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Caduceus-Bleeding-edge-appimage
+          path: dist/Caduceus-Bleeding-edge-x86_64.AppImage
+          if-no-files-found: error
+
+  arch:
+    name: Build Arch Linux package
+    runs-on: ubuntu-24.04
+    container: archlinux:latest
+    steps:
+      - name: Install build tools
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git gtk4 libadwaita pkgconf rust
+
+      - uses: actions/checkout@v4
+
+      - name: Build package
+        run: |
+          useradd --create-home builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          su builder -c '
+            set -e
+            VERSION=$(sed -n "s/^version = \"\\([^\"]*\\)\"/\\1/p" Cargo.toml | head -n 1)
+            mkdir -p package
+            sed "s/^pkgver=.*/pkgver=${VERSION}/" packaging/PKGBUILD > package/PKGBUILD
+            git archive --format=tar.gz --prefix=caduceus/ HEAD > "package/caduceus-${VERSION}.tar.gz"
+            cd package
+            makepkg --noconfirm --clean
+          '
+          mkdir -p dist
+          ARCH_PACKAGE=$(find package -maxdepth 1 -type f -name 'caduceus-bleeding-edge-*.pkg.tar.zst' ! -name '*-debug-*' | head -n 1)
+          test -n "$ARCH_PACKAGE"
+          cp "$ARCH_PACKAGE" dist/Caduceus-Bleeding-edge-ArchLinux.pkg.tar.zst
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Caduceus-Bleeding-edge-arch
+          path: dist/Caduceus-Bleeding-edge-ArchLinux.pkg.tar.zst
+          if-no-files-found: error
