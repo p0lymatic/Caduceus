@@ -1,3 +1,4 @@
+pub mod models;
 pub mod spotlight;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
