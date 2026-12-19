@@ -212,6 +212,21 @@ impl Scroll {
                 mw.request_latest_motion();
             }
         });
+        let modal = get.clone();
+        mw.window.connect_visible_dialog_notify(move |window| {
+            if let Some(mw) = modal() {
+                let s = &mw.inner.latest_scroll;
+                if window.visible_dialog().is_some() {
+                    s.invalidate();
+                    s.explicit.set(false);
+                    s.manual.set(None);
+                    s.scrollbar_held.set(false);
+                } else {
+                    mw.request_latest_motion();
+                }
+                mw.update_latest_button();
+            }
+        });
         let adj = mw.inner.messages_scroll.vadjustment();
         let changed = get.clone();
         adj.connect_changed(move |_| {
@@ -626,14 +641,18 @@ impl MainWindow {
 
     /// GTK can snapshot the formerly focused label after its row was
     /// unparented. Move focus only if the retiring subtree actually owns
-    /// it, and keep it in the transcript, never on a composer action.
+    /// it. Preserve the existing composer fallback for tool disclosure;
+    /// otherwise use the neutral transcript, never a Send/Stop action.
     pub(super) fn park_latest_focus(&self, retiring: &impl IsA<gtk4::Widget>) -> Option<ToolFocus> {
         let root = retiring.root()?;
         let _focused = root.focus().filter(|w| w.is_ancestor(retiring))?;
         let tool = ToolFocus::capture(retiring);
-        if !self.inner.messages_scroll.grab_focus()
-            || root.focus().is_some_and(|w| w.is_ancestor(retiring))
-        {
+        let parked = if tool.is_some() {
+            self.inner.input_view.grab_focus()
+        } else {
+            self.inner.messages_scroll.grab_focus()
+        };
+        if !parked || root.focus().is_some_and(|w| w.is_ancestor(retiring)) {
             root.set_focus(None::<&gtk4::Widget>);
         }
         tool

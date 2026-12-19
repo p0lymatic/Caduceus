@@ -273,6 +273,30 @@ impl MainWindow {
         .await;
         assert!(!scroll.follow.get());
 
+        // A real native modal suspends the local button and viewport
+        // writes, even as the chat receives data. Closing it restores
+        // the affordance without waiting for any new scroll or message.
+        adj.set_value(row(6) + 5.);
+        let y = adj.value();
+        let dialog = adw::AlertDialog::new(Some("Local fixture"), None);
+        dialog.add_response("dismiss", "Dismiss");
+        dialog.present(Some(&self.window));
+        wait_for("the native modal owns interaction", || {
+            self.window.visible_dialog().is_some() && !scroll.button.is_visible()
+        })
+        .await;
+        scroll.button.emit_clicked();
+        delta("\n\nReply growth behind the modal is only local.");
+        settle().await;
+        assert!(!scroll.follow.get() && (adj.value() - y).abs() < 2.);
+        assert!(dialog.close());
+        wait_for("dismissal returns the local latest action", || {
+            self.window.visible_dialog().is_none() && scroll.button.is_visible()
+        })
+        .await;
+        settle().await;
+        assert!(!scroll.follow.get() && (adj.value() - y).abs() < 2.);
+
         // Find owns the same viewport. A scheduled bottom motion and a
         // retained old button signal cannot steal its reading position.
         adj.set_value(row(5) + 6.);
