@@ -7,6 +7,8 @@ url="https://github.com/p0lymatic/Caduceus"
 license=('Apache-2.0')
 depends=('gtk4' 'libadwaita')
 makedepends=('rust')
+# Keep ring's native objects compatible with Rust's linker.
+options=('!lto')
 source=("caduceus-${pkgver}.tar.gz")
 sha256sums=('SKIP')
 
