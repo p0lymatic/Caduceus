@@ -22,6 +22,7 @@ struct State {
     scale: Cell<f64>,
     wash: Cell<bool>,
     line: Cell<bool>,
+    bottom: Cell<bool>,
     badge: Cell<bool>,
     ink: Cell<(f64, f64, f64)>,
     accent: Cell<(f64, f64, f64)>,
@@ -114,6 +115,7 @@ impl Motion {
         let s = &self.state;
         s.wash.set(v.surface == "liquid");
         s.line.set(v.activity_line);
+        s.bottom.set(v.placement == "bottom");
         s.badge.set(v.show_status);
         s.mark
             .set(MARKS.iter().position(|k| *k == v.mark).unwrap_or_default());
@@ -223,6 +225,8 @@ fn draw(s: &State, cr: &Context, w: f64, h: f64) {
     let (blue, teal, violet) = ((0.16, 0.4, 1.), (0., 0.78, 0.85), (0.52, 0.27, 1.));
     let mark = MARKS[s.mark.get()];
     let (r, g, b) = s.accent.get();
+    // Keep the activity line on the seam between the input and the reply.
+    let seam = |inset: f64| if s.bottom.get() { inset } else { h - inset };
     if s.line.get() && !s.wash.get() && s.busy.get() {
         let pos = 0.5 + (time * 0.9).sin() * 0.36;
         let line = LinearGradient::new(0., 0., w, 0.);
@@ -230,7 +234,7 @@ fn draw(s: &State, cr: &Context, w: f64, h: f64) {
             line.add_color_stop_rgba(off, r, g, b, opacity)
         }
         let _ = cr.set_source(&line);
-        cr.rectangle(0., h - 1.6, w, 1.6);
+        cr.rectangle(0., seam(0.8) - 0.8, w, 1.6);
         let _ = cr.fill();
     }
     if s.wash.get() {
@@ -265,7 +269,7 @@ fn draw(s: &State, cr: &Context, w: f64, h: f64) {
         if s.line.get() && (level > 0.001 || flash > 0.002) {
             let a = level + flash * 0.45;
             let pos = (time * 0.6).sin() * 0.43 + 0.5;
-            glow(cr, w * pos, h + 36., w * 0.26, violet, a * 0.132);
+            glow(cr, w * pos, seam(-36.), w * 0.26, violet, a * 0.132);
             let line = LinearGradient::new(0., 0., w, 0.);
             for (offset, c) in [(0., blue), (0.42, violet), (0.74, teal), (1., blue)] {
                 line.add_color_stop_rgba(
@@ -278,8 +282,8 @@ fn draw(s: &State, cr: &Context, w: f64, h: f64) {
             }
             let _ = cr.set_source(&line);
             cr.set_line_width(1.25);
-            cr.move_to(0., h - 0.7);
-            cr.line_to(w, h - 0.7);
+            cr.move_to(0., seam(0.7));
+            cr.line_to(w, seam(0.7));
             let _ = cr.stroke();
         }
         let _ = cr.restore();
@@ -407,4 +411,30 @@ fn draw(s: &State, cr: &Context, w: f64, h: f64) {
         let _ = cr.stroke();
     }
     let _ = cr.restore();
+}
+
+#[test]
+fn activity_line_faces_the_reply() {
+    use gtk4::cairo::{Format, ImageSurface};
+    let state = State::default();
+    state.busy.set(true);
+    state.strength.set(1.);
+    state.line.set(true);
+    state
+        .mark
+        .set(MARKS.iter().position(|&id| id == "none").unwrap());
+    for wash in [false, true] {
+        state.wash.set(wash);
+        for bottom in [false, true] {
+            state.bottom.set(bottom);
+            let mut image = ImageSurface::create(Format::A8, 320, 40).unwrap();
+            draw(&state, &Context::new(&image).unwrap(), 320., 40.);
+            let stride = image.stride() as usize;
+            let data = image.data().unwrap();
+            let top = data[160];
+            let base = data[stride * 39 + 160];
+            assert_eq!(top > base, bottom);
+            assert!(top.max(base) > 128);
+        }
+    }
 }

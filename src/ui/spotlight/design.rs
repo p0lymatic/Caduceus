@@ -256,10 +256,16 @@ fn stylesheet(scope: &str, v: &Look, c: &Palette, enabled: bool) -> String {
 "#
     );
     if v.surface == "liquid" {
+        // "none" cannot be combined with a second shadow. A shadowless
+        // preset keeps its accent border without a glow while generating.
+        let glow = if v.shadow == 0 {
+            String::new()
+        } else {
+            format!("box-shadow:{shadow},0 0 9px alpha({accent},0.18);")
+        };
         css += &format!(
             r#"
-{prefix}.spotlight-generating {{ border-color:alpha({accent},0.65);
-    box-shadow:{shadow},0 0 9px alpha({accent},0.18); }}
+{prefix}.spotlight-generating {{ border-color:alpha({accent},0.65); {glow} }}
 "#
         );
     }
@@ -350,4 +356,15 @@ impl Strip {
             screen_reveal,
         }
     }
+}
+
+#[test]
+fn shadowless_glass_keeps_only_the_accent_border_when_busy() {
+    let mut look = Look::builtin("glass");
+    look.shadow = 0;
+    look.scheme = "dark".into();
+    let css = stylesheet("test", &look, &Palette::new(&look), false);
+    let busy = css.split_once(".spotlight-generating").unwrap().1;
+    assert!(busy.contains("border-color:"));
+    assert!(!busy.contains("box-shadow:"));
 }
