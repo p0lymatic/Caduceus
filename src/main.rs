@@ -1,9 +1,13 @@
+pub mod agents;
 pub mod config;
+pub mod desktop_api;
 pub mod i18n;
 pub mod mcp_overlay;
+pub mod prompts;
 pub mod protocol;
 pub mod screenshot;
 pub mod state;
+mod transcript;
 pub mod ui;
 pub mod ws;
 
@@ -41,10 +45,7 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
     };
 
     let (bubble_bg, bubble_border) = match app_cfg.bubble_style.as_str() {
-        "outlined" => (
-            "transparent".to_string(),
-            "1px solid @borders".to_string(),
-        ),
+        "outlined" => ("transparent".to_string(), "1px solid @borders".to_string()),
         "minimal" => (
             "transparent".to_string(),
             "1px solid transparent".to_string(),
@@ -128,7 +129,8 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
 
 .model-picker-btn {{
     border-radius: 8px;
-    padding: 3px 8px;
+    min-height: 32px;
+    padding: 0 8px;
     font-size: 0.88em;
     opacity: 0.88;
     transition: background-color {anim} ease, opacity {anim} ease;
@@ -136,6 +138,14 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
 
 .model-picker-btn:hover {{
     opacity: 1.0;
+}}
+
+.composer-send-btn {{
+    transition: opacity 160ms ease, background-color 160ms ease, color 160ms ease;
+}}
+
+.composer-send-btn:disabled {{
+    opacity: 0.32;
 }}
 
 .agent-choice-card {{
@@ -174,9 +184,38 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
 }
 
 const BASE_CSS: &str = r#"
+.sidebar-shell {
+    background-color: @window_bg_color;
+    border-right: 1px solid @borders;
+}
+
 .sidebar-status-bar {
     padding: 6px 10px;
     border-top: 1px solid @borders;
+}
+
+.connection-detail {
+    font-size: 0.78em;
+    opacity: 0.72;
+}
+
+.connection-banner {
+    margin: 8px 16px 0 16px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background-color: alpha(@warning_color, 0.12);
+    border: 1px solid alpha(@warning_color, 0.40);
+    transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+.connection-banner-error {
+    background-color: alpha(@error_color, 0.12);
+    border-color: alpha(@error_color, 0.45);
+}
+
+.banner-action {
+    border-radius: 8px;
+    padding: 2px 10px;
 }
 
 .instance-btn {
@@ -200,6 +239,13 @@ const BASE_CSS: &str = r#"
 .status-connecting {
     background-color: @warning_color;
     box-shadow: 0 0 6px alpha(@warning_color, 0.45);
+    animation: status-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes status-pulse {
+    0% { opacity: 1; }
+    50% { opacity: 0.35; }
+    100% { opacity: 1; }
 }
 
 .status-disconnected {
@@ -262,6 +308,64 @@ const BASE_CSS: &str = r#"
     padding: 6px 10px;
 }
 
+.chat-jump-latest {
+    background: @card_bg_color;
+    border: 1px solid @borders;
+    box-shadow: 0 2px 8px alpha(black, 0.13);
+    min-height: 32px;
+    padding: 2px 12px;
+}
+.chat-jump-latest:hover { background: shade(@card_bg_color, 0.94); }
+
+.chat-find-bar {
+    padding: 5px 12px;
+    background: @view_bg_color;
+    border-bottom: 1px solid @borders;
+}
+.markdown-table-scroll {
+    border: 1px solid @borders;
+    border-radius: 8px;
+}
+.markdown-table-cell {
+    padding: 6px 9px;
+    border-right: 1px solid @borders;
+    border-bottom: 1px solid @borders;
+}
+.markdown-table-header {
+    background-color: alpha(@view_fg_color, 0.07);
+    font-weight: bold;
+}
+
+.chat-find-current { background: alpha(@accent_bg_color, 0.18); border-radius: 6px; }
+.chat-outline {
+    background: @view_bg_color;
+    border: 1px solid @borders;
+    border-radius: 12px;
+    box-shadow: 0 4px 12px alpha(black, 0.18);
+    padding: 8px;
+}
+
+.saved-history-preview {
+    background-color: @view_bg_color;
+    border-bottom: 1px solid @borders;
+    padding: 6px 12px 8px;
+}
+.saved-history-row {
+    background-color: @card_bg_color;
+    border-radius: 10px;
+    padding: 8px 10px;
+}
+.saved-history-explanation { color: alpha(@window_fg_color, 0.79); }
+.tool-steps-body {
+    border-top: 1px solid @borders;
+    padding: 5px 7px 7px;
+}
+.tool-detail-title { font-weight: 650; color: @window_fg_color; }
+.tool-copy { padding: 2px 6px; min-height: 23px; }
+.tool-preview { background: alpha(@window_fg_color, 0.045); border-radius: 6px; }
+.tool-preview-text { padding: 5px 7px; }
+.tool-preview-note { color: alpha(@window_fg_color, 0.79); }
+
 .tool-chevron {
     transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
     opacity: 0.7;
@@ -280,6 +384,8 @@ const BASE_CSS: &str = r#"
     font-size: 0.92em;
 }
 
+.tool-status-label { color: alpha(@window_fg_color, 0.82); }
+
 .tool-status-ok {
     color: @success_color;
 }
@@ -295,17 +401,29 @@ const BASE_CSS: &str = r#"
     padding: 10px 14px;
 }
 
+.approval-card.clarification {
+    background-color: alpha(@accent_color, 0.06);
+    border-color: alpha(@accent_color, 0.28);
+}
+
 .composer-box {
     background-color: @card_bg_color;
     border: 1px solid @borders;
     border-radius: 14px;
-    padding: 5px 8px;
+    padding: 4px 6px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
     transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
 .composer-box:focus-within {
     border-color: alpha(@accent_bg_color, 0.65);
-    box-shadow: 0 0 0 2px alpha(@accent_bg_color, 0.16);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 2px alpha(@accent_bg_color, 0.16);
+}
+
+.composer-toolbar .composer-icon-btn {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
 }
 
 .composer-box textview,
@@ -314,11 +432,61 @@ const BASE_CSS: &str = r#"
     background-image: none;
 }
 
+/* Adwaita gives every textview a fat min-height (~58px allocation for a
+   single line), which made the composer input area tower over the
+   placeholder/text line. Pin our composer textview to a true
+   single-line minimum so the input area can shrink to one line and the
+   text + placeholder can sit vertically centered in it. */
+.composer-box textview {
+    min-height: 18px;
+    min-width: 0;
+}
+
+.composer-box scrolledwindow {
+    min-height: 0;
+}
+
+/* GtkScrolledWindow's minimum height is dictated by the vertical
+   scrollbar's theme min-height (~58px in Adwaita), even when the input
+   is a single line and no scrollbar is shown. Let the composer shrink
+   to its real content; the scrollbar still keeps its natural size once
+   the input actually overflows. */
+.composer-box scrolledwindow > scrollbar {
+    min-height: 0;
+    padding-top: 0;
+    padding-bottom: 0;
+    border-top-width: 0;
+    border-bottom-width: 0;
+}
+
+.composer-box scrolledwindow > scrollbar.vertical slider {
+    min-height: 0;
+    margin-top: 0;
+    margin-bottom: 0;
+    border-top-width: 0;
+    border-bottom-width: 0;
+}
+
 .attachment-chip {
-    background-color: @card_bg_color;
-    border: 1px solid @borders;
-    border-radius: 8px;
-    padding: 4px 8px;
+    background-color: alpha(@view_bg_color, 0.55);
+    border: 1px solid alpha(@borders, 0.9);
+    border-radius: 10px;
+    padding: 3px 4px;
+}
+
+.attachment-thumb {
+    border-radius: 6px;
+    border: 1px solid alpha(@borders, 0.8);
+}
+
+.attachment-name {
+    font-size: 0.88em;
+}
+
+.attachment-remove {
+    min-width: 22px;
+    min-height: 22px;
+    padding: 0;
 }
 
 window.transparent-window,
@@ -330,43 +498,231 @@ window.background.transparent-window,
     box-shadow: none;
 }
 
-.spotlight-card {
-    background-color: @window_bg_color;
-    border: 1px solid @borders;
+/* Slash-command popover: keep corners round (the list inside must not
+   paint a square background over the popover's rounded contents). */
+popover.slash-popover > contents {
+    padding: 4px;
     border-radius: 14px;
-    box-shadow: 0 10px 32px rgba(0, 0, 0, 0.40);
-    margin: 12px;
-    transition: box-shadow 220ms ease;
+    background-color: @window_bg_color;
+    transition: opacity 140ms ease;
 }
 
-.spotlight-input-row {
-    padding: 8px 12px;
-}
-
-.spotlight-entry {
+.slash-scroll,
+.slash-scroll > viewport {
     background: transparent;
-    border: none;
+}
+
+.slash-command-list {
+    background: transparent;
+}
+
+.slash-command-list > row {
+    border-radius: 10px;
+    margin: 1px 2px;
+    transition: background-color 120ms ease;
+}
+
+.slash-command-list > row:hover {
+    background-color: alpha(@fg_color, 0.06);
+}
+
+.slash-command-list > row:selected {
+    background-color: alpha(@accent_bg_color, 0.22);
+}
+
+/* Generic popover entrance + row hover motion */
+popover > contents {
+    transition: opacity 140ms ease;
+}
+
+.navigation-sidebar > row {
+    border-radius: 10px;
+    margin: 1px 6px;
+    transition: background-color 160ms ease, box-shadow 160ms ease;
+}
+
+.navigation-sidebar > row:hover:not(:selected) {
+    background-color: alpha(@window_fg_color, 0.055);
+}
+
+.navigation-sidebar > row:selected {
+    background-color: alpha(@accent_bg_color, 0.18);
+    box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.24);
+}
+
+.navigation-sidebar > row:selected .session-title {
+    color: @accent_color;
+}
+
+.session-title {
+    font-weight: 600;
+}
+
+.session-time {
+    font-variant-numeric: tabular-nums;
+    opacity: 0.65;
+}
+
+.session-preview {
+    opacity: 0.62;
+}
+
+.msg-enter {
+    animation: msg-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes msg-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+.empty-state-badge {
+    background-color: alpha(@accent_bg_color, 0.14);
+    border: 1px solid alpha(@accent_bg_color, 0.28);
+    border-radius: 999px;
+    padding: 14px;
+    color: @accent_color;
+}
+
+.empty-state-title {
+    font-size: 1.45em;
+    font-weight: 700;
+}
+
+.empty-state-subtitle {
+    font-size: 0.95em;
+}
+
+.model-picker-btn,
+.instance-btn {
+    transition: background-color 140ms ease;
+}
+
+.desktop-metric { background: alpha(@window_fg_color, 0.045); padding: 14px; border-radius: 10px; }
+.usage-input { background-color: @accent_color; }
+.usage-output { background-color: @success_color; }
+.usage-in-label { color: @accent_color; }
+.usage-out-label { color: @success_color; }
+.desktop-page-body { padding: 14px 24px 24px; }
+.workspace-pane-body { padding: 10px 12px 16px; }
+.workspace-shortcuts { padding: 0 4px; }
+.workspace-shortcut { min-height: 23px; padding: 1px 7px; color: alpha(@window_fg_color, 0.78); }
+.workspace-shortcut:hover, .workspace-shortcut:focus-visible { color: @window_fg_color; }
+.workspace-change-count { background: alpha(@accent_color, 0.13); color: @window_fg_color; border-radius: 6px; padding: 0 4px; }
+
+.desktop-item { padding: 10px 6px; border-bottom: 1px solid alpha(@window_fg_color, 0.075); }
+.desktop-editor { border: 1px solid @borders; border-radius: 9px; }
+.desktop-status { border-top: 1px solid alpha(@window_fg_color, 0.10); padding: 1px 9px; }
+.desktop-status button { min-height: 22px; min-width: 20px; padding: 1px 6px; font-size: 0.85em; font-weight: 400; color: alpha(@window_fg_color,0.72); }
+.desktop-status button:hover { color: @window_fg_color; }
+.desktop-status image { -gtk-icon-size: 14px; }
+
+/* Desktop shell styling is scoped: switching to classic restores its exact
+   original rules, and the composer keeps its own layout in both modes. */
+.hermes-desktop:not(.dark-shell) { background-color: #f9faff; color: #333846; }
+.hermes-desktop .sidebar-shell {
+    background-color: #f2f5fc;
+    border-right: 1px solid alpha(#234574, 0.10);
+}
+.hermes-desktop.dark-shell .sidebar-shell {
+    background-color: mix(@window_bg_color, #131926, 0.36);
+    border-right-color: alpha(white, 0.06);
+}
+.hermes-desktop .chat-header {
+    border-bottom: 1px solid alpha(@accent_color, 0.18);
+}
+.hermes-desktop .chat-header button,
+.hermes-desktop .sidebar-shell headerbar button {
+    color: alpha(@window_fg_color, 0.7);
+    min-height: 26px;
+    min-width: 26px;
+    font-weight: 500;
+}
+.hermes-desktop .chat-header .desktop-title { color: @window_fg_color; }
+.desktop-navigation { padding: 6px 10px 12px; }
+.desktop-navigation button, .session-menu button {
+    min-height: 26px;
+    padding: 3px 10px;
+    border-radius: 6px;
+    font-weight: 500;
+}
+.desktop-navigation image, .session-menu image { opacity: 0.68; margin-right: 4px; }
+.hermes-desktop .navigation-sidebar { padding: 0; background-color: transparent; }
+.hermes-desktop .navigation-sidebar > row {
+    border-radius: 6px;
+    margin: 1px 9px;
+    min-height: 25px;
+    padding: 3px 10px;
+}
+.hermes-desktop .navigation-sidebar > row.section-row,
+.hermes-desktop .navigation-sidebar > row.section-row:hover {
+    background: transparent;
+    padding: 0;
+    margin: 4px 11px 1px;
+}
+.section-row .section-label, .section-row .section-count {
+    color: alpha(@accent_color, 0.9);
+    font-size: 0.79em;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+    padding: 0 5px;
+    min-height: 24px;
+}
+.section-row .section-label image { -gtk-icon-size: 13px; }
+.section-row .group-button { min-width: 24px; min-height: 24px; padding: 0; opacity: 0.66; }
+.section-row .group-button image { -gtk-icon-size: 14px; }
+.section-row .pin-hint { opacity: 0.79; margin: 0 0 7px 24px; }
+.hermes-desktop .session-title { font-weight: 400; font-size: 0.96em; }
+.hermes-desktop .session-title.unread { font-weight: 650; }
+.session-marker { min-width: 6px; min-height: 6px; border-radius: 99px; background-color: alpha(@window_fg_color, 0.23); }
+.session-marker.unread, row:selected .session-marker { background-color: @accent_color; }
+.session-marker.running { background-color: @success_color; }
+.hermes-desktop .navigation-sidebar > row:selected {
+    background-color: alpha(@accent_bg_color, 0.10);
     box-shadow: none;
-    font-size: 1.05em;
 }
-
-.spotlight-status-row {
-    padding: 6px 14px;
-    border-top: 1px solid @borders;
-    opacity: 0.85;
-}
-
-.spotlight-response-area {
-    border-top: 1px solid @borders;
-    padding: 10px 14px;
+.composer-placeholder { color: alpha(@window_fg_color, 0.78); }
+.rail-action { padding: 6px 8px; }
+.rail-action:disabled { opacity: 0.62; }
+.attachment-disclosure { min-height: 20px; padding: 1px 6px; }
+.composer-note { color: @window_fg_color; margin: 3px 8px; }
+.gateway-notice { padding: 8px 12px; border-left: 2px solid alpha(@accent_color, 0.55); background: alpha(@window_fg_color, 0.035); }
+.desktop-navigation button.current-destination { background-color: alpha(@accent_color, 0.14); color: @accent_color; }
+.session-row button.row-actions { padding: 0; min-width: 24px; min-height: 24px; color: alpha(currentColor, 0.7); }
+.hermes-wordmark { color: #154ee7; }
+.dark-shell .hermes-wordmark { color: #80a9ff; }
+.hermes-intro { color: alpha(@window_fg_color, 0.79); font-size: 1.06em; }
+.hermes-desktop .assistant-bubble { background-color: transparent; border: 0; box-shadow: none; padding: 6px 2px; }
+.hermes-desktop .user-bubble {
+    background-color: alpha(@accent_color, 0.025);
+    border: 1px solid alpha(@accent_color, 0.16);
+    border-radius: 6px;
+    box-shadow: none;
 }
 "#;
 
-#[derive(Debug, Parser, Clone)]
-#[command(name = "caduceus", version, about = "Native GTK4 client for Hermes Agent")]
+#[derive(Debug, Parser, Clone, Default)]
+#[command(
+    name = "caduceus",
+    version,
+    about = "Native GTK4 client for Hermes Agent"
+)]
 pub struct Cli {
     #[arg(long)]
     pub daemon: bool,
+
+    /// Open an independent peer window without taking over Spotlight or MCP.
+    #[arg(long)]
+    pub new_window: bool,
+
+    #[arg(long, conflicts_with = "instance")]
+    pub profile: Option<String>,
+
+    #[arg(long)]
+    pub instance: Option<String>,
+
+    #[arg(long)]
+    pub session: Option<String>,
 
     #[arg(long, alias = "toggle-spotlight")]
     pub spotlight: bool,
@@ -380,7 +736,7 @@ fn load_css(app_cfg: &AppearanceConfig) {
         return;
     };
     let provider = gtk4::CssProvider::new();
-    provider.load_from_string(BASE_CSS);
+    provider.load_from_string(&[BASE_CSS, include_str!("ui/spotlight/style.css")].join("\n"));
     gtk4::style_context_add_provider_for_display(
         &display,
         &provider,
@@ -417,9 +773,17 @@ fn main() -> gtk4::glib::ExitCode {
         .with_writer(std::io::stderr)
         .init();
 
+    let peer = initial_cli.new_window
+        || initial_cli.profile.is_some()
+        || initial_cli.instance.is_some()
+        || initial_cli.session.is_some();
+    let mut flags = gio::ApplicationFlags::HANDLES_COMMAND_LINE;
+    if peer {
+        flags |= gio::ApplicationFlags::NON_UNIQUE;
+    }
     let app = adw::Application::builder()
         .application_id(APP_ID)
-        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .flags(flags)
         .build();
 
     let ui_tx_cell: Rc<RefCell<Option<async_channel::Sender<UiCommand>>>> =
@@ -441,13 +805,40 @@ fn main() -> gtk4::glib::ExitCode {
     let overlay_startup = overlay_cell.clone();
 
     app.connect_startup(move |app| {
-        let config = Config::load_or_create();
+        let mut config = Config::load_or_create();
+        config.peer_window = peer;
+        let target = if let Some(name) = &initial_cli.profile {
+            match config.register_profile(name) {
+                Ok(id) => Some(id),
+                Err(err) => {
+                    tracing::error!("{err}");
+                    app.quit();
+                    return;
+                }
+            }
+        } else {
+            initial_cli
+                .instance
+                .clone()
+                .or_else(|| config.hermes.startup_instance_id.clone())
+        };
+        if let Some(id) = target {
+            if let Err(err) = config.select_instance(&id) {
+                tracing::warn!("{err}");
+                if peer {
+                    app.quit();
+                    return;
+                }
+            }
+        }
         load_css(&config.appearance);
 
         let (ui_tx, ui_rx) = async_channel::unbounded::<UiCommand>();
         let (ev_tx, ev_rx) = async_channel::unbounded::<BackendEvent>();
 
-        let app_state = Rc::new(RefCell::new(AppState::new(config.clone())));
+        let mut state = AppState::new(config.clone());
+        state.startup_session = initial_cli.session.clone();
+        let app_state = Rc::new(RefCell::new(state));
 
         let ws_cfg = config.clone();
         let ws_ev_tx = ev_tx.clone();
@@ -462,9 +853,12 @@ fn main() -> gtk4::glib::ExitCode {
                     .expect("failed to build tokio runtime");
                 rt.block_on(async move {
                     let mcp_bind = ws_cfg.overlay.mcp_bind.clone();
-                    tokio::spawn(async move {
-                        mcp_overlay::run_server(mcp_bind, mcp_ev_tx).await;
-                    });
+                    let mcp_auth_token = ws_cfg.overlay.mcp_auth_token.clone();
+                    if !peer {
+                        tokio::spawn(async move {
+                            mcp_overlay::run_server(mcp_bind, mcp_auth_token, mcp_ev_tx).await;
+                        });
+                    }
                     tokio::spawn(async move {
                         ui::icons::ensure_brand_icons_cached(icon_ev_tx).await;
                     });
@@ -507,6 +901,7 @@ fn main() -> gtk4::glib::ExitCode {
             daemon: false,
             spotlight: false,
             debug_ws: false,
+            ..Default::default()
         });
 
         if parsed.daemon {

@@ -1,0 +1,81 @@
+/* Shared geometry for the launcher and its settings preview. Per-preset
+   colours, typography and dimensions are scoped to one card in design.rs. */
+.spotlight-card {
+    margin: 15px 20px 24px;
+    transition: opacity 115ms ease, border-color 190ms ease, box-shadow 210ms ease;
+}
+@keyframes spotlight-fade {
+    from { opacity: 0; transform: translateY(3px); }
+    to { opacity: 1; transform: translateY(0px); }
+}
+@keyframes spotlight-slide {
+    from { opacity: 0; transform: translateY(-9px); }
+    to { opacity: 1; transform: translateY(0px); }
+}
+@keyframes spotlight-spring {
+    from { opacity: 0; transform: translateY(9px) scale(0.963); }
+    68% { opacity: 1; transform: translateY(-1px) scale(1.003); }
+    to { opacity: 1; transform: translateY(0px) scale(1); }
+}
+@keyframes spotlight-out {
+    from { opacity: 1; transform: translateY(0px); }
+    to { opacity: 0; transform: translateY(4px); }
+}
+.spotlight-card.capturing { opacity: 0; }
+.spotlight-card.no-motion, .spotlight-card.no-motion * {
+    animation: none;
+    transition: none;
+}
+.spotlight-card entry.spotlight-entry,
+.spotlight-card entry.spotlight-entry:focus-within,
+.spotlight-card entry.spotlight-entry > text {
+    padding: 0;
+    min-height: 0;
+    margin: 0;
+    border: none;
+    outline: none;
+    box-shadow: none;
+    background: transparent;
+    color: inherit;
+}
+.spotlight-entry placeholder { opacity: 1; }
+.spotlight-card button.flat {
+    color: inherit;
+    transition: background-color 140ms ease, transform 170ms ease, opacity 140ms ease;
+}
+.spotlight-card button.flat:active { transform: scale(0.96); }
+.spotlight-input-row button {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    box-shadow: none;
+}
+.spotlight-input-row button.spotlight-mark {
+    border: 0;
+    color: inherit;
+    background: transparent;
+}
+.spotlight-input-row .spotlight-screen { opacity: 0.72; }
+.spotlight-input-row .spotlight-screen:checked { opacity: 1; }
+.spotlight-screen label { margin-right: 11px; font-size: 13px; font-weight: 550; }
+.spotlight-card .spotlight-send-btn:disabled { opacity: 0.34; }
+.spotlight-status-row {
+    min-height: 28px;
+    font-size: 13px;
+}
+.spotlight-status-row button {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 0;
+    opacity: 0.72;
+}
+.spotlight-status-row button:hover { opacity: 1; }
+.spotlight-status-row label { opacity: 0.76; }
+.spotlight-elapsed { font-variant-numeric: tabular-nums; }
+.spotlight-card .spotlight-assistant { padding: 2px 0; margin: 0; }
+.spotlight-card .spotlight-user-bubble { font-size: 0.96em; }
+.spotlight-swatch { padding: 2px 6px; border-radius: 6px; }
+.spotlight-design-menu .flat { padding: 6px 9px; border-radius: 7px; }
+.spotlight-design-menu shortcut { opacity: 0.6; }
+.spotlight-preview-stage { background: alpha(@window_fg_color, 0.045); }
+.spotlight-preview-stage .spotlight-card { margin: 18px 22px 24px; }

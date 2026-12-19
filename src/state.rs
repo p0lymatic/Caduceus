@@ -2,6 +2,9 @@ use crate::config::Config;
 use std::collections::HashMap;
 use std::time::Instant;
 
+mod tool_lifecycle;
+pub use tool_lifecycle::{FrameOrder, ToolPhase, ToolTurn, ToolUpdate, TurnStamp};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionStatus {
     Disconnected,
@@ -10,8 +13,9 @@ pub enum ConnectionStatus {
     Error(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum AgentStatus {
+    #[default]
     Idle,
     Thinking,
     Tool(String),
@@ -20,7 +24,7 @@ pub enum AgentStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureTarget {
     MainWindow,
-    Spotlight,
+    Spotlight(u64),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -52,8 +56,17 @@ pub struct Attachment {
     pub raw_bytes: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SessionSummary {
+    pub source: String,
+    pub model: String,
+    pub cwd: String,
+    pub pinned: bool,
+    pub unread: bool,
+    pub running: bool,
+    pub archived: bool,
+    pub last_active: f64,
+    pub parent_id: String,
     pub stored_id: String,
     pub title: String,
     pub preview: String,
@@ -65,34 +78,40 @@ pub struct SessionSummary {
 pub enum MessageRole {
     User,
     Assistant,
+    Notice(crate::transcript::Notice),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolStatus {
     Running,
+    /// Progress was lost; a finished or interrupted call is not proven.
+    Unknown,
+    /// The turn ended or a completion/history row arrived, without a verdict.
+    Unverified,
+    /// Only a narrow failure marker from a legacy payload.
+    LegacyError,
+    /// The producer explicitly reported success or failure.
     Done,
     Error,
+}
+
+/// A presentation grouping boundary, not a persisted id or mutation target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ToolRunScope {
+    Live,
+    HistoryAssistant(usize),
+    Unbound,
 }
 
 #[derive(Debug, Clone)]
 pub struct ToolCallItem {
     pub tool_id: String,
+    pub run_scope: ToolRunScope,
     pub name: String,
     pub args_text: String,
     pub result_text: Option<String>,
     pub status: ToolStatus,
     pub duration_s: Option<f64>,
-}
-
-#[derive(Debug, Clone)]
-pub struct ApprovalItem {
-    pub server_rpc_id: Option<String>,
-    pub request_id: String,
-    pub session_id: String,
-    pub command: String,
-    pub description: String,
-    pub tool_name: Option<String>,
-    pub resolved: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -103,19 +122,30 @@ pub struct ChatMessage {
     pub thinking: String,
     pub thinking_duration_s: Option<f64>,
     pub tools: Vec<ToolCallItem>,
-    pub attachments: Vec<Attachment>,
-    pub approvals: Vec<ApprovalItem>,
+    // Mounted messages keep immutable attachment identity across local clones.
+    pub attachments: Vec<std::sync::Arc<Attachment>>,
     pub is_streaming: bool,
 }
 
-#[derive(Debug, Clone)]
-pub struct ProviderOption {
-    pub slug: String,
-    pub name: String,
-    pub models: Vec<String>,
-    pub is_current: bool,
-    pub authenticated: bool,
+#[derive(Clone, Debug, Default)]
+pub enum ModelCatalogue {
+    #[default]
+    Loading,
+    Ready(std::sync::Arc<crate::protocol::model_picker::Catalogue>),
+    Failed,
 }
+
+impl PartialEq for ModelCatalogue {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Loading, Self::Loading) | (Self::Failed, Self::Failed) => true,
+            (Self::Ready(a), Self::Ready(b)) => std::sync::Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ModelCatalogue {}
 
 #[derive(Debug, Clone)]
 pub struct SlashCommand {
@@ -152,8 +182,10 @@ pub enum UiCommand {
         for_spotlight: bool,
     },
     ResumeSession {
+        selection: u64,
         stored_id: String,
         for_spotlight: bool,
+        guard: Option<crate::desktop_api::sessions::ResumeGuard>,
     },
     RenameSession {
         session_id: String,
@@ -171,13 +203,9 @@ pub enum UiCommand {
     },
     Interrupt {
         live_session_id: String,
+        execution_generation: u64,
     },
-    RespondApproval {
-        live_session_id: String,
-        server_rpc_id: Option<String>,
-        request_id: String,
-        allow: bool,
-    },
+    Respond(Box<crate::prompts::Reply>),
     CaptureScreenshot {
         target: CaptureTarget,
         max_width: u32,
@@ -188,17 +216,13 @@ pub enum UiCommand {
     InstallSkill(String),
     ReloadSkills,
     FetchModels,
-    FetchHermesConfig,
-    SetHermesConfig {
-        key: String,
-        value: serde_json::Value,
-    },
     CompressSession {
         live_session_id: String,
     },
     SteerSession {
         live_session_id: String,
         text: String,
+        execution_generation: u64,
     },
     ExecuteSlash {
         live_session_id: Option<String>,
@@ -228,21 +252,50 @@ pub enum UiCommand {
 
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
+    Subagent {
+        session_id: String,
+        kind: String,
+        data: serde_json::Value,
+    },
+    DesktopApi(crate::desktop_api::Api),
+    CanonicalGatewayReady(crate::desktop_api::Api),
     ConnectionChanged(ConnectionStatus),
+    ConnectionNote(String),
+    ManagementError(String),
+    SpotlightStartFailed(String),
     SessionsLoaded(Vec<SessionSummary>),
+    SessionsChanged,
+    SessionInfo {
+        session_id: String,
+        data: serde_json::Value,
+    },
     SessionCreated {
+        owner: Option<crate::desktop_api::Api>,
         live_id: String,
         stored_id: String,
         title: String,
         for_spotlight: bool,
+        execution_generation: u64,
+    },
+    ResumeFailed {
+        selection: u64,
+        for_spotlight: bool,
+        message: String,
     },
     SessionResumed {
+        selection: u64,
+        owner: Option<crate::desktop_api::Api>,
         live_id: String,
         stored_id: String,
         title: String,
         messages: Vec<ChatMessage>,
         running: bool,
         for_spotlight: bool,
+        execution_generation: u64,
+    },
+    ExecutionGeneration {
+        session_id: String,
+        generation: u64,
     },
     SessionTitleUpdated {
         session_id: String,
@@ -253,40 +306,42 @@ pub enum BackendEvent {
     },
     MessageStart {
         session_id: String,
+        turn: TurnStamp,
+        notice: Option<ChatMessage>,
     },
     MessageDelta {
         session_id: String,
+        turn: TurnStamp,
         text: Option<String>,
     },
     ReasoningDelta {
         session_id: String,
+        turn: TurnStamp,
         text: String,
     },
     MessageInterim {
         session_id: String,
+        turn: TurnStamp,
         text: String,
         already_streamed: bool,
     },
+    SessionReplayGap {
+        session_id: String,
+        order: FrameOrder,
+    },
     ToolGenerating {
         session_id: String,
+        turn: TurnStamp,
         name: String,
     },
-    ToolStart {
+    Tool {
         session_id: String,
-        tool_id: String,
-        name: String,
-        args_text: String,
-    },
-    ToolComplete {
-        session_id: String,
-        tool_id: String,
-        name: String,
-        result_text: String,
-        is_error: bool,
-        duration_s: Option<f64>,
+        turn: TurnStamp,
+        update: ToolUpdate,
     },
     StatusUpdate {
         session_id: String,
+        turn: TurnStamp,
         kind: String,
         text: String,
     },
@@ -294,19 +349,25 @@ pub enum BackendEvent {
         session_id: String,
         usage: ContextUsage,
     },
-    ApprovalRequested {
-        session_id: String,
-        approval: ApprovalItem,
+    Request(Box<crate::prompts::Prompt>),
+    AnswerResult {
+        key: crate::prompts::Key,
+        error: Option<String>,
     },
     RequestCancelled {
         session_id: String,
+        generation: Option<u64>,
         request_id: String,
     },
     MessageComplete {
         session_id: String,
+        turn: TurnStamp,
         text: String,
-        status: String,
         error: Option<String>,
+    },
+    PromptRejected {
+        session_id: String,
+        message: String,
     },
     BackendError {
         session_id: Option<String>,
@@ -326,20 +387,9 @@ pub enum BackendEvent {
         name: String,
         ok: bool,
     },
-    HermesConfigLoaded(serde_json::Value),
-    HermesConfigSaved {
-        key: String,
-        ok: bool,
-        message: String,
-    },
-    ModelsLoaded {
-        current_model: String,
-        models: Vec<String>,
-    },
-    ProvidersLoaded {
-        current_provider: String,
-        current_model: String,
-        providers: Vec<ProviderOption>,
+    ModelCatalogue {
+        owner: Option<crate::desktop_api::Api>,
+        state: ModelCatalogue,
     },
     CommandsCatalogLoaded(Vec<SlashCommand>),
     SlashOutput {
@@ -367,12 +417,32 @@ pub enum BackendEvent {
     ClearPointer,
 }
 
+#[derive(Clone, Debug)]
+pub struct SavedIdentity {
+    pub instance: String,
+    pub owner: crate::desktop_api::saved_history::Owner,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamLoss {
+    Subscription,
+    Connection,
+}
+
 #[derive(Debug, Default)]
 pub struct SessionState {
+    pub prompts: Vec<crate::prompts::Prompt>,
+    pub info: serde_json::Value,
     pub live_id: String,
     pub stored_id: String,
     pub title: String,
+    pub execution_generation: u64,
+    pub saved_identity: Option<SavedIdentity>,
+    pub model_connection: Option<crate::desktop_api::model_picker::ConnectionProof>,
+    pub stream_loss: Option<StreamLoss>,
     pub messages: Vec<ChatMessage>,
+    pub tool_turn: ToolTurn,
+    pub start_ids: std::collections::VecDeque<String>,
     pub agent_status: AgentStatus,
     pub is_generating: bool,
     pub context_usage: ContextUsage,
@@ -380,54 +450,100 @@ pub struct SessionState {
     pub last_turn_duration_s: Option<f64>,
 }
 
-impl Default for AgentStatus {
-    fn default() -> Self {
-        Self::Idle
-    }
-}
-
 pub struct AppState {
     pub config: Config,
+    pub rosters: HashMap<String, crate::agents::Roster>,
+    pub desktop_api: Option<crate::desktop_api::Api>,
     pub connection: ConnectionStatus,
+    pub connection_note: String,
     pub sessions: Vec<SessionSummary>,
     pub live_sessions: HashMap<String, SessionState>,
     pub main_session_id: Option<String>,
     pub spotlight_session_id: Option<String>,
     pub skills: Vec<SkillCategory>,
     pub skill_search_results: Vec<SkillSearchHit>,
-    pub hermes_remote_config: serde_json::Value,
+    pub(crate) hermes_settings: crate::desktop_api::settings::Settings,
     pub current_model: String,
-    pub available_models: Vec<String>,
+    pub model_catalogue: ModelCatalogue,
     pub current_provider: String,
-    pub available_providers: Vec<ProviderOption>,
     pub slash_commands: Vec<SlashCommand>,
     pub mcp_servers: Vec<McpServerRow>,
     pub plugins: Vec<PluginRow>,
-    pub pending_main_user_msg: Option<ChatMessage>,
+    pub pending_spotlight_user_msg: Option<ChatMessage>,
+    pub auto_resume_attempted: bool,
+    pub startup_session: Option<String>,
     pub agent_tools: Vec<(String, Vec<String>)>,
 }
 
 impl AppState {
+    /// The connection-wide catalogue can describe a draft's default. It
+    /// doesn't say what a different or already-open chat is actually using.
+    pub fn model_for(&self, session: Option<&str>) -> (&str, &str) {
+        use crate::protocol::model_picker::safe_id;
+        match session {
+            None => (&self.current_provider, &self.current_model),
+            Some(id) => {
+                let info = self.live_sessions.get(id).map(|s| &s.info);
+                let field = |key| {
+                    info.and_then(|v| v[key].as_str())
+                        .filter(|s| safe_id(s))
+                        .unwrap_or_default()
+                };
+                (field("provider"), field("model"))
+            }
+        }
+    }
+
+    pub fn chat_model(&self) -> (&str, &str) {
+        self.model_for(self.main_session_id.as_deref())
+    }
+
     pub fn new(config: Config) -> Self {
         Self {
             config,
+            rosters: HashMap::new(),
+            desktop_api: None,
             connection: ConnectionStatus::Disconnected,
+            connection_note: String::new(),
             sessions: Vec::new(),
             live_sessions: HashMap::new(),
             main_session_id: None,
             spotlight_session_id: None,
             skills: Vec::new(),
             skill_search_results: Vec::new(),
-            hermes_remote_config: serde_json::Value::Null,
+            hermes_settings: Default::default(),
             current_model: String::new(),
-            available_models: Vec::new(),
+            model_catalogue: ModelCatalogue::Loading,
             current_provider: String::new(),
-            available_providers: Vec::new(),
             slash_commands: Vec::new(),
             mcp_servers: Vec::new(),
             plugins: Vec::new(),
-            pending_main_user_msg: None,
+            pending_spotlight_user_msg: None,
+            auto_resume_attempted: false,
+            startup_session: None,
             agent_tools: Vec::new(),
         }
+    }
+}
+
+impl ChatMessage {
+    pub fn plain(id: String, role: MessageRole, text: String) -> Self {
+        Self {
+            id,
+            role,
+            text,
+            thinking: String::new(),
+            thinking_duration_s: None,
+            tools: Vec::new(),
+            attachments: Vec::new(),
+            is_streaming: false,
+        }
+    }
+    pub fn saved_row(&self) -> Option<u64> {
+        self.id
+            .strip_prefix("message-")?
+            .parse()
+            .ok()
+            .filter(|n| *n > 0)
     }
 }

@@ -91,10 +91,12 @@ pub async fn run_openclaw_backend(
     let session_key = "main".to_string();
     let _ = ev_tx
         .send(BackendEvent::SessionCreated {
+            owner: None,
             live_id: session_key.clone(),
             stored_id: session_key.clone(),
             title: instance.name.clone(),
             for_spotlight: false,
+            execution_generation: 0,
         })
         .await;
 
@@ -119,6 +121,7 @@ pub async fn run_openclaw_backend(
                                     if let Some(delta) = payload.get("delta").or_else(|| payload.get("text")).and_then(|v| v.as_str()) {
                                         let _ = ev_tx.send(BackendEvent::MessageDelta {
                                             session_id: session_key.clone(),
+                                            turn: Default::default(),
                                             text: Some(delta.to_string()),
                                         }).await;
                                     }
@@ -127,14 +130,16 @@ pub async fn run_openclaw_backend(
                                         let _ = ev_tx.send(BackendEvent::MessageComplete {
                                             session_id: session_key.clone(),
                                             text: final_text,
-                                            status: "complete".to_string(),
+                                            turn: Default::default(),
                                             error: None,
                                         }).await;
                                     } else if state_str == "error" {
                                         let err = payload.get("errorMessage").and_then(|v| v.as_str()).unwrap_or("OpenClaw error").to_string();
-                                        let _ = ev_tx.send(BackendEvent::BackendError {
-                                            session_id: Some(session_key.clone()),
-                                            message: err,
+                                        let _ = ev_tx.send(BackendEvent::MessageComplete {
+                                            session_id: session_key.clone(),
+                                            turn: Default::default(),
+                                            text: String::new(),
+                                            error: Some(err),
                                         }).await;
                                     }
                                 }
@@ -150,7 +155,7 @@ pub async fn run_openclaw_backend(
                 match cmd_res {
                     Ok(UiCommand::Reconnect(cfg)) => return Some(cfg),
                     Ok(UiCommand::SubmitPrompt { text, .. }) => {
-                        let _ = ev_tx.send(BackendEvent::MessageStart { session_id: session_key.clone() }).await;
+                        let _ = ev_tx.send(BackendEvent::MessageStart { turn: Default::default(), notice: None, session_id: session_key.clone() }).await;
                         let req = json!({
                             "type": "req",
                             "id": next_oc_id(),

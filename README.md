@@ -21,6 +21,8 @@ No Electron, no X11 workarounds, and no simulated mouse or keyboard input. Caduc
 - **Get to a prompt quickly:** open Spotlight from a keyboard shortcut, send a prompt, attach a desktop screenshot, and move the conversation into the main window when you need more room.
 - **Connect the way you work:** use Hermes Agent or OpenClaw over WebSocket, or launch a local ACP-compatible agent.
 - **Manage your agent setup:** choose providers and models, use slash commands, and manage skills, tools, and plugins supported by the connected agent.
+- **Use native Hermes Desktop workflows:** discover and download chat artifacts, configure capabilities, explore the star map, and inspect workspace files or Git diffs without leaving GTK.
+- **Dictate and listen:** optionally record with PipeWire, transcribe through Hermes, and review the result before inserting it into the draft. Replies can be synthesized and played in GTK.
 - **Point things out on screen:** let an agent highlight a screen location through Caduceus's built-in MCP overlay. Screen capture uses the desktop portal.
 - **Make it yours:** follow the system GTK theme, choose appearance options in Settings, or add custom styles in `~/.config/caduceus/style.css`.
 
@@ -30,7 +32,7 @@ No Electron, no X11 workarounds, and no simulated mouse or keyboard input. Caduc
 - Rust toolchain with Cargo
 - A running Hermes Agent or OpenClaw WebSocket gateway, or a local ACP-compatible agent
 
-The app is designed for GNOME on Wayland. The screenshot feature relies on the desktop screenshot portal.
+The app is designed for GNOME on Wayland. The screenshot feature relies on the desktop screenshot portal. Voice capture needs PipeWire's `pw-record`; playback needs a GTK media backend. For the scope of the native port and test commands, see [Hermes Desktop → GTK](docs/hermes-desktop-port.md).
 
 ### Install build dependencies
 
@@ -52,7 +54,7 @@ Make sure your distribution's GTK and libadwaita development packages meet the m
 ## Build and run
 
 ```bash
-git clone https://github.com/p0lymatic/Caduceus.git
+git clone --branch overhaul https://github.com/p0lymatic/Caduceus.git
 cd Caduceus
 cargo build --release
 ./target/release/caduceus
@@ -105,9 +107,28 @@ auth_token = ""
 
 For remote gateways, use the gateway's reachable WebSocket URL and configure its token if required. OpenClaw and ACP connections can be configured from the app's connection settings.
 
+When Caduceus connects to Hermes, it loads the active profile into **Settings → Hermes**. Use the refresh button to pick up changes made elsewhere. If a refresh fails, the last loaded values remain visible and read-only until you retry. Editing the provider or model reveals **Save provider and model**. This changes the default for new chats and leaves running chats alone.
+
+## Keyboard shortcuts
+
+In the main window (Desktop or Classic), press **F1** or choose **Keyboard
+shortcuts** from the **Ctrl+K** command palette. The guide shows which keys
+work in the window, the sidebar, the chat search and the message editor.
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+K` | Open the command palette |
+| `Ctrl+P` | Switch to a chat from the current Hermes profile’s already loaded list |
+| `Ctrl+F` | Find text in the open chat’s already loaded messages |
+| `F1` | Open the keyboard shortcuts guide |
+
+Search and quick switching search locally. Selecting a chat can load it if it is not already open or cached.
+
 ## Spotlight
 
 Spotlight is a compact prompt window that can be toggled with `caduceus --spotlight` (also available as `caduceus --toggle-spotlight`). In GNOME, assign that command to **Ctrl+Space** under **Settings → Keyboard → Custom Shortcuts**.
+
+To open Spotlight higher, set **Settings → Connection → Spotlight → Raise window on open**. Try 120 logical pixels, then close and reopen Spotlight. The setting is shared across designs and ranges from 0 (normal placement) to 320. Wayland compositors control window placement, so the offset works best when new windows are centered. Caduceus limits the offset on small screens.
 
 | Shortcut | Action |
 | --- | --- |
@@ -116,6 +137,8 @@ Spotlight is a compact prompt window that can be toggled with `caduceus --spotli
 | `Ctrl+S` | Toggle screenshot attachment |
 | `Ctrl+L` | Start a fresh Spotlight conversation |
 | `Ctrl+O` | Open the conversation in the main window |
+| `Ctrl+,` | Open the presets and design editor menu |
+| `Alt+1`…`Alt+7` | Switch to a built-in design |
 
 ## Run in the background
 
@@ -160,7 +183,15 @@ mcp_servers:
     url: http://127.0.0.1:9741/mcp
 ```
 
-To access the server from another machine, change `[overlay].mcp_bind` in Caduceus's config to a reachable interface, then use that host in the MCP URL. Only expose it on a network you trust.
+To access the server from another machine, change `[overlay].mcp_bind` in Caduceus's config to a reachable interface and set a non-empty `[overlay].mcp_auth_token`. Requests must then include `Authorization: Bearer <token>`; Caduceus refuses to bind to a non-loopback address without a token. Only expose it on a network you trust.
+
+```toml
+[overlay]
+mcp_bind = "0.0.0.0:9741"
+mcp_auth_token = "choose-a-long-random-token"
+```
+
+Caduceus stores `config.toml` with owner-only permissions (`0600`) and writes it atomically.
 
 For desktop control, connect your own `cua-driver` MCP server to the agent; Caduceus does not emulate mouse or keyboard input.
 

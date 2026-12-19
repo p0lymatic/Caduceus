@@ -38,15 +38,34 @@ fn custom_skill_path(category: &str, name: &str) -> PathBuf {
     let safe_cat: String = category
         .trim()
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     let safe_name: String = name
         .trim()
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
-    let cat = if safe_cat.is_empty() { "custom".to_string() } else { safe_cat };
-    hermes_skills_dir().join(cat).join(safe_name).join("SKILL.md")
+    let cat = if safe_cat.is_empty() {
+        "custom".to_string()
+    } else {
+        safe_cat
+    };
+    hermes_skills_dir()
+        .join(cat)
+        .join(safe_name)
+        .join("SKILL.md")
 }
 
 pub fn open_skills_manager(
@@ -132,7 +151,9 @@ pub fn open_skills_manager(
                     .build();
                 for sk in cat.skills {
                     let row = adw::ActionRow::builder().title(&sk).build();
-                    row.add_prefix(&gtk4::Image::from_icon_name("accessories-dictionary-symbolic"));
+                    row.add_prefix(&gtk4::Image::from_icon_name(
+                        "accessories-dictionary-symbolic",
+                    ));
                     let skill_dir = hermes_skills_dir().join(&cat.category).join(&sk);
                     if skill_dir.exists() {
                         let del_btn = gtk4::Button::builder()

@@ -1,5 +1,6 @@
 use crate::apply_appearance_css;
 use crate::config::{normalize_ws_url, AgentKind};
+use crate::i18n::{resolve_lang, tr};
 use crate::state::{AppState, UiCommand};
 use crate::ui::icons::agent_icon;
 use gtk4::prelude::*;
@@ -37,6 +38,7 @@ pub fn build_welcome_view(
     ui_tx: async_channel::Sender<UiCommand>,
     on_done: Rc<dyn Fn()>,
 ) -> WelcomeView {
+    let lang = resolve_lang(&state.borrow().config.language);
     let toolbar = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
     header.set_show_title(true);
@@ -78,7 +80,7 @@ pub fn build_welcome_view(
 
     slide1.append(
         &gtk4::Label::builder()
-            .label("Выбор агента")
+            .label(tr(lang, "agent_select"))
             .css_classes(["title-1"])
             .build(),
     );
@@ -131,7 +133,7 @@ pub fn build_welcome_view(
     slide1.append(&cards_box);
 
     let next1 = gtk4::Button::builder()
-        .label("Далее")
+        .label(tr(lang, "next"))
         .halign(gtk4::Align::Center)
         .css_classes(["suggested-action", "pill"])
         .build();
@@ -153,25 +155,25 @@ pub fn build_welcome_view(
 
     slide2.append(
         &gtk4::Label::builder()
-            .label("Подключение")
+            .label(tr(lang, "connection"))
             .css_classes(["title-1"])
             .build(),
     );
 
     let group2 = adw::PreferencesGroup::new();
     let url_row = adw::EntryRow::builder()
-        .title("URL сервера")
+        .title(tr(lang, "ws_url"))
         .text("ws://127.0.0.1:9119/api/ws")
         .build();
     let tok_row = adw::PasswordEntryRow::builder()
-        .title("Токен авторизации")
+        .title(tr(lang, "auth_token"))
         .build();
     let acp_cmd_row = adw::EntryRow::builder()
-        .title("Команда ACP")
+        .title(tr(lang, "acp_command"))
         .visible(false)
         .build();
     let acp_args_row = adw::EntryRow::builder()
-        .title("Аргументы ACP")
+        .title(tr(lang, "acp_args"))
         .visible(false)
         .build();
     group2.add(&url_row);
@@ -186,11 +188,11 @@ pub fn build_welcome_view(
         .halign(gtk4::Align::Center)
         .build();
     let back2 = gtk4::Button::builder()
-        .label("Назад")
+        .label(tr(lang, "back"))
         .css_classes(["pill"])
         .build();
     let next2 = gtk4::Button::builder()
-        .label("Далее")
+        .label(tr(lang, "next"))
         .css_classes(["suggested-action", "pill"])
         .build();
     nav2.append(&back2);
@@ -213,40 +215,46 @@ pub fn build_welcome_view(
 
     slide3.append(
         &gtk4::Label::builder()
-            .label("Оформление")
+            .label(tr(lang, "appearance_step"))
             .css_classes(["title-1"])
             .build(),
     );
 
     let group3 = adw::PreferencesGroup::new();
     let accents = ["system", "amber", "blue", "green", "purple", "rose", "teal"];
-    let accent_model = gtk4::StringList::new(&[
-        "Системный",
-        "Янтарный",
-        "Синий",
-        "Зелёный",
-        "Фиолетовый",
-        "Розовый",
-        "Бирюзовый",
-    ]);
+    let accent_labels = [
+        tr(lang, "accent_system"),
+        tr(lang, "accent_amber"),
+        tr(lang, "accent_blue"),
+        tr(lang, "accent_green"),
+        tr(lang, "accent_purple"),
+        tr(lang, "accent_rose"),
+        tr(lang, "accent_teal"),
+    ];
+    let accent_model = gtk4::StringList::new(&accent_labels);
     let accent_row = adw::ComboRow::builder()
-        .title("Акцентный цвет")
+        .title(tr(lang, "accent_color"))
         .model(&accent_model)
         .build();
 
     let styles = ["filled", "outlined", "minimal"];
-    let style_model = gtk4::StringList::new(&["Карточка", "Контур", "Минимальный"]);
+    let bubble_labels = [
+        tr(lang, "bubble_filled"),
+        tr(lang, "bubble_outlined"),
+        tr(lang, "bubble_minimal"),
+    ];
+    let style_model = gtk4::StringList::new(&bubble_labels);
     let style_row = adw::ComboRow::builder()
-        .title("Стиль сообщений")
+        .title(tr(lang, "bubble_style"))
         .model(&style_model)
         .build();
 
     let font_row = adw::SpinRow::with_range(11.0, 22.0, 1.0);
-    font_row.set_title("Размер шрифта");
+    font_row.set_title(tr(lang, "font_size"));
     font_row.set_value(state.borrow().config.appearance.font_size as f64);
 
     let anim_row = adw::SwitchRow::builder()
-        .title("Анимации")
+        .title(tr(lang, "animations"))
         .active(state.borrow().config.appearance.animations_enabled)
         .build();
 
@@ -262,11 +270,11 @@ pub fn build_welcome_view(
         .halign(gtk4::Align::Center)
         .build();
     let back3 = gtk4::Button::builder()
-        .label("Назад")
+        .label(tr(lang, "back"))
         .css_classes(["pill"])
         .build();
     let finish_btn = gtk4::Button::builder()
-        .label("Начать работу")
+        .label(tr(lang, "start_working"))
         .css_classes(["suggested-action", "pill"])
         .build();
     nav3.append(&back3);
@@ -364,7 +372,13 @@ pub fn build_welcome_view(
             let active_id = st.config.hermes.active_instance_id.clone();
             let mut synced_url = None;
             let mut synced_tok = None;
-            if let Some(inst) = st.config.hermes.instances.iter_mut().find(|i| i.id == active_id) {
+            if let Some(inst) = st
+                .config
+                .hermes
+                .instances
+                .iter_mut()
+                .find(|i| i.id == active_id)
+            {
                 inst.kind = kind;
                 if kind == AgentKind::Acp {
                     inst.acp_command = acp_cmd_row.text().trim().to_string();

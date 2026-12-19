@@ -1,3 +1,32 @@
+#[cfg(test)]
+mod attachment_chip_tests;
+mod attachment_clear;
+mod attachment_ingress;
+mod chat_find;
+mod close_drafts;
+mod code_wrap;
+mod composer_focus;
+#[cfg(test)]
+mod composer_tests;
+mod copy_feedback;
+mod first_submit;
+mod inline_image;
+mod inspector;
+mod latest_scroll;
+mod loaded_start;
+mod message_actions;
+mod model_picker;
+mod quick_switch;
+mod saved_history;
+mod session_menu;
+mod shortcuts;
+mod sidebar;
+#[cfg(test)]
+mod steps_tests;
+#[cfg(test)]
+mod tool_tests;
+pub(super) mod workspace;
+use super::desktop;
 use crate::config::{normalize_ws_url, AgentKind, HermesInstance};
 use crate::i18n::{resolve_lang, tr};
 use crate::state::{
@@ -10,7 +39,11 @@ use crate::ui::preferences;
 use crate::ui::skills;
 use crate::ui::tools;
 use crate::ui::welcome;
-use crate::ui::widgets::{build_thinking_card, build_tool_card};
+use crate::ui::widgets::{
+    attachment_thumbnail, build_thinking_card_with_label, collapse_focused_tool,
+    new_expanded_cards, tool_fingerprint, tool_signature, ExpandedCards, StepDisclosures,
+    ToolFocus, ToolSteps,
+};
 use base64::Engine;
 use chrono::{DateTime, Local, TimeZone};
 use gtk4::gdk;
@@ -20,6 +53,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -28,17 +62,172 @@ pub struct MainWindow {
     inner: Rc<MainWindowInner>,
 }
 
+// A sheet can finish closing inside libadwaita's breakpoint allocation when
+// the parent crosses the narrow/wide threshold. Its host drops the last
+// reference there. Keep the dialog (and its breakpoint bin) through that
+// allocation, without delaying focus restoration or retaining the dialog.
+fn defer_dialog_release(dialog: &adw::Dialog) {
+    dialog.connect_unmap(|dialog| {
+        let hold = dialog.clone();
+        glib::idle_add_local_once(move || drop(hold));
+    });
+}
+
+#[cfg(test)]
+impl MainWindow {
+    async fn restore_wide_window(&self) {
+        self.window.set_default_size(1100, 740);
+        self.retranslate();
+        // Let the wide breakpoint reopen the sidebar. Forcing it open on the
+        // old, narrow view would race the compositor with a drawer animation.
+        for _ in 0..100 {
+            if self.window.width() >= 1050
+                && self.inner.root_stack.is_mapped()
+                && !self.inner.shell.is_collapsed()
+                && self.inner.shell.shows_sidebar()
+            {
+                return;
+            }
+            glib::timeout_future(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("the expanded sidebar did not return after resizing");
+    }
+
+    // Attachment and dialog shortcuts can install other key controllers first.
+    fn chat_keys(&self) -> gtk4::EventControllerKey {
+        let controllers = self.window.observe_controllers();
+        (0..controllers.n_items())
+            .filter_map(|i| {
+                controllers
+                    .item(i)
+                    .and_downcast::<gtk4::EventControllerKey>()
+            })
+            .find(|keys| keys.name().as_deref() == Some("main-chat-keys"))
+            .expect("main chat key controller")
+    }
+}
+
+#[derive(Default)]
+struct Draft {
+    text: String,
+    cursor: i32,
+    attachments: Vec<Attachment>,
+}
+
+use crate::desktop_api::first_submit::DraftOwner;
+
+type DraftKey = (DraftOwner, Option<String>);
+
+fn attachment_chip_labels(name: &str, lang: crate::i18n::ResolvedLang) -> (&str, String) {
+    // The local picker already stores a basename. Keep presentation
+    // path-free even if an attachment has a path-shaped display name.
+    let basename = std::path::Path::new(name)
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or_else(|| lang.t("Файл", "File", "Datei"));
+    let action = lang.t("Убрать вложение", "Remove attachment", "Anhang entfernen");
+    (basename, format!("{action}: {basename}"))
+}
+
+fn composer_link_hint(
+    lang: crate::i18n::ResolvedLang,
+    status: &ConnectionStatus,
+    has_draft: bool,
+) -> Option<&'static str> {
+    match (status, has_draft) {
+        (ConnectionStatus::Connected, _) => None,
+        (ConnectionStatus::Connecting, true) => Some(lang.t(
+            "Подключаемся. Черновик остаётся здесь.",
+            "Connecting. Your draft stays here.",
+            "Verbindung wird aufgebaut. Dein Entwurf bleibt hier.",
+        )),
+        (ConnectionStatus::Disconnected | ConnectionStatus::Error(_), true) => Some(lang.t(
+            "Нет соединения. Черновик остаётся здесь.",
+            "Offline. Your draft stays here.",
+            "Keine Verbindung. Dein Entwurf bleibt hier.",
+        )),
+        (ConnectionStatus::Connecting, false) => Some(tr(lang, "connecting")),
+        (ConnectionStatus::Disconnected | ConnectionStatus::Error(_), false) => {
+            Some(tr(lang, "no_connection"))
+        }
+    }
+}
+
+fn draft_key_for(st: &AppState) -> DraftKey {
+    let stored = st
+        .main_session_id
+        .as_ref()
+        .and_then(|id| st.live_sessions.get(id))
+        .map(|session| session.stored_id.clone());
+    (DraftOwner::from_config(&st.config), stored)
+}
+
 struct MainWindowInner {
+    history_serial: std::cell::Cell<u64>,
+    opening_serial: std::cell::Cell<u64>,
+    opening: std::cell::Cell<Option<u64>>,
+    opening_guard: RefCell<Option<crate::desktop_api::sessions::ResumeGuard>>,
+    quick_switch: quick_switch::Switch,
+    opening_banner: adw::Banner,
+    saved_history: saved_history::Strip,
+    first_submit: first_submit::FirstSubmit,
+    model_picker: model_picker::Picker,
+    chat_find: chat_find::Find,
+    chat_outline: chat_find::outline::Outline,
+    code_wrap: code_wrap::Wraps,
+    inline_image: inline_image::Viewer,
+    draft_key: RefCell<Option<DraftKey>>,
+    draft_serial: std::cell::Cell<u64>,
+    attachment_feedback: glib::WeakRef<adw::Toast>,
+    copy_feedback: glib::WeakRef<adw::Toast>,
+    draft_reuse: message_actions::DraftReuse,
+    drafts: RefCell<HashMap<DraftKey, Draft>>,
+    close_drafts: close_drafts::Guard,
     state: Rc<RefCell<AppState>>,
     ui_tx: async_channel::Sender<UiCommand>,
     root_stack: gtk4::Stack,
+    notices: adw::ToastOverlay,
     welcome_view: welcome::WelcomeView,
-    split_view: adw::NavigationSplitView,
+    shell: adw::OverlaySplitView,
+    page_stack: gtk4::Stack,
+    chat_split: adw::OverlaySplitView,
+    inspector: inspector::Inspector,
+    workspace_shortcuts: workspace::Strip,
+    workspace_pane: RefCell<Option<workspace::Scope>>,
+    workspace_dialogs: RefCell<Vec<(workspace::Scope, glib::WeakRef<adw::Dialog>)>>,
+    inspector_btn: gtk4::Button,
+    desktop_title: gtk4::Button,
+    desktop_title_text: gtk4::Label,
+    desktop_prefs: gtk4::Button,
+    header_shortcuts: gtk4::Box,
+    header_more: gtk4::MenuButton,
+    header_items: Vec<(gtk4::Button, gtk4::Button)>,
+    desktop_hide: gtk4::Button,
+    desktop_search: gtk4::Button,
+    classic_status: gtk4::Box,
+    profiles_btn: gtk4::Button,
+    artifacts_btn: gtk4::Button,
+    status: desktop::StatusBar,
+    desktop_nav: gtk4::Box,
+    destination_route: std::cell::Cell<Option<desktop::Route>>,
+    nav_entries: RefCell<Vec<(desktop::Route, gtk4::Button)>>,
     session_list: gtk4::ListBox,
     search_entry: gtk4::SearchEntry,
     status_dot: gtk4::Box,
     status_icon_slot: gtk4::Box,
     status_host_lbl: gtk4::Label,
+    status_detail_lbl: gtk4::Label,
+    instance_btn: gtk4::Button,
+    prefs_btn: gtk4::Button,
+    new_session_btn: gtk4::Button,
+    skills_btn: gtk4::Button,
+    tools_btn: gtk4::Button,
+    search_toggle_btn: gtk4::ToggleButton,
+    toggle_sidebar_btn: gtk4::Button,
+    banner_btn: gtk4::Button,
+    add_menu_btn: gtk4::Button,
+    connection_banner: gtk4::Revealer,
+    connection_banner_lbl: gtk4::Label,
     chat_title_lbl: gtk4::Label,
     agent_activity_box: gtk4::Box,
     agent_spinner: gtk4::Spinner,
@@ -46,8 +235,13 @@ struct MainWindowInner {
     messages_box: gtk4::Box,
     messages_clamp: adw::Clamp,
     messages_scroll: gtk4::ScrolledWindow,
-    auto_scroll: RefCell<bool>,
-    attachments_strip: gtk4::Box,
+    latest_scroll: latest_scroll::Scroll,
+    attachments_strip: gtk4::FlowBox,
+    attachment_notice: gtk4::Label,
+    attachment_disclosure: gtk4::Button,
+    attachment_clear: attachment_clear::Clear,
+    attachments_expanded: std::cell::Cell<bool>,
+    attachments_scroll: gtk4::ScrolledWindow,
     pending_attachments: RefCell<Vec<Attachment>>,
     input_scroll: gtk4::ScrolledWindow,
     input_view: gtk4::TextView,
@@ -56,10 +250,24 @@ struct MainWindowInner {
     model_lbl: gtk4::Label,
     turn_timer_lbl: gtk4::Label,
     context_ring: gtk4::DrawingArea,
+    context_btn: gtk4::Button,
     send_btn: gtk4::Button,
+    stop_btn: gtk4::Button,
+    known_msg_keys: RefCell<HashSet<String>>,
     last_rendered_session: RefCell<Option<String>>,
     streaming_body_box: RefCell<Option<gtk4::Box>>,
+    streaming_thinking_label: RefCell<Option<gtk4::Label>>,
+    stream_render_at: RefCell<Option<std::time::Instant>>,
     timer_source: RefCell<Option<glib::SourceId>>,
+    slash_popover: RefCell<Option<gtk4::Popover>>,
+    slash_list: RefCell<Option<gtk4::ListBox>>,
+    expanded_cards: ExpandedCards,
+    step_disclosures: StepDisclosures,
+    prompts: super::prompts::Cards,
+    last_chat_sig: RefCell<String>,
+    last_sessions_sig: RefCell<String>,
+    context_anim_pct: RefCell<f64>,
+    context_anim_source: RefCell<Option<glib::SourceId>>,
 }
 
 impl MainWindow {
@@ -71,16 +279,17 @@ impl MainWindow {
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Caduceus")
+            .width_request(410)
+            .height_request(380)
             .default_width(1100)
             .default_height(740)
             .build();
-
-        let split_view = adw::NavigationSplitView::new();
 
         // ── Sidebar ──────────────────────────────────────────────────────────
         let sidebar_toolbar = adw::ToolbarView::new();
         let sidebar_header = adw::HeaderBar::new();
         sidebar_header.set_show_title(false);
+        sidebar_header.set_show_end_title_buttons(false);
 
         let lang = resolve_lang(&state.borrow().config.language);
 
@@ -100,6 +309,10 @@ impl MainWindow {
             .icon_name("system-search-symbolic")
             .tooltip_text(tr(lang, "search"))
             .build();
+        let desktop_hide = gtk4::Button::from_icon_name("sidebar-show-symbolic");
+        let desktop_search = gtk4::Button::from_icon_name("system-search-symbolic");
+        sidebar_header.pack_start(&desktop_hide);
+        sidebar_header.pack_start(&desktop_search);
         sidebar_header.pack_start(&new_session_btn);
         sidebar_header.pack_end(&search_toggle_btn);
         sidebar_header.pack_end(&tools_btn);
@@ -109,7 +322,7 @@ impl MainWindow {
         let sidebar_vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
 
         let search_entry = gtk4::SearchEntry::builder()
-            .placeholder_text("Поиск...")
+            .placeholder_text(tr(lang, "search_placeholder"))
             .hexpand(true)
             .build();
         let search_bar = gtk4::SearchBar::builder()
@@ -123,6 +336,13 @@ impl MainWindow {
             .sync_create()
             .build();
         sidebar_vbox.append(&search_bar);
+
+        let desktop_nav = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(2)
+            .css_classes(["desktop-navigation"])
+            .build();
+        sidebar_vbox.append(&desktop_nav);
 
         let session_list = gtk4::ListBox::builder()
             .selection_mode(gtk4::SelectionMode::Single)
@@ -155,9 +375,22 @@ impl MainWindow {
         let status_host_lbl = gtk4::Label::builder()
             .label(&active_inst.name)
             .xalign(0.0)
-            .hexpand(true)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
+        let status_detail_lbl = gtk4::Label::builder()
+            .label("")
+            .xalign(0.0)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .css_classes(["dim-label", "connection-detail"])
+            .build();
+        let status_text_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(0)
+            .hexpand(true)
+            .valign(gtk4::Align::Center)
+            .build();
+        status_text_box.append(&status_host_lbl);
+        status_text_box.append(&status_detail_lbl);
         let instance_chevron = gtk4::Image::from_icon_name("pan-down-symbolic");
         let instance_btn_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -165,13 +398,13 @@ impl MainWindow {
             .build();
         instance_btn_box.append(&status_dot);
         instance_btn_box.append(&status_icon_slot);
-        instance_btn_box.append(&status_host_lbl);
+        instance_btn_box.append(&status_text_box);
         instance_btn_box.append(&instance_chevron);
 
         let instance_btn = gtk4::Button::builder()
             .child(&instance_btn_box)
             .hexpand(true)
-            .tooltip_text("Выбрать инстанс")
+            .tooltip_text(tr(lang, "select_instance"))
             .css_classes(["flat", "instance-btn"])
             .build();
 
@@ -185,18 +418,21 @@ impl MainWindow {
         sidebar_vbox.append(&status_bar);
 
         sidebar_toolbar.set_content(Some(&sidebar_vbox));
-        let sidebar_page = adw::NavigationPage::builder()
-            .title("Сессии")
-            .child(&sidebar_toolbar)
+        sidebar_toolbar.set_vexpand(true);
+        let sidebar_shell = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .hexpand(false)
+            .vexpand(true)
+            .css_classes(["sidebar-shell"])
             .build();
-
+        sidebar_shell.append(&sidebar_toolbar);
         // ── Content (Chat) ───────────────────────────────────────────────────
         let content_toolbar = adw::ToolbarView::new();
         let content_header = adw::HeaderBar::new();
 
         let toggle_sidebar_btn = gtk4::Button::builder()
             .icon_name("sidebar-show-symbolic")
-            .tooltip_text("Панель")
+            .tooltip_text(format!("{} (F9)", tr(lang, "sidebar")))
             .build();
         content_header.pack_start(&toggle_sidebar_btn);
 
@@ -206,6 +442,22 @@ impl MainWindow {
             .css_classes(["heading"])
             .build();
         content_header.set_title_widget(Some(&chat_title_lbl));
+        content_header.add_css_class("chat-header");
+        let desktop_title_text = gtk4::Label::builder()
+            .label(tr(lang, "new_session"))
+            .xalign(0.)
+            .single_line_mode(true)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .max_width_chars(40)
+            .build();
+        let title_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        title_row.append(&desktop_title_text);
+        title_row.append(&gtk4::Image::from_icon_name("pan-down-symbolic"));
+        let desktop_title = gtk4::Button::builder()
+            .child(&title_row)
+            .css_classes(["flat", "desktop-title"])
+            .build();
+        content_header.pack_start(&desktop_title);
 
         let agent_activity_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
@@ -213,9 +465,72 @@ impl MainWindow {
             .visible(false)
             .build();
         let agent_spinner = gtk4::Spinner::new();
-        let agent_status_lbl = gtk4::Label::builder().label("").build();
+        let agent_status_lbl = gtk4::Label::builder()
+            .label("")
+            .max_width_chars(17)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .build();
         agent_activity_box.append(&agent_spinner);
         agent_activity_box.append(&agent_status_lbl);
+        let artifacts_btn = gtk4::Button::from_icon_name("folder-documents-symbolic");
+        artifacts_btn.set_tooltip_text(Some(lang.t(
+            "Экспорт чата",
+            "Export chat",
+            "Chat exportieren",
+        )));
+
+        let inspector_btn = gtk4::Button::from_icon_name("view-dual-symbolic");
+        inspector_btn.set_tooltip_text(Some(inspector::Inspector::label(lang)));
+        content_header.pack_end(&inspector_btn);
+        let desktop_prefs = gtk4::Button::from_icon_name("emblem-system-symbolic");
+        desktop_prefs.set_tooltip_text(Some(tr(lang, "settings")));
+        let profiles_btn = gtk4::Button::from_icon_name(desktop::Route::Profiles.icon());
+        profiles_btn.set_tooltip_text(Some(desktop::Route::Profiles.label(lang)));
+        let chat_find = chat_find::Find::new(lang);
+        let chat_outline = chat_find::outline::Outline::new(lang);
+        let header_shortcuts = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        let header_wide = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
+        let menu = gtk4::Popover::new();
+        let items = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        let mut header_items = vec![];
+        for original in [
+            &chat_find.button,
+            &profiles_btn,
+            &desktop_prefs,
+            &artifacts_btn,
+        ] {
+            header_wide.append(original);
+            let proxy = gtk4::Button::builder()
+                .label(original.tooltip_text().as_deref().unwrap_or(""))
+                .css_classes(["flat"])
+                .build();
+            original
+                .bind_property("sensitive", &proxy, "sensitive")
+                .sync_create()
+                .build();
+            let original_weak = original.downgrade();
+            let pop = menu.downgrade();
+            proxy.connect_clicked(move |_| {
+                if let Some(menu) = pop.upgrade() {
+                    menu.popdown();
+                }
+                if let Some(original) = original_weak.upgrade() {
+                    original.emit_clicked();
+                }
+            });
+            items.append(&proxy);
+            header_items.push((original.clone(), proxy));
+        }
+        menu.set_child(Some(&items));
+        let header_more = gtk4::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .tooltip_text(lang.t("Действия чата", "Chat actions", "Chat-Aktionen"))
+            .popover(&menu)
+            .visible(false)
+            .build();
+        header_shortcuts.append(&header_wide);
+        header_shortcuts.append(&header_more);
+        content_header.pack_end(&header_shortcuts);
         content_header.pack_end(&agent_activity_box);
 
         content_toolbar.add_top_bar(&content_header);
@@ -255,7 +570,56 @@ impl MainWindow {
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .child(&messages_clamp)
             .build();
-        content_vbox.append(&messages_scroll);
+
+        let connection_banner_lbl = gtk4::Label::builder()
+            .label("")
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .build();
+        let banner_btn = gtk4::Button::builder()
+            .label(tr(lang, "retry"))
+            .valign(gtk4::Align::Center)
+            .css_classes(["flat", "banner-action"])
+            .build();
+        let banner_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(10)
+            .css_classes(["connection-banner"])
+            .build();
+        banner_box.append(&gtk4::Image::from_icon_name("dialog-warning-symbolic"));
+        banner_box.append(&connection_banner_lbl);
+        banner_box.append(&banner_btn);
+        let connection_banner = gtk4::Revealer::builder()
+            .transition_type(gtk4::RevealerTransitionType::SlideDown)
+            .transition_duration(200)
+            .reveal_child(false)
+            .child(&banner_box)
+            .build();
+        content_vbox.append(&connection_banner);
+        let opening_banner = adw::Banner::builder()
+            .use_markup(false)
+            .button_label(tr(lang, "cancel"))
+            .revealed(false)
+            .build();
+        content_vbox.append(&opening_banner);
+        let first_submit = first_submit::FirstSubmit::new();
+        content_vbox.append(&first_submit.banner);
+        let saved_history = saved_history::Strip::new();
+        content_vbox.append(&saved_history.root);
+        content_vbox.append(&chat_find.root);
+        let latest_scroll = latest_scroll::Scroll::new(lang);
+        let transcript_overlay = gtk4::Overlay::new();
+        transcript_overlay.set_child(Some(&messages_scroll));
+        transcript_overlay.add_overlay(&latest_scroll.button);
+        transcript_overlay.set_clip_overlay(&latest_scroll.button, true);
+        transcript_overlay.add_overlay(&chat_outline.root);
+        transcript_overlay.set_measure_overlay(&chat_outline.root, false);
+        transcript_overlay.set_clip_overlay(&chat_outline.root, true);
+        messages_scroll.set_focusable(true);
+        let notices = adw::ToastOverlay::new();
+        notices.set_child(Some(&transcript_overlay));
+        content_vbox.append(&notices);
 
         // ── Composer ─────────────────────────────────────────────────────────
         let composer_outer = gtk4::Box::builder()
@@ -263,21 +627,41 @@ impl MainWindow {
             .spacing(6)
             .margin_start(16)
             .margin_end(16)
-            .margin_top(6)
-            .margin_bottom(12)
+            .margin_top(3)
+            .margin_bottom(8)
             .build();
 
-        let attachments_strip = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(6)
+        let attachments_strip = gtk4::FlowBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .min_children_per_line(1)
+            .max_children_per_line(6)
+            .column_spacing(4)
+            .row_spacing(2)
+            .build();
+        let attachment_disclosure = gtk4::Button::builder()
+            .halign(gtk4::Align::Start)
+            .css_classes(["flat", "caption", "attachment-disclosure"])
             .visible(false)
             .build();
+        let attachment_clear = attachment_clear::Clear::new(&attachment_disclosure);
+        let attachment_notice = gtk4::Label::builder()
+            .xalign(0.)
+            .wrap(true)
+            .visible(false)
+            .css_classes(["caption", "composer-note"])
+            .build();
         let attachments_scroll = gtk4::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk4::PolicyType::Automatic)
-            .vscrollbar_policy(gtk4::PolicyType::Never)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .vscrollbar_policy(gtk4::PolicyType::Automatic)
+            .propagate_natural_height(true)
+            .max_content_height(100)
+            .margin_top(2)
+            .margin_start(2)
+            .margin_end(2)
+            .margin_bottom(2)
+            .visible(false)
             .child(&attachments_strip)
             .build();
-        composer_outer.append(&attachments_scroll);
 
         let (comp_max_h, show_model, show_timer, show_ctx) = {
             let st = state.borrow();
@@ -291,32 +675,43 @@ impl MainWindow {
 
         let composer_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(4)
+            .spacing(2)
             .css_classes(["composer-box"])
             .build();
+        composer_box.append(&attachments_scroll);
+        composer_box.append(&attachment_clear.row);
+        composer_box.append(&attachment_clear.slot);
+        composer_box.append(&attachment_notice);
 
         let add_menu_btn = gtk4::Button::builder()
             .icon_name("list-add-symbolic")
             .tooltip_text(tr(lang, "add"))
             .valign(gtk4::Align::Center)
-            .css_classes(["flat", "circular"])
+            .css_classes(["flat", "circular", "composer-icon-btn"])
             .build();
 
         let input_view = gtk4::TextView::builder()
             .wrap_mode(gtk4::WrapMode::WordChar)
             .accepts_tab(false)
             .hexpand(true)
-            .top_margin(6)
-            .bottom_margin(4)
-            .left_margin(6)
-            .right_margin(6)
+            .top_margin(7)
+            .bottom_margin(7)
+            .left_margin(8)
+            .right_margin(8)
             .build();
+        input_view.update_property(&[gtk4::accessible::Property::Label(composer_focus::label(
+            lang,
+        ))]);
+        // Placeholder is centered in the same 32px input area as the
+        // TextView: the 18px line plus symmetric 7px top/bottom margins
+        // fills the area, so the label's centered baseline lines up with
+        // the first input line (same left inset too).
         let input_placeholder = gtk4::Label::builder()
             .label(tr(lang, "message_placeholder"))
             .halign(gtk4::Align::Start)
             .valign(gtk4::Align::Center)
             .margin_start(8)
-            .css_classes(["dim-label"])
+            .css_classes(["composer-placeholder"])
             .can_target(false)
             .build();
         let input_overlay = gtk4::Overlay::new();
@@ -347,6 +742,7 @@ impl MainWindow {
         let model_btn = gtk4::Button::builder()
             .child(&model_btn_box)
             .valign(gtk4::Align::Center)
+            .tooltip_text(tr(lang, "select_model"))
             .visible(show_model)
             .css_classes(["flat", "model-picker-btn"])
             .build();
@@ -357,6 +753,9 @@ impl MainWindow {
             .label("")
             .valign(gtk4::Align::Center)
             .visible(false)
+            .width_chars(6)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .xalign(0.5)
             .css_classes(["turn-timer-pill"])
             .build();
         let _ = show_timer;
@@ -364,8 +763,8 @@ impl MainWindow {
         let context_ring = gtk4::DrawingArea::builder()
             .content_width(24)
             .content_height(24)
+            .halign(gtk4::Align::Center)
             .valign(gtk4::Align::Center)
-            .margin_end(4)
             .visible(show_ctx)
             .tooltip_text("0%")
             .build();
@@ -374,23 +773,49 @@ impl MainWindow {
             .icon_name("go-next-symbolic")
             .tooltip_text(tr(lang, "send"))
             .valign(gtk4::Align::Center)
-            .css_classes(["suggested-action", "circular"])
+            .sensitive(false)
+            .css_classes([
+                "suggested-action",
+                "circular",
+                "composer-send-btn",
+                "composer-icon-btn",
+            ])
+            .build();
+
+        // Context ring lives in its own flat button next to the model
+        // selector (plus, model, context ring, timer, send). Clicking it
+        // opens a popover above with usage details and a Compact action.
+        let context_btn = gtk4::Button::builder()
+            .child(&context_ring)
+            .valign(gtk4::Align::Center)
+            .visible(show_ctx)
+            .css_classes(["flat", "circular", "composer-icon-btn"])
+            .tooltip_text("0%")
             .build();
 
         let composer_toolbar = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(4)
-            .margin_top(2)
+            .spacing(2)
+            .css_classes(["composer-toolbar"])
             .build();
         composer_toolbar.append(&add_menu_btn);
         composer_toolbar.append(&model_btn);
-        composer_toolbar.append(&toolbar_spacer);
+        composer_toolbar.append(&context_btn);
         composer_toolbar.append(&turn_timer_lbl);
-        composer_toolbar.append(&context_ring);
+        composer_toolbar.append(&toolbar_spacer);
+        let stop_btn = gtk4::Button::builder()
+            .icon_name("media-playback-stop-symbolic")
+            .tooltip_text(tr(lang, "stop"))
+            .css_classes(["flat", "circular", "composer-icon-btn"])
+            .visible(false)
+            .build();
+        composer_toolbar.append(&stop_btn);
         composer_toolbar.append(&send_btn);
 
         composer_box.append(&input_scroll);
         composer_box.append(&composer_toolbar);
+        let workspace_shortcuts = workspace::Strip::new();
+        composer_outer.append(&workspace_shortcuts.root);
         composer_outer.append(&composer_box);
 
         let composer_clamp = adw::Clamp::builder()
@@ -399,16 +824,68 @@ impl MainWindow {
             .build();
         content_vbox.append(&composer_clamp);
 
-        content_toolbar.set_content(Some(&content_vbox));
-        let content_page = adw::NavigationPage::builder()
-            .title("Caduceus")
-            .child(&content_toolbar)
+        let inspector = inspector::Inspector::new();
+        let chat_split = adw::OverlaySplitView::builder()
+            .sidebar(&inspector.root)
+            .content(&content_vbox)
+            .sidebar_position(gtk4::PackType::End)
+            .pin_sidebar(true)
+            .min_sidebar_width(240.)
+            .max_sidebar_width(350.)
+            .sidebar_width_fraction(0.33)
+            .show_sidebar(false)
+            .build();
+        content_toolbar.set_content(Some(&chat_split));
+        content_toolbar.set_hexpand(true);
+        content_toolbar.set_vexpand(true);
+
+        let page_stack = gtk4::Stack::builder()
+            .hhomogeneous(false)
+            .hexpand(true)
+            .vexpand(true)
+            .build();
+        page_stack.add_named(&content_toolbar, Some("chat"));
+        // The split view can give a closing sidebar zero width for a frame
+        // while changing breakpoints. Clip the pane at its edge instead of
+        // squeezing its toolbar and buttons below their minimum allocations.
+        let sidebar_clip = gtk4::Viewport::builder()
+            .scroll_to_focus(false)
+            .child(&sidebar_shell)
+            .build();
+        let main_shell = adw::OverlaySplitView::builder()
+            .sidebar(&sidebar_clip)
+            .content(&page_stack)
+            .show_sidebar(true)
+            .min_sidebar_width(232.)
+            .max_sidebar_width(275.)
+            .sidebar_width_fraction(0.245)
+            .vexpand(true)
             .build();
 
-        split_view.set_sidebar(Some(&sidebar_page));
-        split_view.set_content(Some(&content_page));
+        let window_body = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        let status = desktop::StatusBar::new(lang);
+        let narrow_inspector =
+            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 1000sp").unwrap());
+        narrow_inspector.add_setter(&chat_split, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(narrow_inspector);
+        // libadwaita applies the last matching breakpoint.
+        let compact =
+            adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").unwrap());
+        compact.add_setter(&main_shell, "collapsed", Some(&true.to_value()));
+        compact.add_setter(&chat_split, "collapsed", Some(&true.to_value()));
+        // The spinner and its tooltip remain available; an arbitrarily long
+        // remote tool name must not push Stop or the inspector offscreen.
+        compact.add_setter(&agent_status_lbl, "visible", Some(&false.to_value()));
+        compact.add_setter(&header_wide, "visible", Some(&false.to_value()));
+        compact.add_setter(&header_more, "visible", Some(&true.to_value()));
+        status.compact_at(&compact);
+        window.add_breakpoint(compact);
+        window_body.append(&main_shell);
+        window_body.append(&status.root);
 
+        // Hidden onboarding and embedded pages must not set the minimum width of Chat.
         let root_stack = gtk4::Stack::builder()
+            .hhomogeneous(false)
             .transition_type(gtk4::StackTransitionType::Crossfade)
             .transition_duration(260)
             .build();
@@ -425,7 +902,7 @@ impl MainWindow {
         let _ = state_for_done;
 
         root_stack.add_named(&welcome_view.root, Some("welcome"));
-        root_stack.add_named(&split_view, Some("main"));
+        root_stack.add_named(&window_body, Some("main"));
         if state.borrow().config.onboarding_completed {
             root_stack.set_visible_child_name("main");
         } else {
@@ -435,16 +912,71 @@ impl MainWindow {
         window.set_content(Some(&root_stack));
 
         let inner = Rc::new(MainWindowInner {
+            history_serial: Default::default(),
+            opening_serial: Default::default(),
+            opening: Default::default(),
+            opening_guard: Default::default(),
+            quick_switch: Default::default(),
+            opening_banner,
+            saved_history,
+            first_submit,
+            model_picker: Default::default(),
+            chat_find,
+            chat_outline,
+            code_wrap: Default::default(),
+            inline_image: Default::default(),
+            draft_key: RefCell::new(None),
+            draft_serial: Default::default(),
+            attachment_feedback: Default::default(),
+            copy_feedback: Default::default(),
+            draft_reuse: Default::default(),
+            drafts: RefCell::new(HashMap::new()),
+            close_drafts: Default::default(),
             state: state.clone(),
             ui_tx,
             root_stack: root_stack.clone(),
+            notices,
             welcome_view,
-            split_view: split_view.clone(),
+            shell: main_shell,
+            page_stack,
+            inspector,
+            workspace_shortcuts,
+            workspace_pane: Default::default(),
+            workspace_dialogs: Default::default(),
+            inspector_btn,
+            chat_split,
+            desktop_title,
+            desktop_title_text,
+            desktop_prefs,
+            header_shortcuts,
+            header_more,
+            header_items,
+            desktop_hide,
+            desktop_search,
+            classic_status: status_bar,
+            profiles_btn,
+            artifacts_btn,
+            status,
+            desktop_nav,
+            destination_route: Default::default(),
+            nav_entries: Default::default(),
             session_list,
             search_entry,
             status_dot,
             status_icon_slot,
             status_host_lbl,
+            status_detail_lbl,
+            instance_btn: instance_btn.clone(),
+            prefs_btn: prefs_btn.clone(),
+            new_session_btn: new_session_btn.clone(),
+            skills_btn: skills_btn.clone(),
+            tools_btn: tools_btn.clone(),
+            search_toggle_btn: search_toggle_btn.clone(),
+            toggle_sidebar_btn: toggle_sidebar_btn.clone(),
+            banner_btn: banner_btn.clone(),
+            add_menu_btn: add_menu_btn.clone(),
+            connection_banner,
+            connection_banner_lbl,
             chat_title_lbl,
             agent_activity_box,
             agent_spinner,
@@ -452,8 +984,13 @@ impl MainWindow {
             messages_box,
             messages_clamp,
             messages_scroll,
-            auto_scroll: RefCell::new(true),
+            latest_scroll,
             attachments_strip,
+            attachment_notice,
+            attachment_disclosure,
+            attachment_clear,
+            attachments_expanded: Default::default(),
+            attachments_scroll,
             pending_attachments: RefCell::new(Vec::new()),
             input_scroll,
             input_view,
@@ -462,22 +999,31 @@ impl MainWindow {
             model_lbl,
             turn_timer_lbl,
             context_ring: context_ring.clone(),
+            context_btn,
             send_btn,
+            stop_btn,
+            known_msg_keys: RefCell::new(HashSet::new()),
             last_rendered_session: RefCell::new(None),
             streaming_body_box: RefCell::new(None),
+            streaming_thinking_label: RefCell::new(None),
+            stream_render_at: RefCell::new(None),
             timer_source: RefCell::new(None),
+            slash_popover: RefCell::new(None),
+            slash_list: RefCell::new(None),
+            expanded_cards: new_expanded_cards(),
+            step_disclosures: StepDisclosures::default(),
+            prompts: Default::default(),
+            last_chat_sig: RefCell::new(String::new()),
+            last_sessions_sig: RefCell::new(String::new()),
+            context_anim_pct: RefCell::new(0.0),
+            context_anim_source: RefCell::new(None),
         });
 
-        let st_ring = state.clone();
+        let inner_ring = inner.clone();
         context_ring.set_draw_func(move |_, cr, w, h| {
-            let pct = {
-                let st = st_ring.borrow();
-                st.main_session_id
-                    .as_ref()
-                    .and_then(|sid| st.live_sessions.get(sid))
-                    .map(|s| s.context_usage.percent)
-                    .unwrap_or(0)
-            };
+            let pct = (*inner_ring.context_anim_pct.borrow())
+                .round()
+                .clamp(0.0, 100.0) as u8;
             draw_context_ring(cr, w as f64, h as f64, pct);
         });
 
@@ -486,6 +1032,216 @@ impl MainWindow {
             inner: inner.clone(),
         };
 
+        let weak = Rc::downgrade(&mw.inner);
+        let win = mw.window.downgrade();
+        mw.inner.opening_banner.connect_button_clicked(move |_| {
+            if let (Some(inner), Some(window)) = (weak.upgrade(), win.upgrade()) {
+                let w = MainWindow { inner, window };
+                w.cancel_opening();
+                w.inner.input_view.grab_focus();
+            }
+        });
+        let weak = Rc::downgrade(&mw.inner);
+        let win = mw.window.downgrade();
+        mw.inner.attachment_disclosure.connect_clicked(move |_| {
+            if let (Some(inner), Some(window)) = (weak.upgrade(), win.upgrade()) {
+                inner
+                    .attachments_expanded
+                    .set(!inner.attachments_expanded.get());
+                MainWindow { inner, window }.refresh_attachments_strip();
+            }
+        });
+        let style = adw::StyleManager::default();
+        let weak = mw.window.downgrade();
+        let update_theme = move |style: &adw::StyleManager| {
+            if let Some(window) = weak.upgrade() {
+                if style.is_dark() {
+                    window.add_css_class("dark-shell");
+                } else {
+                    window.remove_css_class("dark-shell");
+                }
+            }
+        };
+        update_theme(&style);
+        style.connect_dark_notify(update_theme);
+        let m = mw.clone();
+        mw.inner
+            .desktop_hide
+            .connect_clicked(move |_| m.toggle_sidebar());
+        let target = mw.inner.prefs_btn.downgrade();
+        mw.inner.desktop_prefs.connect_clicked(move |_| {
+            if let Some(b) = target.upgrade() {
+                b.emit_clicked();
+            }
+        });
+        let m = mw.clone();
+        mw.inner
+            .desktop_title
+            .connect_clicked(move |b| m.active_menu(b));
+        let m = mw.clone();
+        mw.inner.desktop_search.connect_clicked(move |_| {
+            let toggle = &m.inner.search_toggle_btn;
+            toggle.set_active(!toggle.is_active());
+            if toggle.is_active() {
+                m.inner.search_entry.grab_focus();
+            } else {
+                m.inner.desktop_search.grab_focus();
+            }
+        });
+        let selector = mw.inner.search_entry.downgrade();
+        mw.inner.search_toggle_btn.connect_toggled(move |b| {
+            if !b.is_active() {
+                if let Some(entry) = selector.upgrade() {
+                    entry.set_text("");
+                }
+            }
+        });
+        let weak = Rc::downgrade(&inner);
+        inner.shell.connect_show_sidebar_notify(move |s| {
+            if let Some(inner) = weak.upgrade() {
+                inner
+                    .toggle_sidebar_btn
+                    .set_visible(!inner.desktop_nav.is_visible() || !s.shows_sidebar());
+            }
+        });
+        let weak = mw.window.downgrade();
+        let state = mw.inner.state.clone();
+        mw.inner.artifacts_btn.connect_clicked(move |_| {
+            let Some(parent) = weak.upgrade() else { return };
+            let st = state.borrow();
+            let messages = st
+                .main_session_id
+                .as_ref()
+                .and_then(|id| st.live_sessions.get(id))
+                .map(|session| session.messages.as_slice())
+                .unwrap_or_default();
+            super::artifacts::show(&parent, resolve_lang(&st.config.language), messages);
+        });
+        let m = mw.clone();
+        mw.inner
+            .profiles_btn
+            .connect_clicked(move |_| desktop::Route::Profiles.open(&m));
+        mw.inner.inspector.bind(&mw);
+        mw.inner.workspace_shortcuts.bind(&mw);
+        // The narrow layout has a single drawer; one overlay may not trap the
+        // close affordance or keyboard focus behind the other.
+        let other = mw.inner.chat_split.downgrade();
+        mw.inner.shell.connect_show_sidebar_notify(move |s| {
+            if s.is_collapsed() && s.shows_sidebar() {
+                if let Some(right) = other.upgrade() {
+                    right.set_show_sidebar(false);
+                }
+            }
+        });
+        let left = mw.inner.shell.downgrade();
+        mw.inner.chat_split.connect_show_sidebar_notify(move |s| {
+            if s.is_collapsed() && s.shows_sidebar() {
+                if let Some(left) = left.upgrade().filter(|l| l.is_collapsed()) {
+                    left.set_show_sidebar(false);
+                }
+            }
+        });
+        let weak = Rc::downgrade(&mw.inner);
+        mw.inner
+            .chat_split
+            .connect_show_sidebar_notify(move |split| {
+                if !split.shows_sidebar() {
+                    if let Some(inner) = weak.upgrade() {
+                        inner.workspace_pane.replace(None);
+                        inner.inspector.show_overview();
+                    }
+                }
+            });
+        let esc = gtk4::EventControllerKey::new();
+        esc.set_name(Some("main-chat-keys"));
+        esc.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let m = mw.clone();
+        esc.connect_key_pressed(move |_, key, code, mods| {
+            if m.draft_close_key_pressed(key, code) {
+                return glib::Propagation::Stop;
+            }
+            if let Some(result) = m.outline_key_pressed(key, code, mods) {
+                return result;
+            }
+            if key != gdk::Key::Escape || m.window.visible_dialog().is_some() {
+                return glib::Propagation::Proceed;
+            }
+            if m.close_model_popover()
+                || m.close_focused_chat_find()
+                || m.cancel_focused_attachment_clear()
+            {
+                return glib::Propagation::Stop;
+            }
+            if m.inner.search_toggle_btn.is_active()
+                && m.inner.shell.shows_sidebar()
+                && gtk4::prelude::GtkWindowExt::focus(&m.window).is_some_and(|w| {
+                    w == *m.inner.search_entry.upcast_ref::<gtk4::Widget>()
+                        || w.is_ancestor(&m.inner.search_entry)
+                })
+            {
+                m.inner.search_toggle_btn.set_active(false);
+                if m.inner.desktop_search.is_visible() {
+                    m.inner.desktop_search.grab_focus();
+                } else {
+                    m.inner.search_toggle_btn.grab_focus();
+                }
+                return glib::Propagation::Stop;
+            }
+            let workspace_focused = m.inner.workspace_pane.borrow().is_some()
+                && gtk4::prelude::GtkWindowExt::focus(&m.window)
+                    .is_some_and(|w| w.is_ancestor(&m.inner.inspector.root));
+            if m.inner.chat_split.shows_sidebar()
+                && (m.inner.chat_split.is_collapsed() || workspace_focused)
+            {
+                m.close_inspector();
+                return glib::Propagation::Stop;
+            }
+            if m.inner.shell.is_collapsed() && m.inner.shell.shows_sidebar() {
+                m.inner.shell.set_show_sidebar(false);
+                m.inner.toggle_sidebar_btn.grab_focus();
+                return glib::Propagation::Stop;
+            }
+            if m.close_focused_saved_history() || collapse_focused_tool(&m.inner.messages_box) {
+                return glib::Propagation::Stop;
+            }
+            if m.inner.opening.get().is_some() {
+                m.cancel_opening();
+                m.inner.input_view.grab_focus();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        let m = mw.clone();
+        esc.connect_key_released(move |_, key, code, _| {
+            m.draft_close_key_released(code);
+            m.outline_key_released(key, code);
+        });
+        shortcuts::bind(&mw, &esc);
+        mw.window.add_controller(esc);
+        let m = mw.clone();
+        mw.inner.inspector_btn.connect_clicked(move |_| {
+            let show = !m.inner.chat_split.shows_sidebar();
+            if show {
+                m.inner.inspector.update(&m);
+                m.inner.chat_split.set_show_sidebar(true);
+            } else {
+                m.close_inspector();
+            }
+        });
+        let bar = &mw.inner.status;
+        bar.bind(&mw);
+        bar.translate(lang);
+        let m = mw.clone();
+        bar.palette
+            .connect_clicked(move |_| m.open_command_palette());
+        let m = mw.clone();
+        bar.host
+            .connect_clicked(move |b| m.open_instance_popover(b));
+        let m = mw.clone();
+        bar.usage
+            .connect_clicked(move |b| m.open_context_popover(b));
+        let m = mw.clone();
+        bar.model.connect_clicked(move |b| m.open_model_popover(b));
         let mw_stack = mw.clone();
         root_stack.connect_visible_child_name_notify(move |stk| {
             if stk.visible_child_name().as_deref() == Some("main") {
@@ -494,6 +1250,23 @@ impl MainWindow {
             }
         });
 
+        let mw_banner = mw.clone();
+        banner_btn.connect_clicked(move |_| {
+            let cfg = mw_banner.inner.state.borrow().config.clone();
+            let _ = mw_banner
+                .inner
+                .ui_tx
+                .send_blocking(UiCommand::Reconnect(cfg));
+        });
+
+        mw.inner.attachment_clear.bind(&mw);
+        mw.inner.saved_history.bind(&mw);
+        mw.inner.first_submit.bind(&mw);
+        mw.inner.model_picker.bind(&mw);
+        mw.inner.chat_find.bind(&mw);
+        mw.inner.chat_outline.bind(&mw);
+        mw.inner.latest_scroll.bind(&mw);
+        mw.inner.close_drafts.bind(&mw);
         mw.connect_signals(
             &new_session_btn,
             &skills_btn,
@@ -504,7 +1277,179 @@ impl MainWindow {
             &add_menu_btn,
             &model_btn,
         );
+
+        // F9 toggles the sidebar, matching the GNOME convention.
+        let mw_f9 = mw.clone();
+        let shortcut = gtk4::ShortcutController::new();
+        shortcut.set_scope(gtk4::ShortcutScope::Global);
+        shortcut.add_shortcut(gtk4::Shortcut::new(
+            gtk4::ShortcutTrigger::parse_string("F9"),
+            Some(gtk4::CallbackAction::new(move |_, _| {
+                if !shortcuts::visible(&mw_f9.window) {
+                    mw_f9.toggle_sidebar();
+                }
+                glib::Propagation::Stop
+            })),
+        ));
+        let weak_inner = Rc::downgrade(&inner);
+        let weak_window = mw.window.downgrade();
+        shortcut.add_shortcut(gtk4::Shortcut::new(
+            gtk4::ShortcutTrigger::parse_string("<Control><Shift>n"),
+            Some(gtk4::CallbackAction::new(move |_, _| {
+                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
+                    let mw = MainWindow { window, inner };
+                    if !shortcuts::visible(&mw.window) {
+                        if let Err(e) = mw.new_window(None, None) {
+                            mw.show_error(&e);
+                        }
+                    }
+                }
+                glib::Propagation::Stop
+            })),
+        ));
+        let weak_inner = Rc::downgrade(&inner);
+        let weak_window = mw.window.downgrade();
+        shortcut.add_shortcut(gtk4::Shortcut::new(
+            gtk4::ShortcutTrigger::parse_string("<Control>f"),
+            Some(gtk4::CallbackAction::new(move |_, _| {
+                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
+                    let mw = MainWindow { window, inner };
+                    let popup = gtk4::prelude::GtkWindowExt::focus(&mw.window)
+                        .is_some_and(|w| w.ancestor(gtk4::Popover::static_type()).is_some());
+                    if mw.window.is_active() && !popup && mw.open_chat_find() {
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
+            })),
+        ));
+        mw.window.add_controller(shortcut);
+
+        let palette_shortcut = gtk4::ShortcutController::new();
+        palette_shortcut.set_scope(gtk4::ShortcutScope::Global);
+        let weak_inner = Rc::downgrade(&inner);
+        let weak_window = mw.window.downgrade();
+        palette_shortcut.add_shortcut(gtk4::Shortcut::new(
+            gtk4::ShortcutTrigger::parse_string("<Control>k"),
+            Some(gtk4::CallbackAction::new(move |_, _| {
+                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
+                    MainWindow { window, inner }.open_command_palette();
+                }
+                glib::Propagation::Stop
+            })),
+        ));
+        let weak_inner = Rc::downgrade(&inner);
+        let weak_window = mw.window.downgrade();
+        palette_shortcut.add_shortcut(gtk4::Shortcut::new(
+            gtk4::ShortcutTrigger::parse_string("<Control>p"),
+            Some(gtk4::CallbackAction::new(move |_, _| {
+                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
+                    if window.is_active() && (MainWindow { window, inner }).open_quick_switch(None)
+                    {
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
+            })),
+        ));
+        mw.window.add_controller(palette_shortcut);
+
+        let weak_inner = Rc::downgrade(&inner);
+        let weak_window = mw.window.downgrade();
+        crate::i18n::register_retranslator(Rc::new(move || {
+            if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
+                let mw = MainWindow { window, inner };
+                mw.retranslate();
+            }
+        }));
+
+        mw.refresh_appearance();
+        mw.refresh_chat();
         mw
+    }
+
+    /// Re-apply localized strings to all persistent widgets and rebuild the
+    /// dynamic views (sidebar, chat, status) after a language switch.
+    pub fn retranslate(&self) {
+        self.refresh_appearance();
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        self.inner.status.translate(lang);
+        self.refresh_attachments_strip();
+        self.inner
+            .opening_banner
+            .set_button_label(Some(tr(lang, "cancel")));
+        self.inner.header_more.set_tooltip_text(Some(lang.t(
+            "Действия чата",
+            "Chat actions",
+            "Chat-Aktionen",
+        )));
+        self.inner
+            .profiles_btn
+            .set_tooltip_text(Some(desktop::Route::Profiles.label(lang)));
+        self.inner
+            .artifacts_btn
+            .set_tooltip_text(Some(tr(lang, "export_chat")));
+        self.inner
+            .inspector_btn
+            .set_tooltip_text(Some(inspector::Inspector::label(lang)));
+        for (original, proxy) in &self.inner.header_items {
+            proxy.set_label(original.tooltip_text().as_deref().unwrap_or(""));
+        }
+        self.inner.inspector.update(self);
+        self.inner
+            .new_session_btn
+            .set_tooltip_text(Some(tr(lang, "new_session")));
+        self.inner
+            .skills_btn
+            .set_tooltip_text(Some(tr(lang, "skills")));
+        self.inner
+            .tools_btn
+            .set_tooltip_text(Some(tr(lang, "tools")));
+        self.inner
+            .search_toggle_btn
+            .set_tooltip_text(Some(tr(lang, "search")));
+        self.inner
+            .search_entry
+            .set_placeholder_text(Some(tr(lang, "search_placeholder")));
+        self.inner
+            .instance_btn
+            .set_tooltip_text(Some(tr(lang, "select_instance")));
+        self.inner
+            .prefs_btn
+            .set_tooltip_text(Some(tr(lang, "settings")));
+        self.inner
+            .toggle_sidebar_btn
+            .set_tooltip_text(Some(&format!("{} (F9)", tr(lang, "sidebar"))));
+        self.inner.banner_btn.set_label(tr(lang, "retry"));
+        self.inner
+            .add_menu_btn
+            .set_tooltip_text(Some(tr(lang, "add")));
+        self.inner
+            .input_placeholder
+            .set_label(tr(lang, "message_placeholder"));
+        self.inner
+            .input_view
+            .update_property(&[gtk4::accessible::Property::Label(composer_focus::label(
+                lang,
+            ))]);
+        self.inner
+            .model_btn
+            .set_tooltip_text(Some(tr(lang, "select_model")));
+        self.translate_chat_find(lang);
+        self.translate_chat_outline(lang);
+        self.inner.latest_scroll.translate(lang);
+        *self.inner.last_chat_sig.borrow_mut() = String::new();
+        *self.inner.last_sessions_sig.borrow_mut() = String::new();
+        self.refresh_connection();
+        self.refresh_model_selector();
+        self.refresh_sessions();
+        self.refresh_chat();
+    }
+
+    pub fn toggle_sidebar(&self) {
+        self.inner
+            .shell
+            .set_show_sidebar(!self.inner.shell.shows_sidebar());
     }
 
     pub fn refresh_welcome_icons(&self) {
@@ -512,14 +1457,187 @@ impl MainWindow {
     }
 
     pub fn refresh_model_selector(&self) {
+        self.refresh_model_picker();
+        let draft = self.draft_model_label();
         let st = self.inner.state.borrow();
         let lang = resolve_lang(&st.config.language);
-        let label = if st.current_model.trim().is_empty() {
-            tr(lang, "model").to_string()
+        let (provider, model) = st.chat_model();
+        let (label, details) = match draft {
+            Some(choice) => {
+                let plan = first_submit::model_for_new_chat(lang);
+                match choice {
+                    Some(choice) => (
+                        format!("{plan} · {}", choice.model),
+                        format!("{plan} · {} · {}", choice.provider, choice.model),
+                    ),
+                    None => (
+                        plan.to_owned(),
+                        format!("{plan} · {}", first_submit::model_default(lang)),
+                    ),
+                }
+            }
+            None => {
+                let label = if model.is_empty() {
+                    tr(lang, "model")
+                } else {
+                    model
+                };
+                let details = if provider.is_empty() || model.is_empty() {
+                    label.to_owned()
+                } else {
+                    format!("{provider} · {model}")
+                };
+                (label.to_owned(), details)
+            }
+        };
+        let tooltip = if self.model_pick_pending() {
+            format!("{details}\n{}", model_picker::pending_text(lang))
         } else {
-            st.current_model.clone()
+            format!("{} · {details}", tr(lang, "select_model"))
         };
         self.inner.model_lbl.set_label(&label);
+        self.inner.status.model_label.set_label(&label);
+        for button in [&self.inner.model_btn, &self.inner.status.model] {
+            button.set_tooltip_text(Some(&tooltip));
+            button.update_property(&[gtk4::accessible::Property::Label(&tooltip)]);
+        }
+    }
+
+    pub(super) fn lang(&self) -> crate::i18n::ResolvedLang {
+        resolve_lang(&self.inner.state.borrow().config.language)
+    }
+
+    pub(super) fn state(&self) -> &Rc<RefCell<AppState>> {
+        &self.inner.state
+    }
+
+    pub(super) fn active_id(&self) -> Option<String> {
+        self.state().borrow().main_session_id.clone()
+    }
+
+    pub(super) fn refresh_agents_count(&self) {
+        let st = self.state().borrow();
+        let count = st
+            .main_session_id
+            .as_ref()
+            .and_then(|id| st.rosters.get(id))
+            .map(|r| r.agents.iter().filter(|a| a.active()).count())
+            .unwrap_or_default();
+        self.inner
+            .status
+            .agent_count(resolve_lang(&st.config.language), count);
+    }
+
+    pub(super) fn api(&self) -> Option<crate::desktop_api::Api> {
+        let st = self.inner.state.borrow();
+        st.desktop_api
+            .clone()
+            .filter(|api| api.is_active() && st.connection == ConnectionStatus::Connected)
+    }
+
+    pub(super) fn workspace(&self) -> (String, String, String) {
+        let st = self.inner.state.borrow();
+        let Some(chat) = st
+            .main_session_id
+            .as_ref()
+            .and_then(|id| st.live_sessions.get(id))
+        else {
+            return (String::new(), String::new(), String::new());
+        };
+        let cwd = chat.info["cwd"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                st.sessions
+                    .iter()
+                    .find(|row| row.stored_id == chat.stored_id)
+                    .map(|row| row.cwd.as_str())
+            })
+            .unwrap_or_default();
+        let backend = chat.info["terminal_backend"].as_str().unwrap_or_default();
+        (cwd.to_string(), chat.stored_id.clone(), backend.to_string())
+    }
+
+    pub(super) fn voice_scope_is_current(
+        &self,
+        source: &crate::desktop_api::Api,
+        session: Option<&str>,
+    ) -> bool {
+        self.active_id().as_deref() == session
+            && self
+                .api()
+                .is_some_and(|api| api.same_connection(source) && api.profile == source.profile)
+    }
+
+    pub(super) fn insert_voice_draft(
+        &self,
+        source: &crate::desktop_api::Api,
+        session: Option<&str>,
+        text: &str,
+    ) -> bool {
+        if self.inner.opening.get().is_some() || !self.voice_scope_is_current(source, session) {
+            return false;
+        }
+        self.return_to_chat();
+        self.inner.input_view.buffer().insert_at_cursor(text);
+        true
+    }
+
+    pub(super) fn uses_desktop_shell(&self) -> bool {
+        self.inner.state.borrow().config.appearance.ui_style != "classic"
+    }
+
+    pub(super) fn show_destination(&self, surface: &impl IsA<gtk4::Widget>) {
+        self.cancel_opening();
+        self.return_to_chat();
+        self.inner
+            .page_stack
+            .add_named(surface, Some("destination"));
+        self.inner.page_stack.set_visible_child(surface);
+        if self.inner.shell.is_collapsed() {
+            self.inner.shell.set_show_sidebar(false);
+        }
+    }
+
+    pub(super) fn close_destination(&self, surface: &impl IsA<gtk4::Widget>) {
+        if self.inner.page_stack.child_by_name("destination").as_ref() == Some(surface.as_ref()) {
+            self.return_to_chat();
+        }
+    }
+
+    pub(super) fn set_destination_route(&self, route: Option<desktop::Route>) {
+        self.inner.destination_route.set(route);
+        for (r, b) in self.inner.nav_entries.borrow().iter() {
+            if Some(*r) == route {
+                b.add_css_class("current-destination");
+            } else {
+                b.remove_css_class("current-destination");
+            }
+            b.update_state(&[gtk4::accessible::State::Selected(Some(Some(*r) == route))]);
+        }
+    }
+
+    fn return_to_chat(&self) {
+        self.set_destination_route(None);
+        if let Some(old) = self.inner.page_stack.child_by_name("destination") {
+            self.inner.page_stack.set_visible_child_name("chat");
+            self.inner.page_stack.remove(&old);
+        }
+    }
+
+    pub(super) fn resume_from(&self, source: &crate::desktop_api::Api, id: &str) -> bool {
+        if id.is_empty()
+            || !self
+                .api()
+                .is_some_and(|api| api.same_connection(source) && api.profile == source.profile)
+        {
+            return false;
+        }
+        let result = self.request_history(id);
+        if result {
+            self.return_to_chat();
+        }
+        result
     }
 
     pub fn present(&self) {
@@ -545,6 +1663,7 @@ impl MainWindow {
         &self.window
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn connect_signals(
         &self,
         new_session_btn: &gtk4::Button,
@@ -556,9 +1675,9 @@ impl MainWindow {
         add_menu_btn: &gtk4::Button,
         model_btn: &gtk4::Button,
     ) {
-        let split = self.inner.split_view.clone();
+        let mw_side = self.clone();
         toggle_sidebar_btn.connect_clicked(move |_| {
-            split.set_collapsed(!split.is_collapsed());
+            mw_side.toggle_sidebar();
         });
 
         let mw_sk = self.clone();
@@ -570,34 +1689,74 @@ impl MainWindow {
             );
         });
 
+        // Tools button opens a "+"-style menu: MCP manager, skills,
+        // agent tools, plugins, context compact, screenshot.
         let mw_tl = self.clone();
-        tools_btn.connect_clicked(move |_| {
-            tools::open_tools_manager(&mw_tl.window, mw_tl.inner.state.clone());
+        tools_btn.connect_clicked(move |btn| {
+            let anchor = if btn.is_mapped() {
+                btn
+            } else {
+                &mw_tl.inner.desktop_title
+            };
+            mw_tl.open_tools_menu(anchor);
         });
 
         let mw_mod = self.clone();
         model_btn.connect_clicked(move |btn| {
-            mw_mod.open_model_popover(btn);
+            let anchor = if btn.is_mapped() {
+                btn
+            } else if mw_mod.inner.status.model.is_mapped() {
+                &mw_mod.inner.status.model
+            } else {
+                &mw_mod.inner.add_menu_btn
+            };
+            mw_mod.open_model_popover(anchor);
+        });
+
+        let mw_ctx = self.clone();
+        self.inner.context_btn.connect_clicked(move |btn| {
+            mw_ctx.open_context_popover(btn);
         });
 
         let mw_inst = self.clone();
         instance_btn.connect_clicked(move |btn| {
-            mw_inst.open_instance_popover(btn);
+            let anchor = if btn.is_mapped() {
+                btn
+            } else if mw_inst.inner.status.host.is_mapped() {
+                &mw_inst.inner.status.host
+            } else {
+                &mw_inst.inner.toggle_sidebar_btn
+            };
+            mw_inst.open_instance_popover(anchor);
         });
 
         let tx_new = self.inner.ui_tx.clone();
+        let new_chat = self.clone();
         new_session_btn.connect_clicked(move |_| {
-            let _ = tx_new.send_blocking(UiCommand::CreateSession {
-                for_spotlight: false,
-            });
+            if new_chat.state().borrow().config.active_instance().kind == AgentKind::Hermes {
+                new_chat.start_local_new_chat();
+            } else {
+                new_chat.cancel_opening();
+                new_chat.return_to_chat();
+                let _ = tx_new.send_blocking(UiCommand::CreateSession {
+                    for_spotlight: false,
+                });
+            }
         });
 
         let mw_prefs = self.clone();
         prefs_btn.connect_clicked(move |_| {
+            let inner = Rc::downgrade(&mw_prefs.inner);
+            let win = mw_prefs.window.downgrade();
             preferences::open_preferences(
                 &mw_prefs.window,
                 mw_prefs.inner.state.clone(),
                 mw_prefs.inner.ui_tx.clone(),
+                Rc::new(move || {
+                    if let (Some(inner), Some(window)) = (inner.upgrade(), win.upgrade()) {
+                        MainWindow { inner, window }.refresh_chat();
+                    }
+                }),
             );
         });
 
@@ -609,59 +1768,93 @@ impl MainWindow {
 
         // Session list selection
         let mw_sel = self.clone();
-        self.inner.session_list.connect_row_activated(move |_, row| {
-            let stored_id = row.widget_name().to_string();
-            if stored_id.is_empty() {
-                return;
-            }
-            let already_loaded = {
-                let st = mw_sel.inner.state.borrow();
-                st.live_sessions
-                    .values()
-                    .find(|s| s.stored_id == stored_id)
-                    .map(|s| s.live_id.clone())
-            };
-            if let Some(lid) = already_loaded {
-                mw_sel.inner.state.borrow_mut().main_session_id = Some(lid);
-                mw_sel.refresh_chat();
-            } else {
-                let _ = mw_sel.inner.ui_tx.send_blocking(UiCommand::ResumeSession {
-                    stored_id,
-                    for_spotlight: false,
-                });
-            }
-        });
+        self.inner
+            .session_list
+            .connect_row_activated(move |_, row| {
+                if row.has_css_class("session-row") {
+                    mw_sel.select_history(row.widget_name().as_str());
+                }
+            });
 
-        // Track manual scroll to pause auto-scroll
-        let vadj = self.inner.messages_scroll.vadjustment();
-        let inner_scroll = self.inner.clone();
-        vadj.connect_value_changed(move |adj| {
-            let at_bottom = adj.value() + adj.page_size() >= adj.upper() - 24.0;
-            *inner_scroll.auto_scroll.borrow_mut() = at_bottom;
-        });
-
-        // Placeholder visibility
+        // Placeholder visibility, send-button state (steer vs stop), slash popup
         let buf = self.inner.input_view.buffer();
         let ph = self.inner.input_placeholder.clone();
         buf.connect_changed(move |b| {
             ph.set_visible(b.char_count() == 0);
         });
+        let mw_buf = self.clone();
+        buf.connect_changed(move |b| {
+            let edit = &mw_buf.inner.draft_reuse.edit;
+            edit.set(edit.get().wrapping_add(1));
+            let generating = mw_buf.is_current_generating();
+            mw_buf.update_send_button(generating);
+            mw_buf.refresh_model_picker();
+            mw_buf.refresh_slash_popover();
+            mw_buf.refresh_draft_reuse_selection(b);
+        });
+        let inner = Rc::downgrade(&self.inner);
+        let window = self.window.downgrade();
+        buf.connect_mark_set(move |b, _, mark| {
+            if mark == &b.get_insert() || mark == &b.selection_bound() {
+                if let (Some(inner), Some(window)) = (inner.upgrade(), window.upgrade()) {
+                    MainWindow { inner, window }.refresh_draft_reuse_selection(b);
+                }
+            }
+        });
+
+        // Leaving the composer dismisses the slash popup.
+        let focus_ctrl = gtk4::EventControllerFocus::new();
+        let mw_focus = self.clone();
+        focus_ctrl.connect_is_focus_notify(move |ctrl| {
+            if !ctrl.contains_focus() {
+                // Defer: a click on a slash row moves focus into the
+                // popover first; only hide once focus has settled outside
+                // both the composer and the popover.
+                let mw_idle = mw_focus.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(120), move || {
+                    if !mw_idle.inner.input_view.has_focus() {
+                        mw_idle.hide_slash_popover();
+                    }
+                });
+            }
+        });
+        self.inner.input_view.add_controller(focus_ctrl);
 
         // Keyboard controller for composer (Enter send, Shift+Enter newline, Esc interrupt, Ctrl+V image)
         let key_ctrl = gtk4::EventControllerKey::new();
         key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let mw_key = self.clone();
         key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            // Slash-command popup navigation takes priority over send.
+            if mw_key.slash_popover_visible() {
+                match key {
+                    gdk::Key::Down | gdk::Key::Up => {
+                        mw_key.move_slash_selection(key == gdk::Key::Down);
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab => {
+                        mw_key.activate_selected_slash();
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::Escape => {
+                        mw_key.hide_slash_popover();
+                        return glib::Propagation::Stop;
+                    }
+                    _ => {}
+                }
+            }
             if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
                 if mods.contains(gdk::ModifierType::SHIFT_MASK) {
                     return glib::Propagation::Proceed;
                 }
-                mw_key.send_or_stop();
+                mw_key.composer_return();
                 return glib::Propagation::Stop;
             }
             if key == gdk::Key::Escape {
+                let buf = mw_key.inner.input_view.buffer();
+                let empty = buf.char_count() == 0;
                 let is_gen = mw_key.is_current_generating();
-                if is_gen {
+                if is_gen && empty {
                     mw_key.interrupt_current();
                     return glib::Propagation::Stop;
                 }
@@ -676,26 +1869,22 @@ impl MainWindow {
                     || formats.contain_mime_type("image/jpeg")
                     || formats.contain_mime_type("image/webp")
                 {
-                    clipboard.read_texture_async(
-                        None::<&gio::Cancellable>,
-                        move |res| {
-                            if let Ok(Some(tex)) = res {
-                                let png_bytes = tex.save_to_png_bytes();
-                                let slice = png_bytes.as_ref();
-                                let b64 =
-                                    base64::engine::general_purpose::STANDARD.encode(slice);
-                                let att = Attachment {
-                                    id: uuid::Uuid::new_v4().to_string(),
-                                    name: "clipboard.png".to_string(),
-                                    is_image: true,
-                                    mime: "image/png".to_string(),
-                                    base64_data: b64,
-                                    raw_bytes: slice.to_vec(),
-                                };
-                                mw_paste.add_attachment(att);
-                            }
-                        },
-                    );
+                    clipboard.read_texture_async(None::<&gio::Cancellable>, move |res| {
+                        if let Ok(Some(tex)) = res {
+                            let png_bytes = tex.save_to_png_bytes();
+                            let slice = png_bytes.as_ref();
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(slice);
+                            let att = Attachment {
+                                id: uuid::Uuid::new_v4().to_string(),
+                                name: "clipboard.png".to_string(),
+                                is_image: true,
+                                mime: "image/png".to_string(),
+                                base64_data: b64,
+                                raw_bytes: slice.to_vec(),
+                            };
+                            mw_paste.add_attachment(att);
+                        }
+                    });
                     return glib::Propagation::Stop;
                 }
             }
@@ -706,19 +1895,19 @@ impl MainWindow {
         // Drag and Drop support on composer
         let drop_target = gtk4::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
         let mw_drop = self.clone();
-        drop_target.connect_drop(move |_, val, _, _| {
-            if let Ok(file) = val.get::<gio::File>() {
-                if let Some(path) = file.path() {
-                    mw_drop.attach_path(&path);
-                    return true;
-                }
-            }
-            false
-        });
+        drop_target.connect_drop(move |_, val, _, _| mw_drop.single_file_drop(val));
         self.inner.input_view.add_controller(drop_target);
 
         // Send/Stop button
         let mw_send = self.clone();
+        let stop_mw = self.clone();
+        self.inner.stop_btn.connect_clicked(move |_| {
+            if stop_mw.is_current_generating()
+                && stop_mw.inner.state.borrow().connection == ConnectionStatus::Connected
+            {
+                stop_mw.interrupt_current();
+            }
+        });
         self.inner.send_btn.connect_clicked(move |_| {
             mw_send.send_or_stop();
         });
@@ -726,6 +1915,7 @@ impl MainWindow {
         // + Attach / Screenshot menu popover
         let mw_menu = self.clone();
         add_menu_btn.connect_clicked(move |btn| {
+            let lang = mw_menu.lang();
             let pop = gtk4::Popover::new();
             pop.set_parent(btn);
 
@@ -743,7 +1933,7 @@ impl MainWindow {
                 .spacing(8)
                 .build();
             shot_row.append(&gtk4::Image::from_icon_name("camera-photo-symbolic"));
-            shot_row.append(&gtk4::Label::new(Some("Скриншот")));
+            shot_row.append(&gtk4::Label::new(Some(tr(lang, "screenshot"))));
             let shot_btn = gtk4::Button::builder()
                 .child(&shot_row)
                 .css_classes(["flat"])
@@ -754,7 +1944,7 @@ impl MainWindow {
                 .spacing(8)
                 .build();
             file_row.append(&gtk4::Image::from_icon_name("document-open-symbolic"));
-            file_row.append(&gtk4::Label::new(Some("Файл")));
+            file_row.append(&gtk4::Label::new(Some(tr(lang, "files"))));
             let file_btn = gtk4::Button::builder()
                 .child(&file_row)
                 .css_classes(["flat"])
@@ -775,19 +1965,25 @@ impl MainWindow {
                 if hide {
                     mw_shot.window.set_visible(false);
                     let tx = mw_shot.inner.ui_tx.clone();
-                    glib::timeout_add_local_once(std::time::Duration::from_millis(140), move || {
-                        let _ = tx.send_blocking(UiCommand::CaptureScreenshot {
+                    glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(140),
+                        move || {
+                            let _ = tx.send_blocking(UiCommand::CaptureScreenshot {
+                                target: CaptureTarget::MainWindow,
+                                max_width: max_w,
+                                jpeg_quality: quality,
+                            });
+                        },
+                    );
+                } else {
+                    let _ = mw_shot
+                        .inner
+                        .ui_tx
+                        .send_blocking(UiCommand::CaptureScreenshot {
                             target: CaptureTarget::MainWindow,
                             max_width: max_w,
                             jpeg_quality: quality,
                         });
-                    });
-                } else {
-                    let _ = mw_shot.inner.ui_tx.send_blocking(UiCommand::CaptureScreenshot {
-                        target: CaptureTarget::MainWindow,
-                        max_width: max_w,
-                        jpeg_quality: quality,
-                    });
                 }
             });
 
@@ -795,15 +1991,7 @@ impl MainWindow {
             let mw_attach = mw_menu.clone();
             file_btn.connect_clicked(move |_| {
                 pop_f.popdown();
-                let dialog = gtk4::FileDialog::builder().title("Прикрепить файл").build();
-                let mw_cb = mw_attach.clone();
-                dialog.open(Some(&mw_attach.window), None::<&gio::Cancellable>, move |res| {
-                    if let Ok(file) = res {
-                        if let Some(path) = file.path() {
-                            mw_cb.attach_path(&path);
-                        }
-                    }
-                });
+                mw_attach.pick_local_attachment();
             });
 
             menu_box.append(&shot_btn);
@@ -813,42 +2001,16 @@ impl MainWindow {
         });
     }
 
-    fn attach_path(&self, path: &std::path::Path) {
-        let Ok(bytes) = std::fs::read(path) else {
-            return;
-        };
-        let name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("file")
-            .to_string();
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-        let (is_image, mime) = match ext.as_str() {
-            "png" => (true, "image/png"),
-            "jpg" | "jpeg" => (true, "image/jpeg"),
-            "webp" => (true, "image/webp"),
-            "pdf" => (false, "application/pdf"),
-            "txt" | "md" | "rs" | "py" | "json" | "toml" => (false, "text/plain"),
-            _ => (false, "application/octet-stream"),
-        };
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        self.add_attachment(Attachment {
-            id: uuid::Uuid::new_v4().to_string(),
-            name,
-            is_image,
-            mime: mime.to_string(),
-            base64_data: b64,
-            raw_bytes: bytes,
-        });
-    }
-
     pub fn add_attachment(&self, att: Attachment) {
         self.inner.pending_attachments.borrow_mut().push(att);
         self.refresh_attachments_strip();
+        self.update_send_button(self.is_current_generating());
+    }
+
+    fn add_attachments(&self, batch: Vec<Attachment>) {
+        self.inner.pending_attachments.borrow_mut().extend(batch);
+        self.refresh_attachments_strip();
+        self.update_send_button(self.is_current_generating());
     }
 
     fn refresh_attachments_strip(&self) {
@@ -856,41 +2018,82 @@ impl MainWindow {
         while let Some(c) = strip.first_child() {
             strip.remove(&c);
         }
-        let atts = self.inner.pending_attachments.borrow().clone();
-        strip.set_visible(!atts.is_empty());
+        let atts = self.inner.pending_attachments.borrow();
+        self.inner.attachments_scroll.set_visible(!atts.is_empty());
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
 
-        for att in atts {
+        // A clipped third row used to be the only indication that more files
+        // were attached. Start with two whole chips and an exact count; every
+        // file (and its own Remove) remains reachable without losing the draft.
+        let count = atts.len();
+        if count <= 2 {
+            self.inner.attachments_expanded.set(false);
+        }
+        let expanded = self.inner.attachments_expanded.get();
+        let more = &self.inner.attachment_disclosure;
+        more.set_visible(count > 2);
+        more.update_state(&[gtk4::accessible::State::Expanded(Some(expanded))]);
+        let label = if expanded {
+            format!(
+                "{} · {count}",
+                lang.t(
+                    "Свернуть вложения",
+                    "Collapse attachments",
+                    "Anhänge einklappen"
+                )
+            )
+        } else {
+            format!(
+                "{}: {}",
+                lang.t("Ещё вложения", "More attachments", "Weitere Anhänge"),
+                count.saturating_sub(2)
+            )
+        };
+        more.set_label(&label);
+        self.inner
+            .attachments_scroll
+            .set_max_content_height(if expanded { 140 } else { 100 });
+        for att in atts.iter().take(if expanded { count } else { 2 }) {
+            let (basename, remove_label) = attachment_chip_labels(&att.name, lang);
             let chip = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Horizontal)
                 .spacing(6)
+                .valign(gtk4::Align::Center)
                 .css_classes(["attachment-chip"])
+                .tooltip_text(basename)
                 .build();
 
             if att.is_image {
-                let gbytes = glib::Bytes::from(&att.raw_bytes);
-                if let Ok(tex) = gdk::Texture::from_bytes(&gbytes) {
-                    let pic = gtk4::Picture::for_paintable(&tex);
-                    pic.set_size_request(36, 36);
-                    pic.set_can_shrink(true);
-                    chip.append(&pic);
+                if let Some(thumb) = attachment_thumbnail(&att.id, &att.raw_bytes, 32, 32) {
+                    chip.append(&thumb);
+                } else {
+                    let icon = gtk4::Image::from_icon_name("image-x-generic-symbolic");
+                    icon.set_pixel_size(18);
+                    chip.append(&icon);
                 }
             } else {
                 let icon = gtk4::Image::from_icon_name("text-x-generic-symbolic");
+                icon.set_pixel_size(18);
                 chip.append(&icon);
             }
 
             let lbl = gtk4::Label::builder()
-                .label(&att.name)
-                .max_width_chars(18)
+                .label(basename)
+                .max_width_chars(20)
                 .ellipsize(gtk4::pango::EllipsizeMode::Middle)
+                .css_classes(["attachment-name"])
                 .build();
             chip.append(&lbl);
 
+            let rm_icon = gtk4::Image::from_icon_name("window-close-symbolic");
+            rm_icon.set_pixel_size(12);
             let rm_btn = gtk4::Button::builder()
-                .icon_name("window-close-symbolic")
-                .tooltip_text("Удалить")
-                .css_classes(["flat", "circular"])
+                .child(&rm_icon)
+                .tooltip_text(&remove_label)
+                .valign(gtk4::Align::Center)
+                .css_classes(["flat", "circular", "attachment-remove"])
                 .build();
+            rm_btn.update_property(&[gtk4::accessible::Property::Label(&remove_label)]);
             let mw_rm = self.clone();
             let att_id = att.id.clone();
             rm_btn.connect_clicked(move |_| {
@@ -900,10 +2103,13 @@ impl MainWindow {
                     .borrow_mut()
                     .retain(|a| a.id != att_id);
                 mw_rm.refresh_attachments_strip();
+                mw_rm.update_send_button(mw_rm.is_current_generating());
             });
             chip.append(&rm_btn);
-            strip.append(&chip);
+            strip.insert(&chip, -1);
         }
+        drop(atts);
+        self.refresh_attachment_clear();
     }
 
     fn is_current_generating(&self) -> bool {
@@ -917,73 +2123,171 @@ impl MainWindow {
     }
 
     fn interrupt_current(&self) {
-        let live_id = self.inner.state.borrow().main_session_id.clone();
+        if self.inner.opening.get().is_some()
+            || self.inner.state.borrow().connection != ConnectionStatus::Connected
+        {
+            return;
+        }
+        let st = self.inner.state.borrow();
+        let live_id = st.main_session_id.clone();
         if let Some(lid) = live_id {
-            let _ = self
-                .inner
-                .ui_tx
-                .send_blocking(UiCommand::Interrupt { live_session_id: lid });
+            let generation = st
+                .live_sessions
+                .get(&lid)
+                .map(|s| s.execution_generation)
+                .unwrap_or(0);
+            drop(st);
+            let _ = self.inner.ui_tx.send_blocking(UiCommand::Interrupt {
+                live_session_id: lid,
+                execution_generation: generation,
+            });
         }
     }
 
-    fn send_or_stop(&self) {
-        if self.is_current_generating() {
-            self.interrupt_current();
+    fn composer_return(&self) {
+        let buffer = self.inner.input_view.buffer();
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+        // Return submits text; it is not the Stop button. In particular a
+        // repeated key event must not stop a just-accepted first message.
+        if self.is_current_generating() && text.trim().is_empty() {
             return;
         }
+        self.send_or_stop();
+    }
 
+    fn send_or_stop(&self) {
+        if self.inner.opening.get().is_some()
+            || self.inner.state.borrow().connection != ConnectionStatus::Connected
+            || self.inner.ui_tx.is_closed()
+        {
+            return;
+        }
+        if self.active_id().is_none() {
+            self.sync_draft();
+        }
         let buf = self.inner.input_view.buffer();
         let text = buf
             .text(&buf.start_iter(), &buf.end_iter(), false)
             .to_string();
-        let atts = self.inner.pending_attachments.borrow().clone();
-        if text.trim().is_empty() && atts.is_empty() {
+        let trimmed = text.trim().to_string();
+        let has_files = !self.inner.pending_attachments.borrow().is_empty();
+        let has_input = !trimmed.is_empty() || has_files;
+
+        // Mid-turn steer: while the agent is generating, Enter / the send
+        // button injects the text into the running turn (Hermes
+        // `session.steer`) instead of interrupting it. Stop stays
+        // available with an empty composer (button) or Esc.
+        if self.is_current_generating() {
+            if trimmed.is_empty() {
+                // Only an explicitly displayed Stop button may interrupt. Files
+                // alone wait for the next turn; they are not a text correction.
+                if !has_files {
+                    self.interrupt_current();
+                }
+                return;
+            }
+            buf.set_text("");
+            let main_lid = self.inner.state.borrow().main_session_id.clone();
+            if let Some(lid) = main_lid {
+                {
+                    let mut st = self.inner.state.borrow_mut();
+                    if let Some(sess) = st.live_sessions.get_mut(&lid) {
+                        sess.messages.push(ChatMessage {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            role: MessageRole::User,
+                            text: trimmed.clone(),
+                            thinking: String::new(),
+                            thinking_duration_s: None,
+                            tools: Vec::new(),
+                            attachments: Vec::new(),
+                            is_streaming: false,
+                        });
+                    }
+                }
+                self.refresh_chat();
+                let generation = self
+                    .inner
+                    .state
+                    .borrow()
+                    .live_sessions
+                    .get(&lid)
+                    .map(|s| s.execution_generation)
+                    .unwrap_or(0);
+                let _ = self.inner.ui_tx.send_blocking(UiCommand::SteerSession {
+                    live_session_id: lid,
+                    text: trimmed,
+                    execution_generation: generation,
+                });
+            }
+            return;
+        }
+
+        if !has_input || self.model_pick_pending() {
+            return;
+        }
+
+        let is_slash = trimmed.starts_with('/');
+        let live_id = self.active_id();
+        if live_id.is_none() {
+            self.submit_first(text, trimmed, is_slash);
             return;
         }
 
         buf.set_text("");
-        self.inner.pending_attachments.borrow_mut().clear();
+        // Slash execution, like a steer, only transports text. Leave unsent
+        // attachments in this chat's draft rather than claiming they were sent.
+        let atts = if is_slash {
+            Vec::new()
+        } else {
+            std::mem::take(&mut *self.inner.pending_attachments.borrow_mut())
+        };
         self.refresh_attachments_strip();
-        *self.inner.auto_scroll.borrow_mut() = true;
+        self.hide_slash_popover();
 
-        let live_id = {
-            let mut st = self.inner.state.borrow_mut();
-            let lid = st.main_session_id.clone();
-            if let Some(ref id) = lid {
-                if let Some(sess) = st.live_sessions.get_mut(id) {
-                    sess.messages.push(ChatMessage {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        role: MessageRole::User,
-                        text: text.clone(),
-                        thinking: String::new(),
-                        thinking_duration_s: None,
-                        tools: Vec::new(),
-                        attachments: atts.clone(),
-                        approvals: Vec::new(),
-                        is_streaming: false,
-                    });
-                    sess.is_generating = true;
-                    sess.agent_status = AgentStatus::Thinking;
-                    sess.turn_started_at = Some(std::time::Instant::now());
-                }
-            }
-            lid
+        let user_msg = ChatMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            role: MessageRole::User,
+            text: trimmed.clone(),
+            thinking: String::new(),
+            thinking_duration_s: None,
+            tools: Vec::new(),
+            attachments: atts.iter().cloned().map(Into::into).collect(),
+            is_streaming: false,
         };
 
-        if live_id.is_some() {
-            self.refresh_chat();
+        {
+            let mut st = self.inner.state.borrow_mut();
+            if let Some(sess) = live_id.as_ref().and_then(|id| st.live_sessions.get_mut(id)) {
+                sess.messages.push(user_msg);
+                sess.await_local_turn();
+            }
         }
+        self.refresh_chat();
 
-        let _ = self.inner.ui_tx.send_blocking(UiCommand::SubmitPrompt {
-            live_session_id: live_id,
-            for_spotlight: false,
-            text,
-            attachments: atts,
-        });
+        if is_slash {
+            let _ = self.inner.ui_tx.send_blocking(UiCommand::ExecuteSlash {
+                live_session_id: live_id,
+                command: trimmed,
+            });
+        } else {
+            let _ = self.inner.ui_tx.send_blocking(UiCommand::SubmitPrompt {
+                live_session_id: live_id,
+                for_spotlight: false,
+                text: trimmed,
+                attachments: atts,
+            });
+        }
     }
 
     pub fn refresh_connection(&self) {
+        self.refresh_quick_switch();
+        self.sync_chat_find();
+        self.refresh_first_submit();
+        self.refresh_model_selector();
+        self.refresh_saved_history();
+        self.refresh_workspace();
         let st = self.inner.state.borrow();
+        let lang = resolve_lang(&st.config.language);
         let active = st.config.active_instance();
         self.inner.status_host_lbl.set_label(&active.name);
 
@@ -993,6 +2297,69 @@ impl MainWindow {
         self.inner
             .status_icon_slot
             .append(&agent_icon(active.kind, 18));
+
+        let note = st.connection_note.trim();
+        let (detail, tooltip, show_banner, banner_text, banner_error) = match &st.connection {
+            ConnectionStatus::Connected => {
+                let detail = if note.is_empty() {
+                    tr(lang, "connected").to_string()
+                } else {
+                    format!("{} · {note}", tr(lang, "connected"))
+                };
+                (detail.clone(), detail, false, String::new(), false)
+            }
+            ConnectionStatus::Connecting => {
+                let detail = tr(lang, "connecting").to_string();
+                let tip = if note.is_empty() {
+                    detail.clone()
+                } else {
+                    format!("{} · {note}…", tr(lang, "connecting"))
+                };
+                (detail, tip, false, String::new(), false)
+            }
+            ConnectionStatus::Disconnected => {
+                let show = !note.is_empty();
+                let tip = if note.is_empty() {
+                    tr(lang, "no_connection").to_string()
+                } else {
+                    format!("{} · {note}", tr(lang, "no_link"))
+                };
+                (
+                    tr(lang, "no_link").to_string(),
+                    tip,
+                    show,
+                    tr(lang, "hermes_unavailable").to_string(),
+                    true,
+                )
+            }
+            ConnectionStatus::Error(e) => {
+                let tip = if e.trim().is_empty() {
+                    tr(lang, "connection_error").to_string()
+                } else {
+                    format!("{}: {e}", tr(lang, "connection_error"))
+                };
+                (
+                    tr(lang, "connection_error").to_string(),
+                    tip,
+                    true,
+                    format!("{} · {e}", tr(lang, "hermes_unavailable_err")),
+                    true,
+                )
+            }
+        };
+
+        let short = if st.connection == ConnectionStatus::Connected && st.desktop_api.is_some() {
+            lang.t("Шлюз готов", "Gateway ready", "Gateway bereit")
+        } else {
+            detail.as_str()
+        };
+        self.inner.status.connection.set_label(short);
+        self.inner.status.host.set_tooltip_text(Some(&tooltip));
+        self.inner.status_detail_lbl.set_label(&detail);
+        self.inner
+            .status_detail_lbl
+            .set_tooltip_text(Some(&tooltip));
+        self.inner.instance_btn.set_tooltip_text(Some(&tooltip));
 
         let dot = &self.inner.status_dot;
         dot.remove_css_class("status-connected");
@@ -1005,137 +2372,114 @@ impl MainWindow {
                 dot.add_css_class("status-disconnected");
             }
         }
+        dot.set_tooltip_text(Some(&tooltip));
+
+        if show_banner {
+            self.inner.connection_banner_lbl.set_label(&banner_text);
+            self.inner.connection_banner.set_reveal_child(true);
+            if banner_error {
+                self.inner
+                    .connection_banner
+                    .add_css_class("connection-banner-error");
+            }
+        } else {
+            self.inner.connection_banner.set_reveal_child(false);
+        }
+        drop(st);
+        // Refresh the note even without a chat rebuild or draft edit.
+        // Leave Send and Stop on their existing status-update path.
+        self.refresh_composer_presentation(self.is_current_generating(), false);
     }
 
-    pub fn refresh_sessions(&self) {
-        let list = &self.inner.session_list;
-        while let Some(c) = list.first_child() {
-            list.remove(&c);
-        }
-
-        let query = self.inner.search_entry.text().to_string().to_lowercase();
-        let st = self.inner.state.borrow();
-        let active_stored_id = st
-            .main_session_id
-            .as_ref()
-            .and_then(|lid| st.live_sessions.get(lid))
-            .map(|s| s.stored_id.clone());
-
-        for sess in &st.sessions {
-            if !query.is_empty()
-                && !sess.title.to_lowercase().contains(&query)
-                && !sess.preview.to_lowercase().contains(&query)
-            {
-                continue;
+    /// The socket list is a small readiness response. The dashboard owns the
+    /// authoritative archive filter, project, unread and pin information.
+    pub(super) fn reload_history(&self) {
+        self.invalidate_sidebar_page();
+        let Some(api) = self.api() else { return };
+        let (draft, scope) = {
+            let state = self.state().borrow();
+            (
+                DraftOwner::from_config(&state.config),
+                crate::desktop_api::sessions::ChatRoute::capture(&api, &state.config),
+            )
+        };
+        let serial = self.inner.history_serial.get();
+        let mw = self.clone();
+        glib::spawn_future_local(async move {
+            let is_current = || {
+                serial == mw.inner.history_serial.get()
+                    && mw.api().is_some_and(|a| {
+                        if !a.same_connection(&api) || a.profile != api.profile {
+                            return false;
+                        }
+                        let st = mw.state().borrow();
+                        DraftOwner::from_config(&st.config) == draft
+                            && scope
+                                .as_ref()
+                                .is_none_or(|route| route.matches(&a, &st.config))
+                    })
+            };
+            glib::timeout_future(std::time::Duration::from_millis(100)).await;
+            if !is_current() {
+                return;
             }
-
-            let row = gtk4::ListBoxRow::new();
-            row.set_widget_name(&sess.stored_id);
-
-            let vbox = gtk4::Box::builder()
-                .orientation(gtk4::Orientation::Vertical)
-                .spacing(2)
-                .margin_start(8)
-                .margin_end(8)
-                .margin_top(6)
-                .margin_bottom(6)
-                .build();
-
-            let title_lbl = gtk4::Label::builder()
-                .label(&sess.title)
-                .xalign(0.0)
-                .ellipsize(gtk4::pango::EllipsizeMode::End)
-                .build();
-            let time_str = format_timestamp(sess.started_at);
-            let time_lbl = gtk4::Label::builder()
-                .label(&time_str)
-                .xalign(0.0)
-                .css_classes(["dim-label", "caption"])
-                .build();
-
-            vbox.append(&title_lbl);
-            vbox.append(&time_lbl);
-            row.set_child(Some(&vbox));
-
-            // Right-click context menu
-            let gesture = gtk4::GestureClick::builder().button(3).build();
-            let stored_id = sess.stored_id.clone();
-            let current_title = sess.title.clone();
-            let mw_ctx = self.clone();
-            let row_weak = row.downgrade();
-            gesture.connect_pressed(move |_, _, x, y| {
-                let Some(row_ref) = row_weak.upgrade() else {
-                    return;
-                };
-                let pop = gtk4::Popover::new();
-                pop.set_parent(&row_ref);
-                pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-
-                let menu_box = gtk4::Box::builder()
-                    .orientation(gtk4::Orientation::Vertical)
-                    .spacing(4)
-                    .margin_start(4)
-                    .margin_end(4)
-                    .margin_top(4)
-                    .margin_bottom(4)
-                    .build();
-
-                let rename_btn = gtk4::Button::builder()
-                    .label("Переименовать")
-                    .css_classes(["flat"])
-                    .build();
-                let del_btn = gtk4::Button::builder()
-                    .label("Удалить")
-                    .css_classes(["flat", "destructive-action"])
-                    .build();
-
-                let pop_r = pop.clone();
-                let mw_r = mw_ctx.clone();
-                let sid_r = stored_id.clone();
-                let title_r = current_title.clone();
-                rename_btn.connect_clicked(move |_| {
-                    pop_r.popdown();
-                    mw_r.open_rename_dialog(&sid_r, &title_r);
-                });
-
-                let pop_d = pop.clone();
-                let mw_d = mw_ctx.clone();
-                let sid_d = stored_id.clone();
-                del_btn.connect_clicked(move |_| {
-                    pop_d.popdown();
-                    let live_id = mw_d
-                        .inner
-                        .state
-                        .borrow()
-                        .live_sessions
-                        .values()
-                        .find(|s| s.stored_id == sid_d)
-                        .map(|s| s.live_id.clone());
-                    let _ = mw_d.inner.ui_tx.send_blocking(UiCommand::DeleteSession {
-                        stored_id: sid_d.clone(),
-                        live_id,
-                    });
-                });
-
-                menu_box.append(&rename_btn);
-                menu_box.append(&del_btn);
-                pop.set_child(Some(&menu_box));
-                pop.popup();
-            });
-            row.add_controller(gesture);
-
-            list.append(&row);
-            if active_stored_id.as_deref() == Some(&sess.stored_id) {
-                list.select_row(Some(&row));
+            let Ok(page) = api
+                .get(
+                    "/api/sessions?offset=0&limit=100&min_messages=0&archived=exclude&order=recent",
+                )
+                .await
+            else {
+                return;
+            };
+            if !is_current() || !page["sessions"].is_array() {
+                return;
             }
-        }
+            let proof = scope.filter(|_| quick_switch::proven_page(&page, &api.profile));
+            let mut sessions = crate::protocol::parse_session_list(&page);
+            let mut st = mw.state().borrow_mut();
+            for item in &mut sessions {
+                if let Some(chat) = st
+                    .live_sessions
+                    .values()
+                    .find(|c| c.stored_id == item.stored_id)
+                {
+                    item.running = chat.is_generating;
+                }
+            }
+            st.sessions = sessions;
+            drop(st);
+            mw.commit_quick_inventory(proof);
+            mw.refresh_sessions();
+        });
+    }
+
+    pub(in crate::ui) fn invalidate_sidebar_page(&self) {
+        self.inner
+            .history_serial
+            .set(self.inner.history_serial.get().wrapping_add(1));
+        self.invalidate_quick_inventory();
+    }
+
+    pub(in crate::ui) fn discard_pending_sidebar_page(&self) {
+        self.inner
+            .history_serial
+            .set(self.inner.history_serial.get().wrapping_add(1));
+    }
+
+    pub(super) fn clear_deleted_draft(&self, id: &str) {
+        let key = (
+            DraftOwner::from_config(&self.state().borrow().config),
+            Some(id.to_owned()),
+        );
+        self.inner.drafts.borrow_mut().remove(&key);
     }
 
     fn open_rename_dialog(&self, session_id: &str, current_title: &str) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let dialog = gtk4::Window::builder()
             .transient_for(&self.window)
             .modal(true)
-            .title("Переименовать")
+            .title(tr(lang, "rename"))
             .default_width(340)
             .resizable(false)
             .build();
@@ -1155,9 +2499,9 @@ impl MainWindow {
             .spacing(8)
             .halign(gtk4::Align::End)
             .build();
-        let cancel_btn = gtk4::Button::with_label("Отмена");
+        let cancel_btn = gtk4::Button::with_label(tr(lang, "cancel"));
         let save_btn = gtk4::Button::builder()
-            .label("Сохранить")
+            .label(tr(lang, "save"))
             .css_classes(["suggested-action"])
             .build();
 
@@ -1190,8 +2534,93 @@ impl MainWindow {
         dialog.present();
     }
 
+    fn desktop_navigation(&self, lang: crate::i18n::ResolvedLang) {
+        let nav = &self.inner.desktop_nav;
+        self.inner.nav_entries.borrow_mut().clear();
+        while let Some(c) = nav.first_child() {
+            nav.remove(&c);
+        }
+        let add_nav = |symbol, name| {
+            let (btn, lab) = desktop::labeled_button(symbol, name);
+            lab.set_hexpand(true);
+            lab.set_xalign(0.);
+            btn.set_tooltip_text(Some(name));
+            nav.append(&btn);
+            btn
+        };
+        let target = self.inner.new_session_btn.downgrade();
+        let new_chat = add_nav("list-add-symbolic", tr(lang, "new_session"));
+        new_chat.connect_clicked(move |_| {
+            if let Some(target) = target.upgrade() {
+                target.emit_clicked();
+            }
+        });
+        for route in [
+            desktop::Route::Capabilities,
+            desktop::Route::Artifacts,
+            desktop::Route::Starmap,
+            desktop::Route::Messaging,
+        ] {
+            let btn = add_nav(route.icon(), route.label(lang));
+            let mw = self.clone();
+            btn.connect_clicked(move |_| route.open(&mw));
+            self.inner.nav_entries.borrow_mut().push((route, btn));
+        }
+        self.set_destination_route(self.inner.destination_route.get());
+    }
+
     pub fn refresh_appearance(&self) {
+        self.refresh_workspace();
         let st = self.inner.state.borrow();
+        let desktop = st.config.appearance.ui_style != "classic";
+        if desktop {
+            self.window.add_css_class("hermes-desktop");
+            self.desktop_navigation(resolve_lang(&st.config.language));
+        } else {
+            self.window.remove_css_class("hermes-desktop");
+            self.return_to_chat();
+        }
+        self.inner.status.root.set_visible(desktop);
+        self.inner.desktop_title.set_visible(desktop);
+        self.inner.chat_title_lbl.set_visible(!desktop);
+        self.inner.classic_status.set_visible(!desktop);
+        self.inner.desktop_prefs.set_visible(desktop);
+        self.inner.header_shortcuts.set_visible(desktop);
+        self.inner.desktop_hide.set_visible(desktop);
+        self.inner.desktop_search.set_visible(desktop);
+        self.inner.search_toggle_btn.set_visible(!desktop);
+        self.inner
+            .desktop_hide
+            .set_tooltip_text(Some(&format!("{}  F9", tr(self.lang(), "sidebar"))));
+        self.inner
+            .desktop_search
+            .set_tooltip_text(Some(self.lang().t(
+                "Поиск по списку чатов",
+                "Filter chats",
+                "Chats filtern",
+            )));
+        self.inner
+            .desktop_prefs
+            .set_tooltip_text(Some(tr(self.lang(), "settings")));
+        self.inner
+            .toggle_sidebar_btn
+            .set_visible(!desktop || !self.inner.shell.shows_sidebar());
+        self.inner
+            .shell
+            .set_max_sidebar_width(if desktop { 275. } else { 320. });
+        self.inner
+            .shell
+            .set_min_sidebar_width(if desktop { 232. } else { 280. });
+        self.inner.profiles_btn.set_visible(desktop);
+        self.inner.artifacts_btn.set_visible(desktop);
+        self.inner.inspector_btn.set_visible(desktop);
+        if !desktop {
+            self.inner.chat_split.set_show_sidebar(false);
+        }
+        self.inner.desktop_nav.set_visible(desktop);
+        self.inner.new_session_btn.set_visible(!desktop);
+        self.inner.skills_btn.set_visible(!desktop);
+        self.inner.tools_btn.set_visible(!desktop);
         let sp = match st.config.appearance.message_spacing.as_str() {
             "compact" => 8,
             "spacious" => 18,
@@ -1208,15 +2637,237 @@ impl MainWindow {
             .model_btn
             .set_visible(st.config.appearance.composer_show_model);
         self.inner
-            .context_ring
+            .context_btn
             .set_visible(st.config.appearance.composer_show_context);
         if !st.config.appearance.composer_show_timer {
             self.inner.turn_timer_lbl.set_visible(false);
         }
     }
 
+    fn open_command_palette(&self) {
+        if self.window.visible_dialog().is_some() {
+            return;
+        }
+        // Opening the existing palette must not make a covered composer
+        // eligible by changing the focus or leaving another chat surface.
+        let editor_scope = self.composer_focus_scope(None);
+        self.retire_chat_outline(true);
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        let previous = gtk4::prelude::GtkWindowExt::focus(&self.window).map(|w| w.downgrade());
+        let dialog = gtk4::Window::builder()
+            .title(tr(lang, "command_palette"))
+            .transient_for(&self.window)
+            .modal(true)
+            .default_width(self.window.width().clamp(320, 460))
+            .default_height(360)
+            .build();
+        let content = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(8)
+            .margin_top(16)
+            .margin_bottom(16)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+        let search = gtk4::SearchEntry::builder()
+            .placeholder_text(tr(lang, "search_placeholder"))
+            .build();
+        let list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        let actions = [
+            ("new_session", self.inner.new_session_btn.clone()),
+            ("skills", self.inner.skills_btn.clone()),
+            ("tools", self.inner.tools_btn.clone()),
+            ("export_chat", self.inner.artifacts_btn.clone()),
+            ("settings", self.inner.prefs_btn.clone()),
+            ("select_model", self.inner.model_btn.clone()),
+            ("select_instance", self.inner.instance_btn.clone()),
+            ("sidebar", self.inner.toggle_sidebar_btn.clone()),
+        ];
+        let quick = gtk4::Button::new();
+        let mw = self.clone();
+        let quick_focus = previous.clone();
+        quick.connect_clicked(move |_| {
+            mw.open_quick_switch(quick_focus.clone());
+        });
+        let outline = self.chat_outline_ticket().map(|(context, serial)| {
+            let action = gtk4::Button::new();
+            let mw = self.clone();
+            let focus = previous.clone();
+            action.connect_clicked(move |_| {
+                if mw
+                    .chat_outline_ticket()
+                    .is_some_and(|(now, current)| serial == current && context.same(&now))
+                {
+                    mw.open_chat_outline(focus.clone());
+                }
+            });
+            (chat_find::outline::title(lang), action)
+        });
+        let help = gtk4::Button::new();
+        let mw = self.clone();
+        help.connect_clicked(move |_| {
+            mw.open_keyboard_help(previous.clone());
+        });
+        // Closing on a physical key press can send its repeats to the
+        // composer or the next modal. The key must actually be released.
+        type PendingQuick = Option<(glib::WeakRef<gtk4::Button>, glib::GString)>;
+        let held = Rc::new(RefCell::new(quick_switch::KeyHold::default()));
+        let pending: Rc<RefCell<PendingQuick>> = Rc::new(RefCell::new(None));
+        enum Action {
+            Button(gtk4::Button),
+            Composer {
+                main: MainWindow,
+                scope: attachment_ingress::Scope,
+            },
+        }
+        let mut rows = Vec::new();
+        let routes = desktop::ROUTES.iter().map(|&route| {
+            let target = gtk4::Button::new();
+            let mw = self.clone();
+            target.connect_clicked(move |_| route.open(&mw));
+            (route.label(lang), target)
+        });
+        for (text, target) in actions
+            .into_iter()
+            .map(|(key, target)| (tr(lang, key), target))
+            .chain([
+                (quick_switch::title(lang), quick.clone()),
+                (chat_find::title(lang), self.inner.chat_find.button.clone()),
+            ])
+            .chain(outline)
+            .chain([(shortcuts::title(lang), help)])
+            .map(|(title, button)| (title, Action::Button(button)))
+            .chain(editor_scope.map(|scope| {
+                (
+                    composer_focus::title(lang),
+                    Action::Composer {
+                        main: self.clone(),
+                        scope,
+                    },
+                )
+            }))
+            .chain(routes.map(|(title, button)| (title, Action::Button(button))))
+        {
+            let button = gtk4::Button::builder()
+                .label(text)
+                .css_classes(["flat"])
+                .build();
+            let weak_dialog = dialog.downgrade();
+            let choice_keys = held.clone();
+            let pending = pending.clone();
+            let query = search.downgrade();
+            button.connect_clicked(move |b| {
+                if choice_keys.borrow().held() {
+                    if choice_keys.borrow_mut().consume_arm() {
+                        if let Some(search) = query.upgrade() {
+                            pending.replace(Some((b.downgrade(), search.text())));
+                        }
+                    }
+                    return;
+                }
+                match &target {
+                    Action::Button(target) => {
+                        if let Some(dialog) = weak_dialog.upgrade() {
+                            dialog.close();
+                        }
+                        target.emit_clicked();
+                    }
+                    Action::Composer { main, scope } => {
+                        if b.is_mapped() && b.is_sensitive() {
+                            if let Some(dialog) = weak_dialog.upgrade() {
+                                if !main.focus_composer_from_palette(&dialog, scope) {
+                                    b.set_sensitive(false);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+            let row = gtk4::ListBoxRow::builder().child(&button).build();
+            list.append(&row);
+            rows.push((text.to_lowercase(), row, button));
+        }
+        let rows = Rc::new(rows);
+        let filtered = rows.clone();
+        search.connect_search_changed(move |search| {
+            let query = search.text().to_lowercase();
+            for (name, row, _) in filtered.iter() {
+                row.set_visible(name.contains(&query));
+            }
+        });
+        search.connect_activate(move |search| {
+            let query = search.text().to_lowercase();
+            if let Some((_, _, button)) = rows.iter().find(|(name, _, _)| name.contains(&query)) {
+                button.emit_clicked();
+            }
+        });
+        let changed = held.clone();
+        let queued = pending.clone();
+        search.connect_changed(move |_| {
+            changed.borrow_mut().cancel_pick();
+            queued.take();
+        });
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_name(Some("quick-chat-palette-keys"));
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let pressed = held.clone();
+        let queued = pending.clone();
+        keys.connect_key_pressed(move |_, key, code, mods| {
+            let result = pressed.borrow_mut().press(key, code, mods);
+            if matches!(key, gdk::Key::Escape | gdk::Key::F1) {
+                queued.take();
+            }
+            result.unwrap_or(glib::Propagation::Proceed)
+        });
+        let weak_dialog = dialog.downgrade();
+        let query = search.downgrade();
+        let released = held.clone();
+        let queued = pending.clone();
+        keys.connect_key_released(move |_, key, code, _| {
+            let decision = released.borrow_mut().release(key, code);
+            if let Some(dismiss) = decision {
+                let item = queued.take();
+                if dismiss {
+                    if let Some(dialog) = weak_dialog.upgrade() {
+                        dialog.close();
+                    }
+                } else if let Some((button, exact)) = item {
+                    if query.upgrade().is_some_and(|e| e.text() == exact) {
+                        if let Some(button) = button.upgrade().filter(|w| w.is_mapped()) {
+                            button.emit_clicked();
+                        }
+                    }
+                }
+            }
+        });
+        dialog.connect_close_request(move |_| {
+            if held.borrow_mut().defer_close() {
+                pending.take();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        dialog.add_controller(keys);
+        content.append(&search);
+        content.append(
+            &gtk4::ScrolledWindow::builder()
+                .child(&list)
+                .vexpand(true)
+                .hscrollbar_policy(gtk4::PolicyType::Never)
+                .build(),
+        );
+        dialog.set_child(Some(&content));
+        dialog.present();
+        search.grab_focus();
+    }
+
     pub fn refresh_usage(&self) {
         let st = self.inner.state.borrow();
+        let lang = resolve_lang(&st.config.language);
         let tip = st
             .main_session_id
             .as_ref()
@@ -1225,22 +2876,81 @@ impl MainWindow {
                 let u = &s.context_usage;
                 if u.max_tokens > 0 {
                     format!(
-                        "Контекст: {:.1}k / {:.0}k ({}%)",
+                        "{}: {:.1}k / {:.0}k ({}%)",
+                        tr(lang, "context_label"),
                         u.used_tokens as f64 / 1000.0,
                         u.max_tokens as f64 / 1000.0,
                         u.percent
                     )
                 } else {
-                    "Контекст: 0%".to_string()
+                    format!("{}: 0%", tr(lang, "context_label"))
                 }
             })
-            .unwrap_or_else(|| "Контекст: 0%".to_string());
+            .unwrap_or_else(|| format!("{}: 0%", tr(lang, "context_label")));
+        let usage = st
+            .main_session_id
+            .as_ref()
+            .and_then(|id| st.live_sessions.get(id))
+            .map(|s| s.context_usage.used_tokens)
+            .unwrap_or(0);
+        self.inner.status.usage.set_visible(usage > 0);
+        self.inner
+            .status
+            .usage
+            .set_label(&format!("{:.1}k tok", usage as f64 / 1000.));
+        self.inner.status.usage.set_tooltip_text(Some(&tip));
         self.inner.context_ring.set_tooltip_text(Some(&tip));
+        self.inner
+            .context_btn
+            .update_property(&[gtk4::accessible::Property::Label(&tip)]);
+        self.inner.context_btn.set_tooltip_text(Some(&tip));
+        self.start_context_animation();
         self.inner.context_ring.queue_draw();
     }
 
+    fn start_context_animation(&self) {
+        if self.inner.context_anim_source.borrow().is_some() {
+            return;
+        }
+        let mw = self.clone();
+        let id = glib::timeout_add_local(std::time::Duration::from_millis(16), move || {
+            let target = {
+                let st = mw.inner.state.borrow();
+                st.main_session_id
+                    .as_ref()
+                    .and_then(|sid| st.live_sessions.get(sid))
+                    .map(|s| s.context_usage.percent as f64)
+                    .unwrap_or(0.0)
+            };
+            let mut pct = mw.inner.context_anim_pct.borrow_mut();
+            let diff = target - *pct;
+            if diff.abs() < 0.6 {
+                *pct = target;
+                drop(pct);
+                mw.inner.context_ring.queue_draw();
+                *mw.inner.context_anim_source.borrow_mut() = None;
+                return glib::ControlFlow::Break;
+            }
+            *pct += diff * 0.22;
+            drop(pct);
+            mw.inner.context_ring.queue_draw();
+            glib::ControlFlow::Continue
+        });
+        *self.inner.context_anim_source.borrow_mut() = Some(id);
+    }
+
     pub fn refresh_status_only(&self) {
+        self.sync_chat_find();
+        self.refresh_workspace();
         self.refresh_usage();
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        if self.active_id().is_none() {
+            self.inner
+                .desktop_title_text
+                .set_label(tr(lang, "new_session"));
+            self.inner.chat_title_lbl.set_label("Caduceus");
+        }
+        let secs = tr(lang, "seconds_short");
 
         let (title, is_gen, status, started_at, last_dur) = {
             let st = self.inner.state.borrow();
@@ -1267,12 +2977,20 @@ impl MainWindow {
             )
         };
 
-        self.inner.chat_title_lbl.set_label(if title.is_empty() {
-            "Caduceus"
-        } else {
-            &title
-        });
+        self.inner
+            .chat_title_lbl
+            .set_label(if title.is_empty() { "Caduceus" } else { &title });
 
+        self.inner
+            .desktop_title_text
+            .set_label(if title.trim().is_empty() {
+                tr(lang, "new_session")
+            } else {
+                &title
+            });
+        self.inner
+            .desktop_title
+            .set_tooltip_text((!title.is_empty()).then_some(title.as_str()));
         self.update_send_button(is_gen);
         match &status {
             AgentStatus::Idle => {
@@ -1280,55 +2998,67 @@ impl MainWindow {
                 self.inner.agent_spinner.stop();
             }
             AgentStatus::Thinking => {
-                self.inner.agent_status_lbl.set_label("Thinking");
+                self.inner.agent_status_lbl.set_label(tr(lang, "thinking"));
+                self.inner
+                    .agent_activity_box
+                    .set_tooltip_text(Some(tr(lang, "thinking")));
                 self.inner.agent_activity_box.set_visible(true);
                 self.inner.agent_spinner.start();
             }
             AgentStatus::Tool(name) => {
-                self.inner
-                    .agent_status_lbl
-                    .set_label(&format!("Tool: {name}"));
+                let name = super::widgets::status_tool_name(name, lang);
+                let label = format!("{}: {name}", tr(lang, "using_tool"));
+                self.inner.agent_status_lbl.set_label(&label);
+                self.inner.agent_activity_box.set_tooltip_text(Some(&label));
                 self.inner.agent_activity_box.set_visible(true);
                 self.inner.agent_spinner.start();
             }
         }
 
-        let show_timer = self.inner.state.borrow().config.appearance.composer_show_timer;
+        let show_timer = self
+            .inner
+            .state
+            .borrow()
+            .config
+            .appearance
+            .composer_show_timer;
         if !show_timer {
             self.inner.turn_timer_lbl.set_visible(false);
         } else if is_gen {
             if let Some(t0) = started_at {
-                self.inner
-                    .turn_timer_lbl
-                    .set_label(&format!("{:.1} с", t0.elapsed().as_secs_f64()));
+                self.set_timer_text(&format!("{:.1} {secs}", t0.elapsed().as_secs_f64()));
                 self.inner.turn_timer_lbl.set_visible(true);
             }
             if self.inner.timer_source.borrow().is_none() {
                 let mw_t = self.clone();
-                let id = glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
-                    let st = mw_t.inner.state.borrow();
-                    let active = st
-                        .main_session_id
-                        .as_ref()
-                        .and_then(|sid| st.live_sessions.get(sid));
-                    if let Some(sess) = active {
-                        if sess.is_generating {
-                            if let Some(t0) = sess.turn_started_at {
-                                mw_t.inner
-                                    .turn_timer_lbl
-                                    .set_label(&format!("{:.1} с", t0.elapsed().as_secs_f64()));
-                                mw_t.inner.turn_timer_lbl.set_visible(true);
+                let id =
+                    glib::timeout_add_local(std::time::Duration::from_millis(100), move || {
+                        let st = mw_t.inner.state.borrow();
+                        let active = st
+                            .main_session_id
+                            .as_ref()
+                            .and_then(|sid| st.live_sessions.get(sid));
+                        if let Some(sess) = active {
+                            if sess.is_generating {
+                                if let Some(t0) = sess.turn_started_at {
+                                    let secs =
+                                        tr(resolve_lang(&st.config.language), "seconds_short");
+                                    mw_t.set_timer_text(&format!(
+                                        "{:.1} {secs}",
+                                        t0.elapsed().as_secs_f64()
+                                    ));
+                                    mw_t.inner.turn_timer_lbl.set_visible(true);
+                                }
+                                return glib::ControlFlow::Continue;
                             }
-                            return glib::ControlFlow::Continue;
                         }
-                    }
-                    *mw_t.inner.timer_source.borrow_mut() = None;
-                    glib::ControlFlow::Break
-                });
+                        *mw_t.inner.timer_source.borrow_mut() = None;
+                        glib::ControlFlow::Break
+                    });
                 *self.inner.timer_source.borrow_mut() = Some(id);
             }
         } else if let Some(d) = last_dur {
-            self.inner.turn_timer_lbl.set_label(&format!("{d:.1} с"));
+            self.set_timer_text(&format!("{d:.1} {secs}"));
             self.inner.turn_timer_lbl.set_visible(true);
         } else {
             self.inner.turn_timer_lbl.set_visible(false);
@@ -1336,23 +3066,118 @@ impl MainWindow {
     }
 
     fn update_send_button(&self, generating: bool) {
-        let lang = resolve_lang(&self.inner.state.borrow().config.language);
-        if generating {
+        self.refresh_composer_presentation(generating, true);
+    }
+
+    fn refresh_composer_presentation(&self, generating: bool, update_controls: bool) {
+        self.refresh_attachment_clear();
+        let buf = self.inner.input_view.buffer();
+        let text = buf.text(&buf.start_iter(), &buf.end_iter(), false);
+        let has_text = !text.trim().is_empty();
+        let has_attachments = !self.inner.pending_attachments.borrow().is_empty();
+        let has_input = has_text || has_attachments;
+        let (lang, connected, link_hint) = {
+            let st = self.inner.state.borrow();
+            let lang = resolve_lang(&st.config.language);
+            (
+                lang,
+                st.connection == ConnectionStatus::Connected,
+                composer_link_hint(lang, &st.connection, has_input),
+            )
+        };
+        let opening = self.inner.opening.get().is_some();
+        let wait_files = lang.t(
+            "Вложения останутся для следующего сообщения",
+            "Attachments are kept for your next message",
+            "Anhänge bleiben für deine nächste Nachricht erhalten",
+        );
+        let notice = if connected {
+            (!opening && has_attachments && (generating || text.trim_start().starts_with('/')))
+                .then_some(wait_files)
+        } else {
+            link_hint.filter(|_| has_input)
+        };
+        let note = &self.inner.attachment_notice;
+        let text_to_show = notice.unwrap_or_default();
+        if note.label().as_str() != text_to_show {
+            note.set_label(text_to_show);
+        }
+        note.set_visible(notice.is_some());
+        if !update_controls {
+            return;
+        }
+
+        if opening {
+            self.inner.send_btn.set_sensitive(false);
+            self.inner.send_btn.set_tooltip_text(Some(lang.t(
+                "Чат открывается",
+                "Opening chat",
+                "Chat wird geöffnet",
+            )));
+            self.inner.stop_btn.set_visible(false);
+            return;
+        }
+        self.inner.stop_btn.set_tooltip_text(Some(tr(lang, "stop")));
+        self.inner
+            .stop_btn
+            .set_visible(connected && generating && has_input);
+        if !connected || (generating && has_attachments && !has_text) {
+            self.inner.send_btn.set_icon_name("go-next-symbolic");
+            self.inner
+                .send_btn
+                .set_tooltip_text(Some(link_hint.unwrap_or(wait_files)));
+            self.inner.send_btn.remove_css_class("destructive-action");
+            self.inner.send_btn.add_css_class("suggested-action");
+            self.inner.send_btn.set_sensitive(false);
+            return;
+        }
+        if generating && has_text {
+            // Typing during a turn => button sends a mid-turn steer.
+            self.inner.send_btn.set_icon_name("go-next-symbolic");
+            self.inner
+                .send_btn
+                .set_tooltip_text(Some(tr(lang, "steer_send")));
+            self.inner.send_btn.remove_css_class("destructive-action");
+            self.inner.send_btn.add_css_class("suggested-action");
+            self.inner.send_btn.set_sensitive(true);
+        } else if generating {
             self.inner
                 .send_btn
                 .set_icon_name("media-playback-stop-symbolic");
             self.inner.send_btn.set_tooltip_text(Some(tr(lang, "stop")));
             self.inner.send_btn.remove_css_class("suggested-action");
             self.inner.send_btn.add_css_class("destructive-action");
+            self.inner.send_btn.set_sensitive(true);
         } else {
             self.inner.send_btn.set_icon_name("go-next-symbolic");
-            self.inner.send_btn.set_tooltip_text(Some(tr(lang, "send")));
+            let picking = self.model_pick_pending();
+            let first_block = self.first_submit_block(&text);
+            self.inner
+                .send_btn
+                .set_tooltip_text(Some(if let Some(hint) = first_block {
+                    hint
+                } else if picking {
+                    model_picker::pending_text(lang)
+                } else {
+                    tr(lang, "send")
+                }));
             self.inner.send_btn.remove_css_class("destructive-action");
             self.inner.send_btn.add_css_class("suggested-action");
+            // Keep the draft and wait for an explicitly selected route.
+            self.inner
+                .send_btn
+                .set_sensitive(has_input && !picking && first_block.is_none());
+        }
+    }
+
+    fn set_timer_text(&self, text: &str) {
+        if self.inner.turn_timer_lbl.label() != text {
+            self.inner.turn_timer_lbl.set_label(text);
         }
     }
 
     pub fn update_streaming_delta(&self) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let text_opt = {
             let st = self.inner.state.borrow();
             st.main_session_id
@@ -1365,72 +3190,323 @@ impl MainWindow {
         if let (Some(text), Some(body_box)) =
             (text_opt, self.inner.streaming_body_box.borrow().as_ref())
         {
-            render_markdown_into(body_box, &text);
-            self.scroll_to_bottom_if_enabled();
+            // Throttle markdown re-renders: re-parsing the whole growing
+            // message on every token is O(n^2) and lags the UI. The final
+            // full refresh on MessageComplete renders the exact text.
+            let now = std::time::Instant::now();
+            let due = self
+                .inner
+                .stream_render_at
+                .borrow()
+                .map(|t| now.duration_since(t) >= std::time::Duration::from_millis(90))
+                .unwrap_or(true);
+            if due {
+                *self.inner.stream_render_at.borrow_mut() = Some(now);
+                self.before_latest_layout();
+                self.park_latest_focus(body_box);
+                render_markdown_into(body_box, &text, lang);
+                self.chat_find_body_changed(body_box);
+            }
+            self.request_latest_motion();
             return;
         }
         self.refresh_chat();
     }
 
     pub fn update_streaming_reasoning(&self) {
+        // Hot path during thinking: update the existing label in place.
+        // A full refresh_chat() here rebuilt every message widget on each
+        // delta, which is what made scrolling/streaming lag.
+        let thinking_opt = {
+            let st = self.inner.state.borrow();
+            st.main_session_id
+                .as_ref()
+                .and_then(|sid| st.live_sessions.get(sid))
+                .and_then(|s| s.messages.last())
+                .filter(|m| m.role == MessageRole::Assistant)
+                .map(|m| m.thinking.clone())
+        };
+        if let (Some(text), Some(lbl)) = (
+            thinking_opt,
+            self.inner.streaming_thinking_label.borrow().clone(),
+        ) {
+            let trimmed = text.trim();
+            if lbl.label() != trimmed {
+                self.before_latest_layout();
+                lbl.set_label(trimmed);
+            }
+            self.request_latest_motion();
+            return;
+        }
         self.refresh_chat();
     }
 
+    fn sync_draft(&self) {
+        let key = draft_key_for(&self.inner.state.borrow());
+        let previous = self.inner.draft_key.replace(Some(key.clone()));
+        let Some(old) = previous else { return };
+        if old == key {
+            return;
+        }
+        self.inner
+            .draft_serial
+            .set(self.inner.draft_serial.get().wrapping_add(1));
+        self.dismiss_attachment_feedback();
+        let buf = self.inner.input_view.buffer();
+        let draft = Draft {
+            text: buf
+                .text(&buf.start_iter(), &buf.end_iter(), false)
+                .to_string(),
+            cursor: buf.cursor_position(),
+            attachments: self.inner.pending_attachments.take(),
+        };
+        let mut drafts = self.inner.drafts.borrow_mut();
+        if !draft.text.is_empty() || !draft.attachments.is_empty() {
+            drafts.insert(old, draft);
+        }
+        let next = drafts.remove(&key).unwrap_or_default();
+        drop(drafts);
+        self.inner.pending_attachments.replace(next.attachments);
+        self.inner.attachments_expanded.set(false);
+        buf.set_text(&next.text);
+        buf.place_cursor(&buf.iter_at_offset(next.cursor));
+        self.hide_slash_popover();
+        self.refresh_attachments_strip();
+    }
+
     pub fn refresh_chat(&self) {
+        self.refresh_quick_switch();
+        self.sync_chat_find();
+        self.refresh_first_submit();
+        self.refresh_model_selector();
+        self.refresh_saved_history();
+        self.refresh_agents_count();
+        self.sync_draft();
         self.refresh_status_only();
+        if self.inner.chat_split.shows_sidebar() {
+            self.inner.inspector.update(self);
+        }
 
         let container = &self.inner.messages_box;
-        while let Some(c) = container.first_child() {
-            container.remove(&c);
-        }
-        *self.inner.streaming_body_box.borrow_mut() = None;
+        let clear = || {
+            self.inner.draft_reuse.clear_rows();
+            self.before_latest_layout();
+            let focus = self.park_latest_focus(container);
+            while let Some(c) = container.first_child() {
+                container.remove(&c);
+            }
+            *self.inner.streaming_body_box.borrow_mut() = None;
+            *self.inner.streaming_thinking_label.borrow_mut() = None;
 
+            self.inner.last_chat_sig.borrow_mut().clear();
+            focus
+        };
         let st = self.inner.state.borrow();
+        let lang = resolve_lang(&st.config.language);
+        let desktop = st.config.appearance.ui_style != "classic";
+        let scope = chat_find::TranscriptScope::from_state(&st);
+        let mut mounted = chat_find::Mounted::new(scope.clone());
+        let mut latest_rows = latest_scroll::Mounted::new(scope.clone());
         let Some(sid) = st.main_session_id.clone() else {
+            let _ = clear();
+            if desktop {
+                container.append(&sidebar::welcome(lang));
+            }
             *self.inner.last_rendered_session.borrow_mut() = None;
+            drop(st);
+            self.mount_chat_find(mounted);
+            self.mount_latest_rows(latest_rows);
             return;
         };
+        let prev_rendered = self.inner.last_rendered_session.borrow().clone();
+        let session_changed = prev_rendered.as_deref() != Some(sid.as_str());
         *self.inner.last_rendered_session.borrow_mut() = Some(sid.clone());
 
         let Some(sess) = st.live_sessions.get(&sid) else {
+            let _ = clear();
+            drop(st);
+            self.mount_chat_find(mounted);
+            self.mount_latest_rows(latest_rows);
             return;
         };
 
+        let show_loaded_start = loaded_start::restored(&st, sess);
+        let reuse = message_actions::Target::from_state(&st, sess).map(Rc::new);
+        let same_reuse = match (
+            self.inner.draft_reuse.mounted.borrow().as_ref(),
+            reuse.as_ref(),
+        ) {
+            (Some(old), Some(new)) => old.same(new),
+            (None, None) => true,
+            _ => false,
+        };
+
+        // Skip the expensive full rebuild when nothing visible changed
+        // (status/usage events also funnel through refresh_chat).
+        let sig = {
+            let mut h = format!(
+                "{sid}|{desktop}|{show_loaded_start}|{:?}|{}|{}|{}",
+                lang,
+                sess.messages.len(),
+                sess.is_generating,
+                sess.title
+            );
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut content = DefaultHasher::new();
+            sess.prompts.hash(&mut content);
+            tool_signature(&st, &mut content);
+            for m in &sess.messages {
+                m.text.hash(&mut content);
+                m.thinking.hash(&mut content);
+                if m.role == MessageRole::User {
+                    for a in m.attachments.iter().filter(|a| a.is_image) {
+                        // Only the allocation identity, never the image bytes,
+                        // participates in frequent transcript signature checks.
+                        std::sync::Arc::as_ptr(a).hash(&mut content);
+                    }
+                }
+                h.push_str(&format!(
+                    "|{}:{:?}:{}:{}:{}/{}:{:?}",
+                    m.id,
+                    m.role,
+                    m.text.len(),
+                    m.thinking.len(),
+                    m.tools.len(),
+                    m.attachments.len(),
+                    m.is_streaming
+                ));
+                for t in &m.tools {
+                    h.push_str(&format!("{:?}{}", t.status, t.duration_s.unwrap_or(-1.0)));
+                    tool_fingerprint(t, &mut content);
+                }
+            }
+            h.push_str(&format!("|{}", content.finish()));
+            h
+        };
+        if same_reuse && *self.inner.last_chat_sig.borrow() == sig {
+            drop(st);
+            return;
+        }
+        let tool_focus = clear().filter(|_| !session_changed);
+        self.inner.draft_reuse.mounted.replace(reuse.clone());
+        *self.inner.last_chat_sig.borrow_mut() = sig;
+
         let msg_count = sess.messages.len();
+        if msg_count == 0 && !sess.is_generating && sess.prompts.is_empty() {
+            if desktop {
+                container.append(&sidebar::welcome(lang));
+                drop(st);
+                self.mount_chat_find(mounted);
+                self.mount_latest_rows(latest_rows);
+                return;
+            }
+            let lang = resolve_lang(&st.config.language);
+            let empty = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Vertical)
+                .halign(gtk4::Align::Center)
+                .valign(gtk4::Align::Center)
+                .spacing(10)
+                .margin_top(48)
+                .margin_bottom(48)
+                .css_classes(["empty-state"])
+                .build();
+            let badge = gtk4::Box::builder()
+                .halign(gtk4::Align::Center)
+                .valign(gtk4::Align::Center)
+                .css_classes(["empty-state-badge"])
+                .build();
+            let badge_icon = gtk4::Image::from_icon_name("accessories-text-editor-symbolic");
+            badge_icon.set_pixel_size(26);
+            badge.append(&badge_icon);
+            empty.append(&badge);
+            empty.append(
+                &gtk4::Label::builder()
+                    .label(tr(lang, "empty_title"))
+                    .css_classes(["empty-state-title"])
+                    .build(),
+            );
+            empty.append(
+                &gtk4::Label::builder()
+                    .label(tr(lang, "empty_subtitle"))
+                    .wrap(true)
+                    .justify(gtk4::Justification::Center)
+                    .css_classes(["dim-label", "empty-state-subtitle"])
+                    .build(),
+            );
+            container.append(&empty);
+            drop(st);
+            self.mount_chat_find(mounted);
+            self.mount_latest_rows(latest_rows);
+            self.request_latest_motion();
+            return;
+        }
+        let image_scope = scope.map(Rc::new);
+        let mut has_loaded_body = false;
         for (idx, msg) in sess.messages.iter().enumerate() {
             let is_last = idx + 1 == msg_count;
-            match msg.role {
+            let known_key = format!("{sid}:{}", msg.id);
+            let animate = {
+                let known = self.inner.known_msg_keys.borrow();
+                !known.contains(&known_key) && (!session_changed || msg_count <= 2)
+            };
+            self.inner.known_msg_keys.borrow_mut().insert(known_key);
+            let mut bubble_classes = vec!["user-bubble"];
+            if animate {
+                bubble_classes.push("msg-enter");
+            }
+            match &msg.role {
+                MessageRole::Notice(n) => {
+                    let card = super::widgets::notice_card(n, &msg.text, lang);
+                    latest_rows.add(&msg.id, &card);
+                    container.append(&card);
+                }
                 MessageRole::User => {
                     let row = gtk4::Box::builder()
                         .orientation(gtk4::Orientation::Vertical)
-                        .halign(gtk4::Align::End)
+                        .halign(if desktop {
+                            gtk4::Align::Fill
+                        } else {
+                            gtk4::Align::End
+                        })
                         .spacing(6)
-                        .css_classes(["user-bubble"])
+                        .css_classes(bubble_classes)
                         .build();
 
                     if !msg.attachments.is_empty() {
-                        let att_row = gtk4::Box::builder()
-                            .orientation(gtk4::Orientation::Horizontal)
-                            .spacing(6)
+                        let att_row = gtk4::FlowBox::builder()
+                            .selection_mode(gtk4::SelectionMode::None)
+                            .min_children_per_line(1)
+                            .max_children_per_line(6)
+                            .column_spacing(4)
+                            .row_spacing(2)
                             .build();
-                        for att in &msg.attachments {
+                        for (slot, att) in msg.attachments.iter().enumerate() {
                             if att.is_image {
-                                let gbytes = glib::Bytes::from(&att.raw_bytes);
-                                if let Ok(tex) = gdk::Texture::from_bytes(&gbytes) {
-                                    let pic = gtk4::Picture::for_paintable(&tex);
-                                    pic.set_size_request(96, 72);
-                                    pic.set_can_shrink(true);
-                                    att_row.append(&pic);
+                                if let Some(thumb) = self.inline_thumbnail(
+                                    image_scope.as_ref(),
+                                    msg,
+                                    idx,
+                                    slot,
+                                    att,
+                                    lang,
+                                ) {
+                                    att_row.insert(&thumb, -1);
                                 }
                             } else {
-                                let lbl = gtk4::Label::new(Some(&att.name));
-                                att_row.append(&lbl);
+                                let lbl = gtk4::Label::builder()
+                                    .label(&att.name)
+                                    .max_width_chars(20)
+                                    .ellipsize(gtk4::pango::EllipsizeMode::Middle)
+                                    .tooltip_text(&att.name)
+                                    .build();
+                                att_row.insert(&lbl, -1);
                             }
                         }
+                        has_loaded_body |= att_row.first_child().is_some();
                         row.append(&att_row);
                     }
 
-                    if !msg.text.trim().is_empty() {
+                    let body = (!msg.text.trim().is_empty()).then(|| {
                         let lbl = gtk4::Label::builder()
                             .label(&msg.text)
                             .wrap(true)
@@ -1439,221 +3515,556 @@ impl MainWindow {
                             .xalign(0.0)
                             .build();
                         row.append(&lbl);
-                    }
+                        mounted.user(&msg.id, idx, &lbl);
+                        lbl
+                    });
+                    has_loaded_body |= body.is_some();
+                    let action = body
+                        .as_ref()
+                        .zip(reuse.as_ref())
+                        .map(|(body, target)| (body, idx, target));
+                    self.message_actions(&row, sess, msg, lang, action);
+                    latest_rows.add(&msg.id, &row);
                     container.append(&row);
                 }
                 MessageRole::Assistant => {
+                    let mut bubble_classes = vec!["assistant-bubble"];
+                    if animate {
+                        bubble_classes.push("msg-enter");
+                    }
                     let row = gtk4::Box::builder()
                         .orientation(gtk4::Orientation::Vertical)
                         .halign(gtk4::Align::Fill)
                         .spacing(8)
-                        .css_classes(["assistant-bubble"])
+                        .css_classes(bubble_classes)
                         .build();
 
+                    let msg_key = format!("{sid}:{}", msg.id);
                     if !msg.thinking.trim().is_empty() {
-                        row.append(&build_thinking_card(&msg.thinking, msg.thinking_duration_s));
-                    }
-
-                    for tool in &msg.tools {
-                        row.append(&build_tool_card(tool));
-                    }
-
-                    for appr in &msg.approvals {
-                        let card = gtk4::Box::builder()
-                            .orientation(gtk4::Orientation::Vertical)
-                            .spacing(8)
-                            .css_classes(["approval-card"])
-                            .build();
-                        let cmd_text = if !appr.command.is_empty() {
-                            &appr.command
-                        } else {
-                            &appr.description
-                        };
-                        let cmd_lbl = gtk4::Label::builder()
-                            .label(cmd_text)
-                            .wrap(true)
-                            .selectable(true)
-                            .xalign(0.0)
-                            .css_classes(["code-content"])
-                            .build();
-                        card.append(&cmd_lbl);
-
-                        if appr.resolved.is_none() {
-                            let btn_row = gtk4::Box::builder()
-                                .orientation(gtk4::Orientation::Horizontal)
-                                .spacing(8)
-                                .halign(gtk4::Align::End)
-                                .build();
-                            let deny_btn = gtk4::Button::builder()
-                                .label("Отклонить")
-                                .css_classes(["destructive-action"])
-                                .build();
-                            let allow_btn = gtk4::Button::builder()
-                                .label("Разрешить")
-                                .css_classes(["suggested-action"])
-                                .build();
-
-                            let tx_a = self.inner.ui_tx.clone();
-                            let lid_a = sid.clone();
-                            let srq_a = appr.server_rpc_id.clone();
-                            let rid_a = appr.request_id.clone();
-                            allow_btn.connect_clicked(move |_| {
-                                let _ = tx_a.send_blocking(UiCommand::RespondApproval {
-                                    live_session_id: lid_a.clone(),
-                                    server_rpc_id: srq_a.clone(),
-                                    request_id: rid_a.clone(),
-                                    allow: true,
-                                });
-                            });
-
-                            let tx_d = self.inner.ui_tx.clone();
-                            let lid_d = sid.clone();
-                            let srq_d = appr.server_rpc_id.clone();
-                            let rid_d = appr.request_id.clone();
-                            deny_btn.connect_clicked(move |_| {
-                                let _ = tx_d.send_blocking(UiCommand::RespondApproval {
-                                    live_session_id: lid_d.clone(),
-                                    server_rpc_id: srq_d.clone(),
-                                    request_id: rid_d.clone(),
-                                    allow: false,
-                                });
-                            });
-
-                            btn_row.append(&deny_btn);
-                            btn_row.append(&allow_btn);
-                            card.append(&btn_row);
-                        } else {
-                            let status = if appr.resolved == Some(true) {
-                                "Разрешено"
-                            } else {
-                                "Отклонено"
-                            };
-                            let st_lbl = gtk4::Label::builder()
-                                .label(status)
-                                .xalign(1.0)
-                                .css_classes(["dim-label"])
-                                .build();
-                            card.append(&st_lbl);
+                        let think_key = format!("{msg_key}:thinking");
+                        let (card, t_lbl) = build_thinking_card_with_label(
+                            &msg.thinking,
+                            lang,
+                            msg.thinking_duration_s,
+                            &think_key,
+                            &self.inner.expanded_cards,
+                        );
+                        if is_last && msg.is_streaming {
+                            *self.inner.streaming_thinking_label.borrow_mut() = Some(t_lbl);
                         }
                         row.append(&card);
                     }
+
+                    ToolSteps {
+                        state: &self.inner.state,
+                        session: &sid,
+                        message: msg,
+                        lang,
+                        expanded: &self.inner.expanded_cards,
+                        steps: &self.inner.step_disclosures,
+                        previous_focus: tool_focus.as_ref(),
+                    }
+                    .append(&row);
 
                     let body_box = gtk4::Box::builder()
                         .orientation(gtk4::Orientation::Vertical)
                         .spacing(8)
                         .css_classes(["assistant-text-body"])
                         .build();
-                    render_markdown_into(&body_box, &msg.text);
+                    if msg.is_streaming {
+                        render_markdown_into(&body_box, &msg.text, lang);
+                    } else {
+                        crate::ui::markdown::render_markdown_with_code(
+                            &body_box,
+                            &msg.text,
+                            lang,
+                            |view| self.mount_code_wrap(&msg.id, idx, lang, view),
+                        );
+                    }
+                    has_loaded_body |= body_box.first_child().is_some();
+                    mounted.assistant(&msg.id, idx, &body_box);
                     if is_last && msg.is_streaming {
                         *self.inner.streaming_body_box.borrow_mut() = Some(body_box.clone());
                     }
                     row.append(&body_box);
+                    self.message_actions(&row, sess, msg, lang, None);
+                    latest_rows.add(&msg.id, &row);
                     container.append(&row);
                 }
             }
         }
 
+        if show_loaded_start && has_loaded_body {
+            // Decorative boundary only: never register it as a Find or
+            // reading-position row, or include it in message state.
+            container.prepend(&loaded_start::marker(lang));
+        }
+
+        self.inner.prompts.append(
+            container,
+            &sess.prompts,
+            lang,
+            &self.inner.state,
+            &self.inner.ui_tx,
+        );
         drop(st);
-        self.scroll_to_bottom_if_enabled();
+        self.mount_chat_find(mounted);
+        self.mount_latest_rows(latest_rows);
+        if let Some(focus) = tool_focus {
+            focus.restore(container);
+        }
+        self.request_latest_motion();
     }
 
-    fn open_model_popover(&self, anchor: &gtk4::Button) {
+    // ── Context popover (ring click) ────────────────────────────────────
+    fn open_context_popover(&self, anchor: &gtk4::Button) {
         let pop = gtk4::Popover::new();
         pop.set_parent(anchor);
+        pop.set_position(gtk4::PositionType::Top);
 
         let vbox = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(6)
-            .margin_start(8)
-            .margin_end(8)
-            .margin_top(8)
-            .margin_bottom(8)
-            .width_request(300)
+            .spacing(8)
+            .margin_start(10)
+            .margin_end(10)
+            .margin_top(10)
+            .margin_bottom(10)
+            .width_request(260)
             .build();
 
-        let lang = resolve_lang(&self.inner.state.borrow().config.language);
-        let search = gtk4::SearchEntry::builder()
-            .placeholder_text(tr(lang, "search_placeholder"))
-            .build();
-        vbox.append(&search);
+        let (usage_line, model_line, live_id) = {
+            let st = self.inner.state.borrow();
+            let lang = resolve_lang(&st.config.language);
+            let usage = st
+                .main_session_id
+                .as_ref()
+                .and_then(|sid| st.live_sessions.get(sid))
+                .map(|s| {
+                    let u = &s.context_usage;
+                    if u.max_tokens > 0 {
+                        format!(
+                            "{}: {:.1}k / {:.0}k ({}%)",
+                            tr(lang, "context_label"),
+                            u.used_tokens as f64 / 1000.0,
+                            u.max_tokens as f64 / 1000.0,
+                            u.percent
+                        )
+                    } else {
+                        format!("{}: 0%", tr(lang, "context_label"))
+                    }
+                })
+                .unwrap_or_else(|| format!("{}: 0%", tr(lang, "context_label")));
+            let (provider, model) = if st.main_session_id.is_some() {
+                st.chat_model()
+            } else {
+                ("", "")
+            };
+            let model = match (provider, model) {
+                ("", model) => model.to_owned(),
+                (p, "") => p.to_owned(),
+                (p, m) => format!("{p} / {m}"),
+            };
+            (usage, model, st.main_session_id.clone())
+        };
 
-        let list_box = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(2)
+        vbox.append(
+            &gtk4::Label::builder()
+                .label(&usage_line)
+                .xalign(0.0)
+                .build(),
+        );
+        if !model_line.trim().is_empty() {
+            vbox.append(
+                &gtk4::Label::builder()
+                    .label(&model_line)
+                    .xalign(0.0)
+                    .ellipsize(gtk4::pango::EllipsizeMode::End)
+                    .css_classes(["dim-label"])
+                    .build(),
+            );
+        }
+
+        let pop_lang = resolve_lang(&self.inner.state.borrow().config.language);
+        let compact_btn = gtk4::Button::builder()
+            .label(tr(pop_lang, "compact"))
+            .tooltip_text(tr(pop_lang, "compact_hint"))
+            .sensitive(live_id.is_some())
+            .css_classes(["suggested-action"])
+            .build();
+        let pop_c = pop.clone();
+        let tx_c = self.inner.ui_tx.clone();
+        compact_btn.connect_clicked(move |_| {
+            pop_c.popdown();
+            if let Some(lid) = &live_id {
+                let _ = tx_c.send_blocking(UiCommand::CompressSession {
+                    live_session_id: lid.clone(),
+                });
+            }
+        });
+        vbox.append(&compact_btn);
+
+        pop.set_child(Some(&vbox));
+        pop.popup();
+    }
+
+    // ── Slash-command popup ─────────────────────────────────────────────
+    fn slash_popover_visible(&self) -> bool {
+        self.inner
+            .slash_popover
+            .borrow()
+            .as_ref()
+            .map(|p| p.is_visible())
+            .unwrap_or(false)
+    }
+
+    fn hide_slash_popover(&self) {
+        if let Some(pop) = self.inner.slash_popover.borrow().as_ref() {
+            pop.popdown();
+        }
+    }
+
+    fn ensure_slash_popover(&self) {
+        if self.inner.slash_popover.borrow().is_some() {
+            return;
+        }
+        let pop = gtk4::Popover::new();
+        pop.set_parent(&self.inner.input_view);
+        pop.set_position(gtk4::PositionType::Top);
+        // Autohide popovers grab keyboard focus, which stole typing from
+        // the composer after every character. Keep focus in the TextView
+        // and manage dismissal ourselves (pattern break, Esc, complete,
+        // focus leaving the composer).
+        pop.set_autohide(false);
+        pop.add_css_class("slash-popover");
+
+        let list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::Single)
+            .css_classes(["slash-command-list"])
             .build();
         let scroll = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
-            .max_content_height(280)
+            .max_content_height(300)
             .propagate_natural_height(true)
-            .child(&list_box)
+            .child(&list)
+            .width_request((self.inner.input_view.width() - 24).clamp(192, 520))
+            .css_classes(["slash-scroll"])
             .build();
-        vbox.append(&scroll);
+        pop.set_child(Some(&scroll));
 
-        let render_models = {
-            let state = self.inner.state.clone();
-            let ui_tx = self.inner.ui_tx.clone();
-            let pop_r = pop.clone();
-            let list_box = list_box.clone();
-            let search = search.clone();
-            let mw = self.clone();
-            Rc::new(move || {
-                while let Some(c) = list_box.first_child() {
-                    list_box.remove(&c);
-                }
-                let q = search.text().trim().to_lowercase();
-                let (cur, models) = {
-                    let st = state.borrow();
-                    (st.current_model.clone(), st.available_models.clone())
-                };
-                for m in models.into_iter().filter(|m| q.is_empty() || m.to_lowercase().contains(&q)) {
-                    let row_box = gtk4::Box::builder()
-                        .orientation(gtk4::Orientation::Horizontal)
-                        .spacing(8)
-                        .build();
-                    let lbl = gtk4::Label::builder()
-                        .label(&m)
-                        .xalign(0.0)
-                        .hexpand(true)
-                        .ellipsize(gtk4::pango::EllipsizeMode::Middle)
-                        .build();
-                    row_box.append(&lbl);
-                    if m == cur {
-                        row_box.append(&gtk4::Image::from_icon_name("object-select-symbolic"));
-                    }
-                    let btn = gtk4::Button::builder()
-                        .child(&row_box)
-                        .css_classes(["flat"])
-                        .build();
-                    let pop_c = pop_r.clone();
-                    let tx_c = ui_tx.clone();
-                    let st_c = state.clone();
-                    let mw_c = mw.clone();
-                    let m_c = m.clone();
-                    btn.connect_clicked(move |_| {
-                        pop_c.popdown();
-                        st_c.borrow_mut().current_model = m_c.clone();
-                        mw_c.refresh_model_selector();
-                        let _ = tx_c.send_blocking(UiCommand::SetHermesConfig {
-                            key: "model".to_string(),
-                            value: serde_json::json!(m_c),
-                        });
-                    });
-                    list_box.append(&btn);
-                }
-            })
+        let mw = self.clone();
+        list.connect_row_activated(move |_, row| {
+            let name = row.widget_name().to_string();
+            if !name.is_empty() {
+                mw.complete_slash(&name);
+            }
+        });
+
+        *self.inner.slash_popover.borrow_mut() = Some(pop);
+        *self.inner.slash_list.borrow_mut() = Some(list);
+    }
+
+    pub fn refresh_slash_popover(&self) {
+        if self.inner.draft_reuse.inserting.get() {
+            return;
+        }
+        let buf = self.inner.input_view.buffer();
+        let text = buf
+            .text(&buf.start_iter(), &buf.end_iter(), false)
+            .to_string();
+        let Some(query) = text.strip_prefix('/') else {
+            self.hide_slash_popover();
+            return;
         };
+        if text.contains('\n') || query.contains(' ') || query.contains('\t') {
+            self.hide_slash_popover();
+            return;
+        }
 
-        let rm = render_models.clone();
-        search.connect_search_changed(move |_| rm());
+        self.ensure_slash_popover();
+        if let Some(scroll) = self
+            .inner
+            .slash_popover
+            .borrow()
+            .as_ref()
+            .and_then(|p| p.child())
+        {
+            scroll.set_width_request((self.inner.input_view.width() - 24).clamp(192, 520));
+        }
+        let q = query.trim().to_lowercase();
+        let cmds: Vec<crate::state::SlashCommand> = {
+            let st = self.inner.state.borrow();
+            st.slash_commands.clone()
+        };
+        if cmds.is_empty() {
+            // Ask Hermes for its catalog; the popup fills in on arrival
+            // (CommandsCatalogLoaded re-triggers this refresh).
+            let _ = self
+                .inner
+                .ui_tx
+                .send_blocking(UiCommand::FetchCommandsCatalog);
+            self.hide_slash_popover();
+            return;
+        }
 
-        render_models();
-        let _ = self.inner.ui_tx.send_blocking(UiCommand::FetchModels);
+        let Some(list) = self.inner.slash_list.borrow().clone() else {
+            return;
+        };
+        while let Some(c) = list.first_child() {
+            list.remove(&c);
+        }
+
+        let mut first_row: Option<gtk4::ListBoxRow> = None;
+        for cmd in cmds.iter().filter(|c| {
+            q.is_empty()
+                || c.name.to_lowercase().starts_with(&q)
+                || c.name.to_lowercase().contains(&q)
+        }) {
+            let row = gtk4::ListBoxRow::new();
+            row.set_widget_name(&cmd.name);
+            let hbox = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(10)
+                .margin_start(8)
+                .margin_end(8)
+                .margin_top(5)
+                .margin_bottom(5)
+                .build();
+            let name_lbl = gtk4::Label::builder()
+                .label(format!("/{}", cmd.name))
+                .xalign(0.0)
+                .css_classes(["heading"])
+                .build();
+            let desc_lbl = gtk4::Label::builder()
+                .label(&cmd.description)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .css_classes(["dim-label"])
+                .build();
+            hbox.append(&name_lbl);
+            hbox.append(&desc_lbl);
+            row.set_child(Some(&hbox));
+            if first_row.is_none() {
+                first_row = Some(row.clone());
+            }
+            list.append(&row);
+        }
+        if let Some(row) = first_row {
+            list.select_row(Some(&row));
+        }
+
+        let pop = self.inner.slash_popover.borrow().clone();
+        if let Some(pop) = pop {
+            if !pop.is_visible() {
+                pop.popup();
+            }
+        }
+        self.inner.input_view.grab_focus();
+    }
+
+    fn move_slash_selection(&self, down: bool) {
+        let Some(list) = self.inner.slash_list.borrow().clone() else {
+            return;
+        };
+        let mut child = list.first_child();
+        let mut rows: Vec<gtk4::ListBoxRow> = Vec::new();
+        while let Some(c) = child {
+            if let Ok(row) = c.clone().downcast::<gtk4::ListBoxRow>() {
+                rows.push(row.clone());
+                child = row.next_sibling();
+            } else {
+                child = c.next_sibling();
+            }
+        }
+        if rows.is_empty() {
+            return;
+        }
+        let cur = list
+            .selected_row()
+            .and_then(|r| rows.iter().position(|x| x == &r))
+            .unwrap_or(0);
+        let next = if down {
+            (cur + 1).min(rows.len() - 1)
+        } else {
+            cur.saturating_sub(1)
+        };
+        list.select_row(Some(&rows[next]));
+    }
+
+    fn activate_selected_slash(&self) {
+        let name = {
+            let list = self.inner.slash_list.borrow();
+            list.as_ref()
+                .and_then(|l| l.selected_row())
+                .map(|r| r.widget_name().to_string())
+                .filter(|n| !n.is_empty())
+        };
+        if let Some(name) = name {
+            self.complete_slash(&name);
+        } else {
+            self.refresh_slash_popover();
+            if let Some(list) = self.inner.slash_list.borrow().clone() {
+                if let Some(row) = list.row_at_index(0) {
+                    let name = row.widget_name().to_string();
+                    self.complete_slash(&name);
+                }
+            }
+        }
+    }
+
+    fn complete_slash(&self, name: &str) {
+        let clean = name.trim().trim_start_matches('/');
+        let buf = self.inner.input_view.buffer();
+        buf.set_text(&format!("/{clean} "));
+        let end = buf.end_iter();
+        buf.select_range(&end, &end);
+        self.hide_slash_popover();
+        self.inner.input_view.grab_focus();
+    }
+
+    fn open_tools_menu(&self, anchor: &gtk4::Button) {
+        let pop = gtk4::Popover::new();
+        pop.set_parent(anchor);
+        pop.set_position(gtk4::PositionType::Bottom);
+
+        let vbox = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(2)
+            .margin_start(6)
+            .margin_end(6)
+            .margin_top(6)
+            .margin_bottom(6)
+            .width_request(260)
+            .build();
+
+        fn menu_row(icon: &str, label: &str, on_click: Rc<dyn Fn()>) -> gtk4::Button {
+            let hbox = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(10)
+                .build();
+            hbox.append(&gtk4::Image::from_icon_name(icon));
+            hbox.append(
+                &gtk4::Label::builder()
+                    .label(label)
+                    .xalign(0.0)
+                    .hexpand(true)
+                    .build(),
+            );
+            let btn = gtk4::Button::builder()
+                .child(&hbox)
+                .css_classes(["flat"])
+                .build();
+            btn.connect_clicked(move |_| on_click());
+            btn
+        }
+
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        let pop_sk = pop.clone();
+        let mw_sk = self.clone();
+        vbox.append(&menu_row(
+            "accessories-dictionary-symbolic",
+            tr(lang, "skills"),
+            Rc::new(move || {
+                pop_sk.popdown();
+                skills::open_skills_manager(
+                    &mw_sk.window,
+                    mw_sk.inner.state.clone(),
+                    mw_sk.inner.ui_tx.clone(),
+                );
+            }),
+        ));
+
+        let pop_mcp = pop.clone();
+        let mw_mcp = self.clone();
+        vbox.append(&menu_row(
+            "network-server-symbolic",
+            tr(lang, "mcp_servers"),
+            Rc::new(move || {
+                pop_mcp.popdown();
+                tools::open_mcp_manager(
+                    &mw_mcp.window,
+                    mw_mcp.inner.state.clone(),
+                    mw_mcp.inner.ui_tx.clone(),
+                );
+            }),
+        ));
+
+        let pop_tl = pop.clone();
+        let mw_tl2 = self.clone();
+        vbox.append(&menu_row(
+            "preferences-system-symbolic",
+            tr(lang, "agent_tools"),
+            Rc::new(move || {
+                pop_tl.popdown();
+                tools::open_tools_manager(&mw_tl2.window, mw_tl2.inner.state.clone());
+            }),
+        ));
+
+        let pop_pl = pop.clone();
+        let mw_pl = self.clone();
+        vbox.append(&menu_row(
+            "application-x-executable-symbolic",
+            tr(lang, "plugins"),
+            Rc::new(move || {
+                pop_pl.popdown();
+                tools::open_plugins_manager(
+                    &mw_pl.window,
+                    mw_pl.inner.state.clone(),
+                    mw_pl.inner.ui_tx.clone(),
+                );
+            }),
+        ));
+
+        vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+        let pop_cp = pop.clone();
+        let mw_cp = self.clone();
+        vbox.append(&menu_row(
+            "object-concatenate-symbolic",
+            tr(lang, "compact_context"),
+            Rc::new(move || {
+                pop_cp.popdown();
+                let live_id = mw_cp.inner.state.borrow().main_session_id.clone();
+                if let Some(lid) = live_id {
+                    let _ = mw_cp.inner.ui_tx.send_blocking(UiCommand::CompressSession {
+                        live_session_id: lid,
+                    });
+                }
+            }),
+        ));
+
+        let pop_sh = pop.clone();
+        let mw_sh = self.clone();
+        vbox.append(&menu_row(
+            "camera-photo-symbolic",
+            tr(lang, "screenshot_screen"),
+            Rc::new(move || {
+                pop_sh.popdown();
+                let (max_w, quality) = {
+                    let st = mw_sh.inner.state.borrow();
+                    (
+                        st.config.screenshot.max_width,
+                        st.config.screenshot.jpeg_quality,
+                    )
+                };
+                let _ = mw_sh
+                    .inner
+                    .ui_tx
+                    .send_blocking(UiCommand::CaptureScreenshot {
+                        target: CaptureTarget::MainWindow,
+                        max_width: max_w,
+                        jpeg_quality: quality,
+                    });
+            }),
+        ));
+
         pop.set_child(Some(&vbox));
         pop.popup();
     }
 
     fn open_instance_popover(&self, anchor: &gtk4::Button) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let pop = gtk4::Popover::new();
         pop.set_parent(anchor);
 
@@ -1715,7 +4126,7 @@ impl MainWindow {
             if !inst.is_local {
                 let del_btn = gtk4::Button::builder()
                     .icon_name("user-trash-symbolic")
-                    .tooltip_text("Удалить")
+                    .tooltip_text(tr(lang, "delete"))
                     .css_classes(["flat", "destructive-action"])
                     .build();
                 let pop_d = pop.clone();
@@ -1738,7 +4149,7 @@ impl MainWindow {
             .spacing(8)
             .build();
         add_box.append(&gtk4::Image::from_icon_name("list-add-symbolic"));
-        add_box.append(&gtk4::Label::new(Some("Добавить инстанс")));
+        add_box.append(&gtk4::Label::new(Some(tr(lang, "add_instance"))));
         let add_btn = gtk4::Button::builder()
             .child(&add_box)
             .css_classes(["flat"])
@@ -1755,35 +4166,146 @@ impl MainWindow {
         pop.popup();
     }
 
+    pub(super) fn show_backend_notice(&self, message: &str) {
+        let msg = message.replace('\0', "�");
+        self.inner
+            .notices
+            .add_toast(adw::Toast::builder().title(msg).use_markup(false).build());
+    }
+
+    pub(super) fn show_error(&self, message: &str) {
+        let alert = adw::AlertDialog::new(
+            Some(self.lang().t("Ошибка", "Error", "Fehler")),
+            Some(message),
+        );
+        alert.add_response("ok", "OK");
+        alert.present(Some(&self.window));
+    }
+
+    pub(super) fn new_window(
+        &self,
+        profile: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<(), String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut process = std::process::Command::new(exe);
+        process.arg("--new-window");
+        let active = self.inner.state.borrow().config.active_instance();
+        if let Some(name) =
+            profile.or_else(|| (!active.profile.is_empty()).then_some(active.profile.as_str()))
+        {
+            process.arg(format!("--profile={name}"));
+        } else {
+            process.arg(format!("--instance={}", active.id));
+        }
+        if let Some(id) = session {
+            process.arg(format!("--session={id}"));
+        }
+        let mut child = process.spawn().map_err(|e| e.to_string())?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(())
+    }
+
+    pub(super) fn select_profile(&self, name: &str, startup: bool) -> Result<(), String> {
+        let mut st = self.inner.state.borrow_mut();
+        let id = st.config.register_profile(name)?;
+        if startup {
+            if st.config.hermes.startup_instance_id.as_deref() == Some(&id) {
+                st.config.hermes.startup_instance_id = None;
+            } else {
+                st.config.hermes.startup_instance_id = Some(id);
+            }
+            return st.config.save();
+        }
+        drop(st);
+        self.switch_instance(&id);
+        Ok(())
+    }
+
+    pub(super) fn default_profile(&self) -> Option<String> {
+        let st = self.inner.state.borrow();
+        let h = &st.config.hermes;
+        let id = h.startup_instance_id.as_ref()?;
+        h.instances
+            .iter()
+            .find(|i| &i.id == id)
+            .map(|i| i.profile.clone())
+    }
+
+    pub(super) fn profile_changed(&self, old: &str, new: Option<&str>) {
+        let mut st = self.inner.state.borrow_mut();
+        let h = &mut st.config.hermes;
+        let id = format!("hermes-profile-{old}");
+        if let Some(new) = new {
+            let next = format!("hermes-profile-{new}");
+            for i in &mut h.instances {
+                if i.id == id {
+                    i.id = next.clone();
+                    i.profile = new.into();
+                    i.name = format!("Hermes · {new}");
+                }
+            }
+            if h.startup_instance_id.as_ref() == Some(&id) {
+                h.startup_instance_id = Some(next.clone());
+            }
+            if let Some(pins) = h.pins.remove(&id) {
+                h.pins.insert(next, pins);
+            }
+        } else {
+            h.instances.retain(|i| i.id != id);
+            h.pins.remove(&id);
+            if h.startup_instance_id.as_ref() == Some(&id) {
+                h.startup_instance_id = None;
+            }
+        }
+        let active = h.active_instance_id == id;
+        let target = new
+            .map(|s| format!("hermes-profile-{s}"))
+            .unwrap_or_else(|| "local".into());
+        if !active {
+            let _ = st.config.save();
+        }
+        drop(st);
+        if active {
+            self.switch_instance(&target);
+        }
+    }
+
     fn switch_instance(&self, id: &str) {
         let new_cfg = {
             let mut st = self.inner.state.borrow_mut();
-            st.config.hermes.active_instance_id = id.to_string();
-            let active = st.config.active_instance();
-            st.config.hermes.ws_url = active.ws_url;
-            st.config.hermes.auth_token = active.auth_token;
-            st.sessions.clear();
-            st.live_sessions.clear();
-            st.main_session_id = None;
-            st.spotlight_session_id = None;
-            if let Err(err) = st.config.save() {
-                tracing::warn!("Failed to save config: {err}");
+            let mut next = st.config.clone();
+            if let Err(e) = next.select_instance(id).and_then(|_| next.save()) {
+                drop(st);
+                self.show_error(&e);
+                return;
             }
-            st.config.clone()
+            *st = AppState::new(next.clone());
+            st.connection = ConnectionStatus::Connecting;
+            next
         };
+        self.return_to_chat();
+        self.inner.chat_split.set_show_sidebar(false);
+        self.inner.last_sessions_sig.borrow_mut().clear();
+        self.inner.last_chat_sig.borrow_mut().clear();
+        self.inner.known_msg_keys.borrow_mut().clear();
+        self.refresh_model_selector();
         self.refresh_connection();
         self.refresh_sessions();
         self.refresh_chat();
-        let _ = self
-            .inner
-            .ui_tx
-            .send_blocking(UiCommand::Reconnect(new_cfg));
+        let _ = self.inner.ui_tx.try_send(UiCommand::Reconnect(new_cfg));
     }
 
     fn delete_instance(&self, id: &str) {
         let need_reconnect = {
             let mut st = self.inner.state.borrow_mut();
             st.config.hermes.instances.retain(|i| i.id != id);
+            st.config.hermes.pins.remove(id);
+            if st.config.hermes.startup_instance_id.as_deref() == Some(id) {
+                st.config.hermes.startup_instance_id = None;
+            }
             let was_active = st.config.hermes.active_instance_id == id;
             if was_active {
                 st.config.hermes.active_instance_id = "local".to_string();
@@ -1795,17 +4317,16 @@ impl MainWindow {
             was_active
         };
         if need_reconnect {
-            let cfg = self.inner.state.borrow().config.clone();
-            self.refresh_connection();
-            let _ = self.inner.ui_tx.send_blocking(UiCommand::Reconnect(cfg));
+            self.switch_instance("local");
         }
     }
 
     fn open_add_instance_dialog(&self) {
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let dialog = gtk4::Window::builder()
             .transient_for(&self.window)
             .modal(true)
-            .title("Новый инстанс")
+            .title(tr(lang, "new_instance"))
             .default_width(420)
             .resizable(false)
             .build();
@@ -1850,20 +4371,22 @@ impl MainWindow {
         kind_row.append(&btn_openclaw);
         kind_row.append(&btn_acp);
 
-        let name_entry = gtk4::Entry::builder().placeholder_text("Название").build();
+        let name_entry = gtk4::Entry::builder()
+            .placeholder_text(tr(lang, "name"))
+            .build();
         let url_entry = gtk4::Entry::builder()
             .placeholder_text("ws://host:9119/api/ws")
             .build();
         let token_entry = gtk4::PasswordEntry::builder()
-            .placeholder_text("Токен авторизации")
+            .placeholder_text(tr(lang, "auth_token"))
             .show_peek_icon(true)
             .build();
         let acp_cmd_entry = gtk4::Entry::builder()
-            .placeholder_text("Команда ACP, например claude-code-acp")
+            .placeholder_text(tr(lang, "acp_command_hint"))
             .visible(false)
             .build();
         let acp_args_entry = gtk4::Entry::builder()
-            .placeholder_text("Аргументы через пробел")
+            .placeholder_text(tr(lang, "acp_args_hint"))
             .visible(false)
             .build();
 
@@ -1913,9 +4436,9 @@ impl MainWindow {
             .halign(gtk4::Align::End)
             .margin_top(6)
             .build();
-        let cancel_btn = gtk4::Button::with_label("Отмена");
+        let cancel_btn = gtk4::Button::with_label(tr(lang, "cancel"));
         let save_btn = gtk4::Button::builder()
-            .label("Сохранить")
+            .label(tr(lang, "save"))
             .css_classes(["suggested-action"])
             .build();
 
@@ -1956,6 +4479,7 @@ impl MainWindow {
                     acp_command: cmd,
                     acp_args: args,
                     is_local: false,
+                    profile: String::new(),
                 }
             } else {
                 let raw_url = u_e.text().trim().to_string();
@@ -1976,6 +4500,7 @@ impl MainWindow {
                     acp_command: String::new(),
                     acp_args: Vec::new(),
                     is_local: false,
+                    profile: String::new(),
                 }
             };
             {
@@ -1998,17 +4523,6 @@ impl MainWindow {
         vbox.append(&hbox);
         dialog.set_child(Some(&vbox));
         dialog.present();
-    }
-
-    fn scroll_to_bottom_if_enabled(&self) {
-        if !*self.inner.auto_scroll.borrow() {
-            return;
-        }
-        let scroll = self.inner.messages_scroll.clone();
-        glib::idle_add_local_once(move || {
-            let vadj = scroll.vadjustment();
-            vadj.set_value((vadj.upper() - vadj.page_size()).max(0.0));
-        });
     }
 }
 

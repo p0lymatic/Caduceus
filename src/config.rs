@@ -1,5 +1,7 @@
+pub mod spotlight;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+pub use spotlight::SpotlightConfig;
 use std::fs;
 use std::path::PathBuf;
 
@@ -33,6 +35,8 @@ pub struct HermesInstance {
     pub acp_command: String,
     pub acp_args: Vec<String>,
     pub is_local: bool,
+    /// A named local Hermes home. Empty keeps automatic discovery.
+    pub profile: String,
 }
 
 impl Default for HermesInstance {
@@ -46,6 +50,7 @@ impl Default for HermesInstance {
             acp_command: String::new(),
             acp_args: Vec::new(),
             is_local: true,
+            profile: String::new(),
         }
     }
 }
@@ -62,6 +67,10 @@ pub struct AppearanceConfig {
     pub bubble_style: String,
     pub accent_preset: String,
     pub animations_enabled: bool,
+    /// "hermes" (default) renders the Hermes Desktop-style shell; "classic"
+    /// keeps the original Caduceus layout. Stored as a plain string so older
+    /// config files stay forward/backward compatible.
+    pub ui_style: String,
     pub composer_two_row: bool,
     pub composer_show_model: bool,
     pub composer_show_timer: bool,
@@ -81,6 +90,7 @@ impl Default for AppearanceConfig {
             bubble_style: "filled".to_string(),
             accent_preset: "system".to_string(),
             animations_enabled: true,
+            ui_style: "hermes".to_string(),
             composer_two_row: true,
             composer_show_model: true,
             composer_show_timer: true,
@@ -93,6 +103,8 @@ impl Default for AppearanceConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    #[serde(skip)]
+    pub peer_window: bool,
     pub onboarding_completed: bool,
     pub language: String,
     pub hermes: HermesConfig,
@@ -105,9 +117,13 @@ pub struct Config {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct HermesConfig {
+    pub collapsed_groups: std::collections::BTreeMap<String, Vec<String>>,
+    pub group_projects: bool,
+    pub pins: std::collections::BTreeMap<String, Vec<String>>,
     pub ws_url: String,
     pub auth_token: String,
     pub active_instance_id: String,
+    pub startup_instance_id: Option<String>,
     pub instances: Vec<HermesInstance>,
 }
 
@@ -121,16 +137,9 @@ pub struct ScreenshotConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct SpotlightConfig {
-    pub width: i32,
-    pub max_height: i32,
-    pub hide_on_focus_lost: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
 pub struct OverlayConfig {
     pub mcp_bind: String,
+    pub mcp_auth_token: String,
     pub top_bar_offset_px: i32,
     pub default_duration_sec: u64,
 }
@@ -140,7 +149,11 @@ impl Default for HermesConfig {
         Self {
             ws_url: "ws://127.0.0.1:9119/api/ws".to_string(),
             auth_token: String::new(),
+            collapsed_groups: Default::default(),
+            group_projects: false,
+            pins: Default::default(),
             active_instance_id: "local".to_string(),
+            startup_instance_id: None,
             instances: vec![HermesInstance::default()],
         }
     }
@@ -156,20 +169,11 @@ impl Default for ScreenshotConfig {
     }
 }
 
-impl Default for SpotlightConfig {
-    fn default() -> Self {
-        Self {
-            width: 760,
-            max_height: 620,
-            hide_on_focus_lost: true,
-        }
-    }
-}
-
 impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
             mcp_bind: "127.0.0.1:9741".to_string(),
+            mcp_auth_token: String::new(),
             top_bar_offset_px: 32,
             default_duration_sec: 8,
         }
@@ -179,6 +183,7 @@ impl Default for OverlayConfig {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            peer_window: false,
             onboarding_completed: false,
             language: "auto".to_string(),
             hermes: HermesConfig::default(),
@@ -230,6 +235,33 @@ pub fn normalize_ws_url(raw: &str) -> String {
     }
 }
 
+/// Replace secret-bearing query parameter values before a URL is logged.
+pub fn redact_url(raw: &str) -> String {
+    let Some((base, query)) = raw.split_once('?') else {
+        return raw.to_string();
+    };
+    let redacted = query
+        .split('&')
+        .map(|pair| {
+            let Some((key, value)) = pair.split_once('=') else {
+                return pair.to_string();
+            };
+            let lower = key.to_ascii_lowercase();
+            let is_secret = lower.contains("token")
+                || lower.contains("ticket")
+                || lower.contains("secret")
+                || lower.contains("key");
+            if is_secret && !value.is_empty() {
+                format!("{key}=***")
+            } else {
+                pair.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    format!("{base}?{redacted}")
+}
+
 impl Config {
     pub fn config_dir() -> PathBuf {
         if let Some(proj) = ProjectDirs::from("poly", "caduceus", "caduceus") {
@@ -263,10 +295,44 @@ impl Config {
                 acp_command: String::new(),
                 acp_args: Vec::new(),
                 is_local: true,
+                profile: String::new(),
             })
     }
 
+    pub fn register_profile(&mut self, profile: &str) -> Result<String, String> {
+        if profile.is_empty()
+            || profile.len() > 64
+            || !profile.as_bytes()[0].is_ascii_alphanumeric()
+            || !profile
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+        {
+            return Err("Invalid Hermes profile name".into());
+        }
+        let id = format!("hermes-profile-{profile}");
+        if !self.hermes.instances.iter().any(|i| i.id == id) {
+            self.hermes.instances.push(HermesInstance {
+                id: id.clone(),
+                name: format!("Hermes · {profile}"),
+                profile: profile.to_string(),
+                ..Default::default()
+            });
+        }
+        Ok(id)
+    }
+
+    pub fn select_instance(&mut self, id: &str) -> Result<(), String> {
+        let Some(instance) = self.hermes.instances.iter().find(|i| i.id == id) else {
+            return Err("Unknown connection".into());
+        };
+        self.hermes.active_instance_id = id.to_string();
+        self.hermes.ws_url.clone_from(&instance.ws_url);
+        self.hermes.auth_token.clone_from(&instance.auth_token);
+        Ok(())
+    }
+
     fn migrate(&mut self) -> bool {
+        self.spotlight.normalize();
         let mut changed = false;
         let old_url = self.hermes.ws_url.trim().to_string();
         if old_url.contains("127.0.0.1:8765") || old_url == "ws://127.0.0.1:9119" {
@@ -310,27 +376,42 @@ impl Config {
     }
 
     pub fn load_or_create() -> Self {
-        let path = Self::config_path();
+        Self::load_or_create_at(&Self::config_path())
+    }
+
+    pub fn load_or_create_at(path: &std::path::Path) -> Self {
         if path.exists() {
-            match fs::read_to_string(&path) {
+            match fs::read_to_string(path) {
                 Ok(content) => match toml::from_str::<Config>(&content) {
                     Ok(mut cfg) => {
+                        tighten_permissions(path);
                         if cfg.migrate() {
-                            let _ = cfg.save();
+                            let _ = cfg.save_to(path);
                         }
                         return cfg;
                     }
                     Err(err) => {
-                        tracing::warn!("Failed to parse config at {}: {}", path.display(), err);
+                        // Preserve the broken file so the user can recover or fix it.
+                        tracing::warn!(
+                            "Failed to parse config at {} (leaving file untouched): {}",
+                            path.display(),
+                            err
+                        );
+                        return Config::default();
                     }
                 },
                 Err(err) => {
-                    tracing::warn!("Failed to read config at {}: {}", path.display(), err);
+                    tracing::warn!(
+                        "Failed to read config at {} (leaving file untouched): {}",
+                        path.display(),
+                        err
+                    );
+                    return Config::default();
                 }
             }
         }
         let cfg = Config::default();
-        if let Err(err) = cfg.save() {
+        if let Err(err) = cfg.save_to(path) {
             tracing::warn!("Failed to write default config: {}", err);
         }
         cfg
@@ -338,18 +419,96 @@ impl Config {
 
     pub fn save(&self) -> Result<(), String> {
         let path = Self::config_path();
+        if self.peer_window && path.exists() {
+            // A secondary window owns its current selection, not the next launch.
+            let contents = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let saved: Self = toml::from_str(&contents).map_err(|e| e.to_string())?;
+            let mut cfg = self.clone();
+            for instance in saved.hermes.instances {
+                if !cfg.hermes.instances.iter().any(|i| i.id == instance.id) {
+                    cfg.hermes.instances.push(instance);
+                }
+            }
+            cfg.select_instance(&saved.hermes.active_instance_id)?;
+            return cfg.save_to(&path);
+        }
+        self.save_to(&path)
+    }
+
+    pub fn save_to(&self, path: &std::path::Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
         }
         let content = toml::to_string_pretty(self).map_err(|e| format!("toml serialize: {e}"))?;
-        fs::write(&path, content).map_err(|e| format!("write {}: {e}", path.display()))?;
-        Ok(())
+        write_atomic_private(path, content.as_bytes())
     }
+}
+
+fn write_atomic_private(path: &std::path::Path, content: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+
+    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.toml");
+    let tmp_path = parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4()));
+
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let result = (|| -> Result<(), String> {
+        let mut file = options
+            .open(&tmp_path)
+            .map_err(|e| format!("create {}: {e}", tmp_path.display()))?;
+        file.write_all(content)
+            .map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
+        file.sync_all()
+            .map_err(|e| format!("sync {}: {e}", tmp_path.display()))?;
+        drop(file);
+        fs::rename(&tmp_path, path).map_err(|e| format!("rename {}: {e}", path.display()))?;
+        tighten_permissions(path);
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    result
+}
+
+pub fn tighten_permissions(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_profiles_have_independent_instance_keys() {
+        let mut cfg = Config::default();
+        for bad in ["../bad", "", "-p", "bad name", "ABC"] {
+            assert!(cfg.register_profile(bad).is_err());
+        }
+        let id = cfg.register_profile("coder-2").unwrap();
+        assert_eq!(cfg.register_profile("coder-2").unwrap(), id);
+        assert_eq!(cfg.hermes.instances.len(), 2);
+        assert_eq!(cfg.hermes.active_instance_id, "local");
+        cfg.select_instance(&id).unwrap();
+        assert_eq!(cfg.active_instance().profile, "coder-2");
+    }
 
     #[test]
     fn test_config_roundtrip() {
@@ -361,8 +520,85 @@ mod tests {
         assert_eq!(parsed.hermes.active_instance_id, "local");
         assert_eq!(parsed.hermes.instances.len(), 1);
         assert_eq!(parsed.appearance.font_size, 14);
+        assert_eq!(parsed.appearance.ui_style, "hermes");
         assert_eq!(parsed.appearance.mono_font, "JetBrains Mono");
         assert!(!parsed.onboarding_completed);
+        assert!(parsed.overlay.mcp_auth_token.is_empty());
+    }
+
+    #[test]
+    fn test_redact_url() {
+        assert_eq!(
+            redact_url("ws://127.0.0.1:9119/api/ws?token=secret&foo=bar"),
+            "ws://127.0.0.1:9119/api/ws?token=***&foo=bar"
+        );
+        assert_eq!(
+            redact_url("wss://example.com/ws?ticket=abc&api_key=xyz"),
+            "wss://example.com/ws?ticket=***&api_key=***"
+        );
+        assert_eq!(
+            redact_url("ws://127.0.0.1:9119/api/ws"),
+            "ws://127.0.0.1:9119/api/ws"
+        );
+    }
+
+    #[test]
+    fn test_save_atomic_private() {
+        let dir = std::env::temp_dir().join(format!("caduceus-test-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("config.toml");
+        let mut cfg = Config::default();
+        cfg.hermes.auth_token = "super-secret".to_string();
+        cfg.overlay.mcp_auth_token = "overlay-secret".to_string();
+
+        cfg.save_to(&path).expect("save config");
+        let loaded = toml::from_str::<Config>(&fs::read_to_string(&path).expect("read config"))
+            .expect("parse config");
+        assert_eq!(loaded, cfg);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .expect("read temp dir")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_corrupt_config_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("caduceus-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("config.toml");
+        let broken = "this is = [not valid toml";
+        fs::write(&path, broken).expect("write broken config");
+
+        let loaded = Config::load_or_create_at(&path);
+        assert_eq!(loaded, Config::default());
+        assert_eq!(fs::read_to_string(&path).expect("read config"), broken);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_load_existing_config_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("caduceus-test-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("config.toml");
+        let cfg = Config {
+            language: "en".to_string(),
+            ..Config::default()
+        };
+        cfg.save_to(&path).expect("save config");
+
+        let loaded = Config::load_or_create_at(&path);
+        assert_eq!(loaded.language, "en");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

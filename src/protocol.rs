@@ -1,9 +1,12 @@
 use crate::state::{
-    ApprovalItem, ChatMessage, ContextUsage, McpServerRow, MessageRole, PluginRow, ProviderOption,
-    SessionSummary, SkillCategory, SkillSearchHit, SlashCommand, ToolCallItem, ToolStatus,
+    ChatMessage, ContextUsage, FrameOrder, McpServerRow, MessageRole, PluginRow, SessionSummary,
+    SkillCategory, SkillSearchHit, SlashCommand, ToolCallItem, ToolRunScope, ToolUpdate, TurnStamp,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+pub mod model_picker;
+mod tool_status;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JsonRpcRequest {
@@ -34,6 +37,7 @@ pub enum IncomingFrame {
         id: String,
         result: Option<Value>,
         error: Option<RpcError>,
+        well_formed: bool,
     },
     Event(GatewayEvent),
     ServerRequest {
@@ -47,37 +51,60 @@ pub enum IncomingFrame {
 pub struct RpcError {
     pub code: Option<i64>,
     pub message: String,
+    pub data: Option<Value>,
 }
 
 #[derive(Debug, Clone)]
 pub enum ServerRequest {
-    Approval(ApprovalItem),
+    Prompt(Box<crate::prompts::Prompt>),
     Other { method: String },
 }
 
 #[derive(Debug, Clone)]
 pub enum GatewayEvent {
-    GatewayReady,
+    Prompt(Box<crate::prompts::Prompt>),
+    Generation {
+        session_id: String,
+        generation: u64,
+    },
+    Subagent {
+        session_id: String,
+        kind: String,
+        data: Value,
+    },
+    GatewayReady {
+        canonical: bool,
+    },
+    SessionsChanged,
+    SessionUpdated {
+        session_id: String,
+        data: Value,
+    },
     MessageStart {
         session_id: String,
+        turn: TurnStamp,
+        notice: Option<ChatMessage>,
     },
     MessageDelta {
         session_id: String,
+        turn: TurnStamp,
         text: Option<String>,
     },
     ReasoningDelta {
         session_id: String,
+        turn: TurnStamp,
         text: String,
     },
     MessageInterim {
         session_id: String,
+        turn: TurnStamp,
         text: String,
         already_streamed: bool,
     },
     MessageComplete {
         session_id: String,
+        turn: TurnStamp,
         text: String,
-        status: String,
         error: Option<String>,
         usage: Option<ContextUsage>,
     },
@@ -85,31 +112,23 @@ pub enum GatewayEvent {
         session_id: String,
         usage: ContextUsage,
     },
-    SessionInfo {
+    SessionReplayGap {
         session_id: String,
-        model: String,
-        tools: Vec<(String, Vec<String>)>,
+        order: FrameOrder,
     },
     ToolGenerating {
         session_id: String,
+        turn: TurnStamp,
         name: String,
     },
-    ToolStart {
+    Tool {
         session_id: String,
-        tool_id: String,
-        name: String,
-        args_text: String,
-    },
-    ToolComplete {
-        session_id: String,
-        tool_id: String,
-        name: String,
-        result_text: String,
-        is_error: bool,
-        duration_s: Option<f64>,
+        turn: TurnStamp,
+        update: ToolUpdate,
     },
     StatusUpdate {
         session_id: String,
+        turn: TurnStamp,
         kind: String,
         text: String,
     },
@@ -119,6 +138,7 @@ pub enum GatewayEvent {
     },
     RequestCancel {
         session_id: String,
+        generation: Option<u64>,
         request_id: String,
     },
     Error {
@@ -128,15 +148,70 @@ pub enum GatewayEvent {
 }
 
 pub fn parse_coalesced_frames(raw_text: &str) -> Vec<IncomingFrame> {
+    parse_connection_frames(raw_text, &mut Default::default())
+}
+
+/// Drop delayed frames belonging to superseded executions before they can
+/// append text, settle a card or turn off the stop button on a later turn.
+pub fn parse_connection_frames(
+    raw: &str,
+    generations: &mut std::collections::HashMap<String, u64>,
+) -> Vec<IncomingFrame> {
     let mut frames = Vec::new();
-    for line in raw_text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+    for val in raw
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        let scope = if val["method"] == "event" {
+            let v = &val["params"];
+            v["session_id"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .and_then(|sid| {
+                    tool_status::turn_stamp(v, &v["payload"])?
+                        .generation
+                        .map(|n| (sid.to_owned(), n))
+                })
+        } else {
+            None
+        };
+        let frame = parse_frame_value(val);
+        if let Some((sid, n)) = scope {
+            let previous = generations.get(&sid).copied();
+            if previous.is_some_and(|g| g > n) {
+                continue;
+            }
+            // Only confirmed activity advances the fence. A generic RPC
+            // ACK, a transient status, or a terminal frame for some other
+            // admission cannot themselves replace the currently owned turn.
+            if previous.is_none_or(|g| g < n)
+                && matches!(
+                    &frame,
+                    IncomingFrame::Event(
+                        GatewayEvent::MessageStart { .. }
+                            | GatewayEvent::MessageDelta { .. }
+                            | GatewayEvent::ReasoningDelta { .. }
+                            | GatewayEvent::MessageInterim { .. }
+                            | GatewayEvent::Tool {
+                                update: ToolUpdate {
+                                    phase: crate::state::ToolPhase::Started,
+                                    ..
+                                },
+                                ..
+                            }
+                            | GatewayEvent::Prompt(_)
+                            | GatewayEvent::SessionUpdated { .. }
+                    )
+                )
+            {
+                generations.insert(sid.clone(), n);
+                frames.push(IncomingFrame::Event(GatewayEvent::Generation {
+                    session_id: sid,
+                    generation: n,
+                }));
+            }
         }
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-            frames.push(parse_frame_value(val));
-        }
+        frames.push(frame);
     }
     frames
 }
@@ -157,11 +232,16 @@ pub fn parse_frame_value(val: Value) -> IncomingFrame {
             .and_then(|v| v.as_str())
             .unwrap_or_default();
         let params = val.get("params").cloned().unwrap_or(Value::Null);
-        if method == "approval" {
-            let approval = parse_approval_item(Some(id.clone()), &params);
+        let sid = params["session_id"]
+            .as_str()
+            .or_else(|| params["gateway_session_id"].as_str())
+            .unwrap_or_default();
+        if let Some(prompt) =
+            crate::prompts::Prompt::parse(sid, method, &params, Some(val["id"].clone()), None)
+        {
             return IncomingFrame::ServerRequest {
                 id: id.clone(),
-                request: ServerRequest::Approval(approval),
+                request: ServerRequest::Prompt(Box::new(prompt)),
             };
         }
         return IncomingFrame::ServerRequest {
@@ -178,7 +258,15 @@ pub fn parse_frame_value(val: Value) -> IncomingFrame {
             .get("error")
             .cloned()
             .and_then(|e| serde_json::from_value::<RpcError>(e).ok());
-        return IncomingFrame::Response { id, result, error };
+        let well_formed = val["jsonrpc"] == "2.0"
+            && ((result.is_some() && val.get("error").is_none())
+                || (result.is_none() && error.as_ref().is_some_and(|e| e.code.is_some())));
+        return IncomingFrame::Response {
+            id,
+            result,
+            error,
+            well_formed,
+        };
     }
 
     if has_method {
@@ -189,65 +277,20 @@ pub fn parse_frame_value(val: Value) -> IncomingFrame {
         if method == "event" {
             let params = val.get("params").cloned().unwrap_or(Value::Null);
             if let Some(ev) = parse_gateway_event(&params) {
+                if matches!(ev, GatewayEvent::GatewayReady { .. })
+                    && (val["jsonrpc"] != "2.0"
+                        || val.get("id").is_some()
+                        || val.get("result").is_some()
+                        || val.get("error").is_some())
+                {
+                    return IncomingFrame::Unknown;
+                }
                 return IncomingFrame::Event(ev);
             }
         }
     }
 
     IncomingFrame::Unknown
-}
-
-fn parse_approval_item(server_rpc_id: Option<String>, params: &Value) -> ApprovalItem {
-    let request_id = params
-        .get("request_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let session_id = params
-        .get("session_id")
-        .or_else(|| params.get("gateway_session_id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let kind = params.get("kind").and_then(|v| v.as_str()).unwrap_or("command");
-    let command = match kind {
-        "access" => params
-            .get("path")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        "network" => params
-            .get("host")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        _ => params
-            .get("command")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default()
-            .to_string(),
-    };
-    let description = params
-        .get("description")
-        .or_else(|| params.get("risk"))
-        .or_else(|| params.get("label"))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let tool_name = params
-        .get("tool_name")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-
-    ApprovalItem {
-        server_rpc_id,
-        request_id,
-        session_id,
-        command,
-        description,
-        tool_name,
-        resolved: None,
-    }
 }
 
 fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
@@ -258,32 +301,101 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
         .unwrap_or_default()
         .to_string();
     let payload = params.get("payload").cloned().unwrap_or(Value::Null);
+    let stamp = || tool_status::turn_stamp(params, &payload);
 
     match ev_type {
-        "gateway.ready" => Some(GatewayEvent::GatewayReady),
-        "message.start" => Some(GatewayEvent::MessageStart { session_id: sid }),
-        "message.delta" => {
-            let text = payload
-                .get("text")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
+        kind if kind.starts_with("subagent.") && !sid.is_empty() => Some(GatewayEvent::Subagent {
+            session_id: sid,
+            kind: kind.into(),
+            data: payload,
+        }),
+        "sessions.changed" => Some(GatewayEvent::SessionsChanged),
+        "session.updated" | "session.info" => Some(GatewayEvent::SessionUpdated {
+            session_id: sid,
+            data: payload,
+        }),
+        "approval.request" | "clarify.request" => {
+            let method = ev_type.strip_suffix(".request")?;
+            let p = crate::prompts::Prompt::parse(
+                &sid,
+                method,
+                &payload,
+                None,
+                params["execution_generation"].as_u64(),
+            )?;
+            Some(GatewayEvent::Prompt(Box::new(p)))
+        }
+        "approval.settled" | "clarify.settled" => Some(GatewayEvent::RequestCancel {
+            session_id: sid,
+            generation: stamp()?.generation,
+            request_id: payload["prompt_id"].as_str()?.to_owned(),
+        }),
+        "session.replay_gap" if !sid.is_empty() => {
+            let epoch = payload["replay_epoch"]
+                .as_str()
+                .filter(|s| !s.is_empty())?
+                .to_owned();
+            let seq = payload["latest_seq"].as_u64()?;
+            Some(GatewayEvent::SessionReplayGap {
+                session_id: sid,
+                order: FrameOrder { epoch, seq },
+            })
+        }
+        "gateway.ready"
+            if ["session_id", "profile", "profile_name", "profile_id"]
+                .iter()
+                .all(|key| params.get(key).is_none() && payload.get(key).is_none()) =>
+        {
+            Some(GatewayEvent::GatewayReady {
+                canonical: payload["session_authority"] == true,
+            })
+        }
+        "message.start" if !sid.is_empty() && (payload.is_null() || payload.is_object()) => {
+            let turn = stamp()?;
+            let id = format!(
+                "notice-{}",
+                turn.id
+                    .clone()
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+            );
+            let notice = crate::transcript::notice_message(
+                &payload,
+                payload["text"].as_str().unwrap_or(""),
+                id,
+            );
+            Some(GatewayEvent::MessageStart {
+                session_id: sid,
+                turn,
+                notice,
+            })
+        }
+        "message.delta" if !sid.is_empty() => {
+            let text = match payload.get("text")? {
+                Value::String(s) => Some(s.clone()),
+                Value::Null => None,
+                _ => return None,
+            };
+            let turn = stamp()?;
             Some(GatewayEvent::MessageDelta {
                 session_id: sid,
+                turn,
                 text,
             })
         }
-        "reasoning.delta" | "reasoning.available" | "thinking.delta" => {
+        "reasoning.delta" | "reasoning.available" | "thinking.delta" if !sid.is_empty() => {
             let text = payload
                 .get("text")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
+            let turn = stamp()?;
             Some(GatewayEvent::ReasoningDelta {
                 session_id: sid,
+                turn,
                 text,
             })
         }
-        "message.interim" => {
+        "message.interim" if !sid.is_empty() => {
             let text = payload
                 .get("text")
                 .and_then(|v| v.as_str())
@@ -293,22 +405,19 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 .get("already_streamed")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            let turn = stamp()?;
             Some(GatewayEvent::MessageInterim {
                 session_id: sid,
+                turn,
                 text,
                 already_streamed,
             })
         }
-        "message.complete" => {
+        "message.complete" if !sid.is_empty() && tool_status::terminal_message(&payload) => {
             let text = payload
                 .get("text")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
-                .to_string();
-            let status = payload
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("complete")
                 .to_string();
             let error = payload
                 .get("error")
@@ -317,8 +426,8 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
             let usage = payload.get("usage").and_then(parse_context_usage);
             Some(GatewayEvent::MessageComplete {
                 session_id: sid,
+                turn: stamp()?,
                 text,
-                status,
                 error,
                 usage,
             })
@@ -333,98 +442,28 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 usage,
             })
         }
-        "session.info" => {
-            let model = payload
-                .get("model")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let tools = parse_tools_map(payload.get("tools"));
-            Some(GatewayEvent::SessionInfo {
-                session_id: sid,
-                model,
-                tools,
-            })
-        }
-        "tool.generating" => {
+        "tool.generating" if !sid.is_empty() => {
             let name = payload
                 .get("name")
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
+            let turn = stamp()?;
             Some(GatewayEvent::ToolGenerating {
                 session_id: sid,
+                turn,
                 name,
             })
         }
-        "tool.start" => {
-            let tool_id = payload
-                .get("tool_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let name = payload
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let args_text = if let Some(s) = payload.get("args_text").and_then(|v| v.as_str()) {
-                s.to_string()
-            } else if let Some(args) = payload.get("args") {
-                serde_json::to_string_pretty(args).unwrap_or_default()
-            } else if let Some(ctx) = payload.get("context").and_then(|v| v.as_str()) {
-                ctx.to_string()
-            } else {
-                String::new()
-            };
-            Some(GatewayEvent::ToolStart {
+        "tool.start" | "tool.complete" if !sid.is_empty() => {
+            let update = tool_status::parse_update(ev_type, params, &payload)?;
+            Some(GatewayEvent::Tool {
                 session_id: sid,
-                tool_id,
-                name,
-                args_text,
+                turn: stamp()?,
+                update,
             })
         }
-        "tool.complete" => {
-            let tool_id = payload
-                .get("tool_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let name = payload
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let result_text = if let Some(s) = payload.get("result_text").and_then(|v| v.as_str())
-            {
-                s.to_string()
-            } else if let Some(s) = payload.get("summary").and_then(|v| v.as_str()) {
-                s.to_string()
-            } else if let Some(res) = payload.get("result") {
-                if let Some(s) = res.as_str() {
-                    s.to_string()
-                } else {
-                    serde_json::to_string_pretty(res).unwrap_or_default()
-                }
-            } else {
-                String::new()
-            };
-            let is_error = payload
-                .get("result")
-                .and_then(|r| r.get("error"))
-                .is_some_and(|e| !e.is_null())
-                || result_text.starts_with("Error:");
-            let duration_s = payload.get("duration_s").and_then(|v| v.as_f64());
-            Some(GatewayEvent::ToolComplete {
-                session_id: sid,
-                tool_id,
-                name,
-                result_text,
-                is_error,
-                duration_s,
-            })
-        }
-        "status.update" => {
+        "status.update" if !sid.is_empty() => {
             let kind = payload
                 .get("kind")
                 .and_then(|v| v.as_str())
@@ -435,8 +474,10 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string();
+            let turn = stamp()?;
             Some(GatewayEvent::StatusUpdate {
                 session_id: sid,
+                turn,
                 kind,
                 text,
             })
@@ -466,6 +507,7 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 .to_string();
             Some(GatewayEvent::RequestCancel {
                 session_id: sid,
+                generation: stamp()?.generation,
                 request_id,
             })
         }
@@ -507,14 +549,31 @@ pub fn parse_session_list(result: &Value) -> Vec<SessionSummary> {
             } else if !preview.is_empty() {
                 preview.chars().take(48).collect()
             } else {
-                id.chars().take(12).collect()
+                String::new()
             };
-            let started_at = row.get("started_at").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let started_at = row
+                .get("started_at")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
             let message_count = row
                 .get("message_count")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as usize;
+            let field = |key: &str| row[key].as_str().unwrap_or("").to_string();
+            let flag = |key: &str| row[key] == true || row[key] == 1;
             Some(SessionSummary {
+                source: field("source"),
+                model: field("model"),
+                cwd: field("cwd"),
+                parent_id: field("parent_session_id"),
+                archived: flag("archived"),
+                unread: flag("unread"),
+                pinned: flag("pinned"),
+                running: flag("running"),
+                last_active: row["last_active"]
+                    .as_f64()
+                    .or_else(|| row["last_activity_at"].as_f64())
+                    .unwrap_or(started_at),
                 stored_id: id,
                 title: display_title,
                 preview,
@@ -525,40 +584,112 @@ pub fn parse_session_list(result: &Value) -> Vec<SessionSummary> {
         .collect()
 }
 
+/// Extract plain text from a transcript row. Hermes may store message
+/// content either as a plain string or as an array of content parts
+/// (`[{"type":"text","text":"..."}]`); the latter used to parse to an
+/// empty string, which made user messages render as empty bubbles.
+fn value_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => {
+            let mut out = String::new();
+            for part in parts {
+                out.push_str(&value_text(part));
+            }
+            out
+        }
+        Value::Object(_) => {
+            for key in ["text", "content", "value"] {
+                if let Some(inner) = v.get(key) {
+                    let t = value_text(inner);
+                    if !t.is_empty() {
+                        return t;
+                    }
+                }
+            }
+            String::new()
+        }
+        _ => String::new(),
+    }
+}
+
+pub fn extract_content_text(row: &Value) -> String {
+    // Even an empty display projection is authoritative.
+    row.get("display_content")
+        .map(value_text)
+        .unwrap_or_else(|| raw_content_text(row))
+}
+pub(super) fn raw_content_text(row: &Value) -> String {
+    for key in ["text", "content", "message"] {
+        if let Some(v) = row.get(key) {
+            let t = value_text(v);
+            if !t.is_empty() {
+                return t;
+            }
+        }
+    }
+    String::new()
+}
+
 pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
     let Some(arr) = result.get("messages").and_then(|v| v.as_array()) else {
         return Vec::new();
     };
     let mut out: Vec<ChatMessage> = Vec::new();
+    let mut declared_calls = None;
     for (idx, row) in arr.iter().enumerate() {
-        let display_kind = row.get("display_kind").and_then(|v| v.as_str());
-        if display_kind == Some("hidden") {
-            continue;
+        let wire_role = row["role"].as_str();
+        match wire_role {
+            // Record the raw Assistant row's declarations even if its text
+            // is blank/hidden and the projection has no separate bubble.
+            Some("assistant") => {
+                declared_calls = row["tool_calls"].as_array().map(|calls| (idx, calls))
+            }
+            Some("tool") => {}
+            _ => declared_calls = None,
         }
-        let role_str = row.get("role").and_then(|v| v.as_str()).unwrap_or("assistant");
-        let text = row
-            .get("text")
-            .or_else(|| row.get("content"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let role_str = wire_role.unwrap_or("assistant");
+        let text = extract_content_text(row);
         let reasoning = row
-            .get("reasoning")
-            .and_then(|v| v.as_str())
+            .get("display_reasoning")
+            .or_else(|| row.get("reasoning"))
+            .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
 
+        // A message UID or a display index is never a database row. Only
+        // the authority's row_id (WS) or id (REST) can name a rewind cut.
+        let message_key = row["row_id"]
+            .as_u64()
+            .or_else(|| row["id"].as_u64())
+            .filter(|n| *n > 0)
+            .map(|id| format!("message-{id}"))
+            .unwrap_or_else(|| format!("hist-{idx}"));
+        match crate::transcript::project(row, role_str, &text) {
+            crate::transcript::Projection::Hidden => continue,
+            crate::transcript::Projection::Notice(n, body) => {
+                out.push(ChatMessage::plain(
+                    message_key,
+                    MessageRole::Notice(n),
+                    body,
+                ));
+                continue;
+            }
+            crate::transcript::Projection::Conversation => {}
+        }
         match role_str {
-            "user" => {
+            "user" | "human" => {
+                if text.is_empty() {
+                    continue;
+                }
                 out.push(ChatMessage {
-                    id: format!("hist-{idx}"),
+                    id: message_key,
                     role: MessageRole::User,
                     text,
                     thinking: String::new(),
                     thinking_duration_s: None,
                     tools: Vec::new(),
                     attachments: Vec::new(),
-                    approvals: Vec::new(),
                     is_streaming: false,
                 });
             }
@@ -570,33 +701,45 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
                     .to_string();
                 let name = row
                     .get("name")
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
+                    .or_else(|| row["tool_name"].as_str())
                     .unwrap_or("tool")
                     .to_string();
                 let args_text = row
                     .get("args")
                     .map(|a| serde_json::to_string_pretty(a).unwrap_or_default())
                     .unwrap_or_default();
+                let receipt = tool_status::history_receipt(row, text);
+                let run_scope = declared_calls
+                    .filter(|(_, calls)| {
+                        !tool_id.is_empty()
+                            && calls
+                                .iter()
+                                .any(|call| call["id"].as_str() == Some(tool_id.as_str()))
+                    })
+                    .map_or(ToolRunScope::Unbound, |(idx, _)| {
+                        ToolRunScope::HistoryAssistant(idx)
+                    });
                 let tc = ToolCallItem {
                     tool_id,
+                    run_scope,
                     name,
                     args_text,
-                    result_text: Some(text),
-                    status: ToolStatus::Done,
-                    duration_s: None,
+                    status: tool_status::reported_status(row, receipt.as_deref()),
+                    result_text: receipt,
+                    duration_s: tool_status::duration(row),
                 };
                 if let Some(last) = out.last_mut().filter(|m| m.role == MessageRole::Assistant) {
                     last.tools.push(tc);
                 } else {
                     out.push(ChatMessage {
-                        id: format!("hist-{idx}"),
+                        id: message_key,
                         role: MessageRole::Assistant,
                         text: String::new(),
                         thinking: String::new(),
                         thinking_duration_s: None,
                         tools: vec![tc],
                         attachments: Vec::new(),
-                        approvals: Vec::new(),
                         is_streaming: false,
                     });
                 }
@@ -606,14 +749,13 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
                     continue;
                 }
                 out.push(ChatMessage {
-                    id: format!("hist-{idx}"),
+                    id: message_key,
                     role: MessageRole::Assistant,
                     text,
                     thinking: reasoning,
                     thinking_duration_s: None,
                     tools: Vec::new(),
                     attachments: Vec::new(),
-                    approvals: Vec::new(),
                     is_streaming: false,
                 });
             }
@@ -646,11 +788,14 @@ pub fn build_session_list(id: &str, limit: usize) -> JsonRpcRequest {
 }
 
 pub fn build_session_create(id: &str) -> JsonRpcRequest {
+    // The Hermes gateway validates `source` against its surface vocabulary
+    // (`cli`, `tui`, `gui`, `acp`, `tool`, `oneshot`). `gui` is the desktop
+    // surface and maps to the `desktop` platform on the server.
     JsonRpcRequest::new(
         id,
         "session.create",
         json!({
-            "source": "caduceus"
+            "source": "gui"
         }),
     )
 }
@@ -704,12 +849,7 @@ pub fn build_image_attach_bytes(
     )
 }
 
-pub fn build_file_attach(
-    id: &str,
-    live_id: &str,
-    data_url: &str,
-    name: &str,
-) -> JsonRpcRequest {
+pub fn build_file_attach(id: &str, live_id: &str, data_url: &str, name: &str) -> JsonRpcRequest {
     JsonRpcRequest::new(
         id,
         "file.attach",
@@ -722,34 +862,47 @@ pub fn build_file_attach(
 }
 
 pub fn build_prompt_submit(id: &str, live_id: &str, text: &str) -> JsonRpcRequest {
-    JsonRpcRequest::new(
-        id,
-        "prompt.submit",
-        json!({
-            "session_id": live_id,
-            "text": text
-        }),
-    )
+    build_prompt_submit_with_attachments(id, live_id, text, &[])
 }
 
-pub fn build_session_interrupt(id: &str, live_id: &str) -> JsonRpcRequest {
-    JsonRpcRequest::new(id, "session.interrupt", json!({ "session_id": live_id }))
-}
-
-pub fn build_approval_respond(
+pub fn build_prompt_submit_with_attachments(
     id: &str,
     live_id: &str,
-    request_id: &str,
-    allow: bool,
+    text: &str,
+    attachments: &[(String, String)],
 ) -> JsonRpcRequest {
-    let choice = if allow { "once" } else { "deny" };
+    // The gateway requires a per-admission `submission_id` for idempotent
+    // prompt admission; without it the request is refused as invalid_params.
+    // Images staged via `image.attach_bytes` must be referenced here as
+    // `{path, mime}` or the agent never receives them.
+    let mut params = json!({
+        "session_id": live_id,
+        "text": text,
+        "submission_id": uuid::Uuid::new_v4().to_string()
+    });
+    if !attachments.is_empty() {
+        let rows: Vec<Value> = attachments
+            .iter()
+            .map(|(path, mime)| json!({ "path": path, "mime": mime }))
+            .collect();
+        params["attachments"] = Value::Array(rows);
+    }
+    JsonRpcRequest::new(id, "prompt.submit", params)
+}
+
+pub fn build_session_interrupt(
+    id: &str,
+    live_id: &str,
+    execution_generation: u64,
+) -> JsonRpcRequest {
+    // The gateway fences Stop to the exact running execution generation; a
+    // missing/stale generation is refused as `stale_generation`.
     JsonRpcRequest::new(
         id,
-        "approval.respond",
+        "session.interrupt",
         json!({
             "session_id": live_id,
-            "request_id": request_id,
-            "choice": choice
+            "execution_generation": execution_generation
         }),
     )
 }
@@ -848,134 +1001,32 @@ pub fn parse_tools_map(val: Option<&Value>) -> Vec<(String, Vec<String>)> {
     out
 }
 
-pub fn parse_model_options(val: &Value) -> (String, Vec<String>) {
-    let current = val
-        .get("current")
-        .or_else(|| val.get("current_model"))
-        .or_else(|| val.get("model"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    let mut models: Vec<String> = Vec::new();
-    let mut push_unique = |m: &str| {
-        let trimmed = m.trim();
-        if !trimmed.is_empty() && !models.iter().any(|x| x == trimmed) {
-            models.push(trimmed.to_string());
-        }
-    };
-
-    if !current.is_empty() {
-        push_unique(&current);
-    }
-
-    if let Some(providers) = val.get("providers").and_then(|v| v.as_array()) {
-        for p in providers {
-            if let Some(feat) = p.get("featured_models").and_then(|v| v.as_array()) {
-                for m in feat {
-                    if let Some(s) = m.as_str() {
-                        push_unique(s);
-                    }
-                }
-            }
-            if let Some(arr) = p.get("models").and_then(|v| v.as_array()) {
-                for m in arr.iter().take(40) {
-                    if let Some(s) = m.as_str() {
-                        push_unique(s);
-                    }
-                }
-            }
-        }
-    }
-
-    (current, models)
-}
-
-pub fn build_model_options(id: &str) -> JsonRpcRequest {
-    JsonRpcRequest::new(id, "model.options", json!({}))
-}
-
-pub fn parse_model_options_full(val: &Value) -> (String, String, Vec<ProviderOption>) {
-    let current_model = val
-        .get("model")
-        .or_else(|| val.get("current_model"))
-        .or_else(|| val.get("current"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let current_provider = val
-        .get("provider")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    let mut providers = Vec::new();
-    if let Some(arr) = val.get("providers").and_then(|v| v.as_array()) {
-        for p in arr {
-            let slug = p
-                .get("slug")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let name = p
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&slug)
-                .to_string();
-            if slug.is_empty() && name.is_empty() {
-                continue;
-            }
-            let is_current = p
-                .get("is_current")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            let authenticated = p
-                .get("authenticated")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-
-            let mut models = Vec::new();
-            let mut push_unique = |m: &str| {
-                let t = m.trim();
-                if !t.is_empty() && !models.iter().any(|x| x == t) {
-                    models.push(t.to_string());
-                }
-            };
-            if let Some(feat) = p.get("featured_models").and_then(|v| v.as_array()) {
-                for m in feat {
-                    if let Some(s) = m.as_str() {
-                        push_unique(s);
-                    }
-                }
-            }
-            if let Some(all) = p.get("models").and_then(|v| v.as_array()) {
-                for m in all {
-                    if let Some(s) = m.as_str() {
-                        push_unique(s);
-                    }
-                }
-            }
-            providers.push(ProviderOption {
-                slug,
-                name,
-                models,
-                is_current,
-                authenticated,
-            });
-        }
-    }
-    (current_provider, current_model, providers)
+pub fn build_model_options(id: &str, profile: Option<&str>) -> JsonRpcRequest {
+    let params = profile
+        .map(|p| json!({"profile":p}))
+        .unwrap_or_else(|| json!({}));
+    JsonRpcRequest::new(id, "model.options", params)
 }
 
 pub fn build_session_compress(id: &str, session_id: &str) -> JsonRpcRequest {
     JsonRpcRequest::new(id, "session.compress", json!({ "session_id": session_id }))
 }
 
-pub fn build_session_steer(id: &str, session_id: &str, text: &str) -> JsonRpcRequest {
+pub fn build_session_steer(
+    id: &str,
+    session_id: &str,
+    text: &str,
+    execution_generation: u64,
+) -> JsonRpcRequest {
+    // `session.steer` requires the integer generation of the running turn.
     JsonRpcRequest::new(
         id,
         "session.steer",
-        json!({ "session_id": session_id, "text": text }),
+        json!({
+            "session_id": session_id,
+            "text": text,
+            "execution_generation": execution_generation
+        }),
     )
 }
 
@@ -1068,7 +1119,11 @@ pub fn build_mcp_servers_test(id: &str, name: &str) -> JsonRpcRequest {
 }
 
 pub fn build_mcp_servers_add(id: &str, name: &str, config: Value) -> JsonRpcRequest {
-    JsonRpcRequest::new(id, "mcp.servers.add", json!({ "name": name, "config": config }))
+    JsonRpcRequest::new(
+        id,
+        "mcp.servers.add",
+        json!({ "name": name, "config": config }),
+    )
 }
 
 pub fn build_mcp_servers_remove(id: &str, name: &str) -> JsonRpcRequest {
@@ -1213,26 +1268,63 @@ pub fn build_skills_reload(id: &str) -> JsonRpcRequest {
     JsonRpcRequest::new(id, "skills.reload", json!({}))
 }
 
-pub fn build_config_get(id: &str, key: &str) -> JsonRpcRequest {
-    JsonRpcRequest::new(id, "config.get", json!({ "key": key }))
-}
-
-pub fn build_config_set(id: &str, key: &str, value: Value) -> JsonRpcRequest {
-    JsonRpcRequest::new(id, "config.set", json!({ "key": key, "value": value }))
-}
-
-pub fn build_server_request_reply(srq_id: &str, result: Value) -> String {
-    json!({
-        "jsonrpc": "2.0",
-        "id": srq_id,
-        "result": result
-    })
-    .to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_only_accepts_durable_row_ids() {
+        let v = json!({"messages":[
+            {"row_id":43,"id":2,"role":"user","content":"first"},
+            {"message_id":44,"role":"assistant","content":"second"},
+            {"id":45,"role":"user","content":"third"}
+        ]});
+        let ids: Vec<_> = parse_transcript_messages(&v)
+            .iter()
+            .map(ChatMessage::saved_row)
+            .collect();
+        assert_eq!(ids, [Some(43), None, Some(45)]);
+    }
+
+    #[test]
+    fn canonical_ready_is_a_strict_socket_advertisement() {
+        let wire = |params: Value| json!({"jsonrpc":"2.0","method":"event","params":params});
+        let ready = wire(json!({"type":"gateway.ready","payload":{"session_authority":true}}));
+        assert!(matches!(
+            parse_frame_value(ready.clone()),
+            IncomingFrame::Event(GatewayEvent::GatewayReady { canonical: true })
+        ));
+        for advertised in [json!(false), json!("true"), json!(1), Value::Null] {
+            let frame =
+                wire(json!({"type":"gateway.ready","payload":{"session_authority":advertised}}));
+            assert!(matches!(
+                parse_frame_value(frame),
+                IncomingFrame::Event(GatewayEvent::GatewayReady { canonical: false })
+            ));
+        }
+        let mut malformed = ready.clone();
+        malformed["jsonrpc"] = json!("1.0");
+        assert!(matches!(
+            parse_frame_value(malformed.clone()),
+            IncomingFrame::Unknown
+        ));
+        malformed = ready.clone();
+        malformed["id"] = Value::Null;
+        assert!(matches!(
+            parse_frame_value(malformed.clone()),
+            IncomingFrame::Unknown
+        ));
+        malformed = ready;
+        malformed["params"]["session_id"] = json!("some-other-chat");
+        assert!(matches!(
+            parse_frame_value(malformed),
+            IncomingFrame::Unknown
+        ));
+        let scoped = wire(json!({"type":"gateway.ready","payload":{
+            "session_authority":true,"profile_name":"foreign"
+        }}));
+        assert!(matches!(parse_frame_value(scoped), IncomingFrame::Unknown));
+    }
 
     #[test]
     fn test_parse_coalesced_events_and_requests() {
@@ -1246,31 +1338,56 @@ mod tests {
         );
         let frames = parse_coalesced_frames(batch);
         assert_eq!(frames.len(), 6);
-        assert!(matches!(frames[0], IncomingFrame::Event(GatewayEvent::GatewayReady)));
+        assert!(matches!(
+            frames[0],
+            IncomingFrame::Event(GatewayEvent::GatewayReady { canonical: false })
+        ));
         assert!(matches!(
             &frames[1],
-            IncomingFrame::Event(GatewayEvent::MessageDelta { session_id, text: Some(t) })
+            IncomingFrame::Event(GatewayEvent::MessageDelta { session_id, text: Some(t), .. })
             if session_id == "s1" && t == "Hello"
         ));
         assert!(matches!(
             &frames[2],
-            IncomingFrame::Event(GatewayEvent::ReasoningDelta { session_id, text })
+            IncomingFrame::Event(GatewayEvent::ReasoningDelta { session_id, text, .. })
             if session_id == "s1" && text == "Thinking..."
         ));
         assert!(matches!(
             &frames[3],
-            IncomingFrame::Event(GatewayEvent::ToolStart { tool_id, name, .. })
-            if tool_id == "t1" && name == "bash"
+            IncomingFrame::Event(GatewayEvent::Tool { update, .. })
+            if update.id == "t1" && update.name.as_deref() == Some("bash")
+                && matches!(update.phase, crate::state::ToolPhase::Started)
         ));
         assert!(matches!(
             &frames[4],
-            IncomingFrame::Event(GatewayEvent::ToolComplete { tool_id, result_text, .. })
-            if tool_id == "t1" && result_text == "ok"
+            IncomingFrame::Event(GatewayEvent::Tool { update, .. })
+            if update.id == "t1" && matches!(&update.phase,
+                crate::state::ToolPhase::Completed { receipt: Some(text), .. } if text == "ok")
         ));
         assert!(matches!(
             &frames[5],
-            IncomingFrame::ServerRequest { id, request: ServerRequest::Approval(a) }
-            if id == "srq-1" && a.request_id == "r1" && a.command == "rm -rf /tmp/x"
+            IncomingFrame::ServerRequest { id, request: ServerRequest::Prompt(a) }
+            if id == "srq-1" && a.key.id == "r1" && matches!(&a.kind, crate::prompts::Kind::Approval {action,..} if action == "rm -rf /tmp/x")
         ));
+    }
+
+    #[test]
+    fn test_transcript_user_content_parts() {
+        let val = json!({
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "привет"}]},
+                {"role": "human", "text": "ещё"},
+                {"role": "user", "content": ""},
+                {"role": "assistant", "content": [{"type": "text", "text": "ответ"}]}
+            ]
+        });
+        let msgs = parse_transcript_messages(&val);
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[0].role, MessageRole::User);
+        assert_eq!(msgs[0].text, "привет");
+        assert_eq!(msgs[1].role, MessageRole::User);
+        assert_eq!(msgs[1].text, "ещё");
+        assert_eq!(msgs[2].role, MessageRole::Assistant);
+        assert_eq!(msgs[2].text, "ответ");
     }
 }
