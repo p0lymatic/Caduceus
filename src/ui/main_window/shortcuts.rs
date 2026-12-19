@@ -52,10 +52,7 @@ fn focus(window: &adw::ApplicationWindow) -> Option<gtk4::Widget> {
     gtk4::prelude::GtkWindowExt::focus(window)
 }
 
-pub(super) fn bind(mw: &MainWindow) {
-    let keys = gtk4::EventControllerKey::new();
-    keys.set_name(Some("main-keyboard-help"));
-    keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+pub(super) fn bind(mw: &MainWindow, keys: &gtk4::EventControllerKey) {
     let held = Rc::new(RefCell::new(HelpKey::default()));
     let down = held.clone();
     let inner = Rc::downgrade(&mw.inner);
@@ -98,7 +95,6 @@ pub(super) fn bind(mw: &MainWindow) {
             held.borrow_mut().disarm();
         }
     });
-    mw.window.add_controller(keys);
 }
 
 struct Binding {

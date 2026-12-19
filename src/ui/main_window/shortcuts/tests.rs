@@ -122,7 +122,7 @@ impl MainWindow {
         let previous_cursor = buf.cursor_position();
         let previous_files = self.inner.pending_attachments.borrow().clone();
         let mods = gdk::ModifierType::empty();
-        let capture = key_controller(&self.window, "main-keyboard-help");
+        let capture = key_controller(&self.window, "main-chat-keys");
         let closed = || self.window.visible_dialog().is_none();
         let f1 = || {
             assert!(press(&capture, gdk::Key::F1, 67, mods));

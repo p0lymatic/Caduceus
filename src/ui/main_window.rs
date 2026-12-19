@@ -1022,6 +1022,7 @@ impl MainWindow {
                 }
             });
         let esc = gtk4::EventControllerKey::new();
+        esc.set_name(Some("main-chat-keys"));
         esc.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let m = mw.clone();
         esc.connect_key_pressed(move |_, key, _, _| {
@@ -1070,6 +1071,7 @@ impl MainWindow {
             }
             glib::Propagation::Proceed
         });
+        shortcuts::bind(&mw, &esc);
         mw.window.add_controller(esc);
         let m = mw.clone();
         mw.inner.inspector_btn.connect_clicked(move |_| {
@@ -1117,7 +1119,6 @@ impl MainWindow {
         mw.inner.model_picker.bind(&mw);
         mw.inner.chat_find.bind(&mw);
         mw.inner.latest_scroll.bind(&mw);
-        shortcuts::bind(&mw);
         mw.connect_signals(
             &new_session_btn,
             &skills_btn,
