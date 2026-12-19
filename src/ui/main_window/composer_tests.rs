@@ -20,6 +20,7 @@ impl MainWindow {
                 selection,
                 stored_id,
                 for_spotlight: false,
+                ..
             } => (selection, stored_id),
             _ => panic!("expected a history request, never a submission"),
         };

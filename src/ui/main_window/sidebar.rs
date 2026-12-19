@@ -2,8 +2,34 @@ use super::*;
 use crate::{i18n::ResolvedLang as Lang, state::SessionSummary};
 use std::collections::BTreeMap;
 
+pub(super) fn session_eligible(session: &SessionSummary, active: Option<&str>) -> bool {
+    !session.archived
+        && (!session.title.is_empty()
+            || !session.preview.trim().is_empty()
+            || session.message_count > 0
+            || active == Some(session.stored_id.as_str()))
+}
+
+pub(super) fn messenger(source: &str) -> bool {
+    matches!(
+        source,
+        "telegram"
+            | "discord"
+            | "slack"
+            | "matrix"
+            | "whatsapp"
+            | "signal"
+            | "feishu"
+            | "email"
+            | "mattermost"
+            | "teams"
+            | "wechat"
+    )
+}
+
 impl MainWindow {
     pub fn refresh_sessions(&self) {
+        self.refresh_quick_switch();
         let st = self.state().borrow();
         let l = self.lang();
         let desktop = st.config.appearance.ui_style != "classic";
@@ -33,20 +59,13 @@ impl MainWindow {
             groups.entry((0, String::new())).or_default();
         }
         for sess in &st.sessions {
-            if sess.archived {
+            if !session_eligible(sess, active.map(String::as_str)) {
                 continue;
             }
             if !query.is_empty()
                 && ![&sess.title, &sess.stored_id, &sess.preview, &sess.cwd]
                     .iter()
                     .any(|s| s.to_lowercase().contains(&query))
-            {
-                continue;
-            }
-            if sess.title.is_empty()
-                && sess.preview.trim().is_empty()
-                && sess.message_count == 0
-                && active != Some(&sess.stored_id)
             {
                 continue;
             }
@@ -59,20 +78,7 @@ impl MainWindow {
                 (1, sess.cwd.as_str())
             } else if sess.source == "cron" {
                 (2, "")
-            } else if matches!(
-                sess.source.as_str(),
-                "telegram"
-                    | "discord"
-                    | "slack"
-                    | "matrix"
-                    | "whatsapp"
-                    | "signal"
-                    | "feishu"
-                    | "email"
-                    | "mattermost"
-                    | "teams"
-                    | "wechat"
-            ) {
+            } else if messenger(&sess.source) {
                 (3, "")
             } else {
                 (4, "")

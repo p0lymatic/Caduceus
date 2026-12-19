@@ -736,15 +736,35 @@ where
                                     &out_tx,
                                 );
                             }
-                            UiCommand::ResumeSession { stored_id, for_spotlight, selection } => {
-                                // A late response may not steal focus from a later selection.
+                            UiCommand::ResumeSession { stored_id, for_spotlight, selection, guard } => {
+                                // A queued Quick Switch must not resolve the same textual
+                                // id on a different profile/socket after a reconnect.
+                                if guard.as_ref().is_some_and(|g| !verified
+                                    || !desktop.as_ref().is_some_and(|api| g.allows(api, config))) {
+                                    let _ = ev_tx.send(BackendEvent::ResumeFailed {
+                                        selection, for_spotlight,
+                                        message: "The chat selection is no longer active".into(),
+                                    }).await;
+                                    continue;
+                                }
                                 pending.retain(|_,r|!matches!(r, PendingRpc::SessionResume{for_spotlight:f,..} if *f==for_spotlight));
-                                send_rpc(
-                                    build_session_resume(&next_id("resume"), &stored_id),
-                                    PendingRpc::SessionResume { selection, for_spotlight, requested:stored_id, owner:desktop.clone() },
-                                    &mut pending,
-                                    &out_tx,
-                                );
+                                let mut req = build_session_resume(&next_id("resume"), &stored_id);
+                                let pending_resume = PendingRpc::SessionResume {
+                                    selection, for_spotlight, requested:stored_id, owner:desktop.clone()
+                                };
+                                if let Some(guard) = guard {
+                                    let api = desktop.as_ref().expect("verified scoped chat route");
+                                    req.params["profile"] = json!(api.profile);
+                                    let line = req.to_json_line();
+                                    if !guard.allows(api, config) { continue; }
+                                    pending.insert(req.id, pending_resume);
+                                    if let Err(err) = write.send(Message::Text(line.into())).await {
+                                        tracing::warn!("WS write failed: {err}");
+                                        return false;
+                                    }
+                                } else {
+                                    send_rpc(req, pending_resume, &mut pending, &out_tx);
+                                }
                             }
                             UiCommand::RenameSession { session_id, title } => {
                                 send_rpc(

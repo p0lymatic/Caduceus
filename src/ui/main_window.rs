@@ -6,6 +6,7 @@ mod inspector;
 mod latest_scroll;
 mod message_actions;
 mod model_picker;
+mod quick_switch;
 mod saved_history;
 mod session_menu;
 mod sidebar;
@@ -65,6 +66,8 @@ struct MainWindowInner {
     history_serial: std::cell::Cell<u64>,
     opening_serial: std::cell::Cell<u64>,
     opening: std::cell::Cell<Option<u64>>,
+    opening_guard: RefCell<Option<crate::desktop_api::sessions::ResumeGuard>>,
+    quick_switch: quick_switch::Switch,
     opening_banner: adw::Banner,
     saved_history: saved_history::Strip,
     first_submit: first_submit::FirstSubmit,
@@ -788,6 +791,8 @@ impl MainWindow {
             history_serial: Default::default(),
             opening_serial: Default::default(),
             opening: Default::default(),
+            opening_guard: Default::default(),
+            quick_switch: Default::default(),
             opening_banner,
             saved_history,
             first_submit,
@@ -1176,6 +1181,20 @@ impl MainWindow {
                     MainWindow { window, inner }.open_command_palette();
                 }
                 glib::Propagation::Stop
+            })),
+        ));
+        let weak_inner = Rc::downgrade(&inner);
+        let weak_window = mw.window.downgrade();
+        palette_shortcut.add_shortcut(gtk4::Shortcut::new(
+            gtk4::ShortcutTrigger::parse_string("<Control>p"),
+            Some(gtk4::CallbackAction::new(move |_, _| {
+                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
+                    if window.is_active() && (MainWindow { window, inner }).open_quick_switch(None)
+                    {
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
             })),
         ));
         mw.window.add_controller(palette_shortcut);
@@ -2148,6 +2167,7 @@ impl MainWindow {
     }
 
     pub fn refresh_connection(&self) {
+        self.refresh_quick_switch();
         self.sync_chat_find();
         self.refresh_first_submit();
         self.refresh_model_selector();
@@ -2257,13 +2277,33 @@ impl MainWindow {
     /// The socket list is a small readiness response. The dashboard owns the
     /// authoritative archive filter, project, unread and pin information.
     pub(super) fn reload_history(&self) {
+        self.invalidate_sidebar_page();
         let Some(api) = self.api() else { return };
-        let serial = self.inner.history_serial.get().wrapping_add(1);
-        self.inner.history_serial.set(serial);
+        let (draft, scope) = {
+            let state = self.state().borrow();
+            (
+                DraftOwner::from_config(&state.config),
+                crate::desktop_api::sessions::ChatRoute::capture(&api, &state.config),
+            )
+        };
+        let serial = self.inner.history_serial.get();
         let mw = self.clone();
         glib::spawn_future_local(async move {
+            let is_current = || {
+                serial == mw.inner.history_serial.get()
+                    && mw.api().is_some_and(|a| {
+                        if !a.same_connection(&api) || a.profile != api.profile {
+                            return false;
+                        }
+                        let st = mw.state().borrow();
+                        DraftOwner::from_config(&st.config) == draft
+                            && scope
+                                .as_ref()
+                                .is_none_or(|route| route.matches(&a, &st.config))
+                    })
+            };
             glib::timeout_future(std::time::Duration::from_millis(100)).await;
-            if serial != mw.inner.history_serial.get() {
+            if !is_current() {
                 return;
             }
             let Ok(page) = api
@@ -2274,12 +2314,10 @@ impl MainWindow {
             else {
                 return;
             };
-            if serial != mw.inner.history_serial.get()
-                || !page["sessions"].is_array()
-                || !mw.api().is_some_and(|a| a.same_connection(&api))
-            {
+            if !is_current() || !page["sessions"].is_array() {
                 return;
             }
+            let proof = scope.filter(|_| quick_switch::proven_page(&page, &api.profile));
             let mut sessions = crate::protocol::parse_session_list(&page);
             let mut st = mw.state().borrow_mut();
             for item in &mut sessions {
@@ -2293,8 +2331,22 @@ impl MainWindow {
             }
             st.sessions = sessions;
             drop(st);
+            mw.commit_quick_inventory(proof);
             mw.refresh_sessions();
         });
+    }
+
+    pub(in crate::ui) fn invalidate_sidebar_page(&self) {
+        self.inner
+            .history_serial
+            .set(self.inner.history_serial.get().wrapping_add(1));
+        self.invalidate_quick_inventory();
+    }
+
+    pub(in crate::ui) fn discard_pending_sidebar_page(&self) {
+        self.inner
+            .history_serial
+            .set(self.inner.history_serial.get().wrapping_add(1));
     }
 
     pub(super) fn clear_deleted_draft(&self, id: &str) {
@@ -2476,12 +2528,16 @@ impl MainWindow {
     }
 
     fn open_command_palette(&self) {
+        if self.window.visible_dialog().is_some() {
+            return;
+        }
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        let previous = gtk4::prelude::GtkWindowExt::focus(&self.window).map(|w| w.downgrade());
         let dialog = gtk4::Window::builder()
             .title(tr(lang, "command_palette"))
             .transient_for(&self.window)
             .modal(true)
-            .default_width(460)
+            .default_width(self.window.width().clamp(320, 460))
             .default_height(360)
             .build();
         let content = gtk4::Box::builder()
@@ -2509,6 +2565,18 @@ impl MainWindow {
             ("select_instance", self.inner.instance_btn.clone()),
             ("sidebar", self.inner.toggle_sidebar_btn.clone()),
         ];
+        let quick = gtk4::Button::new();
+        let mw = self.clone();
+        quick.connect_clicked(move |_| {
+            mw.open_quick_switch(previous.clone());
+        });
+        // Going from one keyboard surface to the other on the initial
+        // Return press would let key repeat activate there (or reach Send).
+        // Keep this one new action in the command palette until key release.
+        type PendingQuick = Option<(glib::WeakRef<gtk4::Button>, glib::GString)>;
+        let enter = Rc::new(std::cell::Cell::new(None));
+        let pending: Rc<RefCell<PendingQuick>> = Rc::new(RefCell::new(None));
+        let dismiss_after_enter = Rc::new(std::cell::Cell::new(false));
         let mut rows = Vec::new();
         let routes = desktop::ROUTES.iter().map(|&route| {
             let target = gtk4::Button::new();
@@ -2519,7 +2587,10 @@ impl MainWindow {
         for (text, target) in actions
             .into_iter()
             .map(|(key, target)| (tr(lang, key), target))
-            .chain([(chat_find::title(lang), self.inner.chat_find.button.clone())])
+            .chain([
+                (quick_switch::title(lang), quick.clone()),
+                (chat_find::title(lang), self.inner.chat_find.button.clone()),
+            ])
             .chain(routes)
         {
             let button = gtk4::Button::builder()
@@ -2527,7 +2598,17 @@ impl MainWindow {
                 .css_classes(["flat"])
                 .build();
             let weak_dialog = dialog.downgrade();
-            button.connect_clicked(move |_| {
+            let is_quick = target == quick;
+            let enter = enter.clone();
+            let pending = pending.clone();
+            let query = search.downgrade();
+            button.connect_clicked(move |b| {
+                if is_quick && enter.get().is_some() {
+                    if let Some(search) = query.upgrade() {
+                        pending.replace(Some((b.downgrade(), search.text())));
+                    }
+                    return;
+                }
                 if let Some(dialog) = weak_dialog.upgrade() {
                     dialog.close();
                 }
@@ -2551,11 +2632,22 @@ impl MainWindow {
                 button.emit_clicked();
             }
         });
-        let escape = gtk4::EventControllerKey::new();
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_name(Some("quick-chat-palette-keys"));
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let weak_dialog = dialog.downgrade();
-        escape.connect_key_pressed(move |_, key, _, _| {
+        let pressed = enter.clone();
+        let queue = pending.clone();
+        let dismiss = dismiss_after_enter.clone();
+        keys.connect_key_pressed(move |_, key, code, _| {
+            if quick_switch::key_is_enter(key) {
+                pressed.set(Some(code));
+            }
             if key == gdk::Key::Escape {
-                if let Some(dialog) = weak_dialog.upgrade() {
+                if pressed.get().is_some() && (queue.borrow().is_some() || dismiss.get()) {
+                    queue.take();
+                    dismiss.set(true);
+                } else if let Some(dialog) = weak_dialog.upgrade() {
                     dialog.close();
                 }
                 glib::Propagation::Stop
@@ -2563,7 +2655,25 @@ impl MainWindow {
                 glib::Propagation::Proceed
             }
         });
-        dialog.add_controller(escape);
+        let weak_dialog = dialog.downgrade();
+        let query = search.downgrade();
+        keys.connect_key_released(move |_, key, code, _| {
+            if quick_switch::key_is_enter(key) && enter.replace(None) == Some(code) {
+                let item = pending.take();
+                if dismiss_after_enter.replace(false) {
+                    if let Some(dialog) = weak_dialog.upgrade() {
+                        dialog.close();
+                    }
+                } else if let Some((button, exact)) = item {
+                    if query.upgrade().is_some_and(|e| e.text() == exact) {
+                        if let Some(button) = button.upgrade().filter(|w| w.is_mapped()) {
+                            button.emit_clicked();
+                        }
+                    }
+                }
+            }
+        });
+        dialog.add_controller(keys);
         content.append(&search);
         content.append(
             &gtk4::ScrolledWindow::builder()
@@ -2972,6 +3082,7 @@ impl MainWindow {
     }
 
     pub fn refresh_chat(&self) {
+        self.refresh_quick_switch();
         self.sync_chat_find();
         self.refresh_first_submit();
         self.refresh_model_selector();

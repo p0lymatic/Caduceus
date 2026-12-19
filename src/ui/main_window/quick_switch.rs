@@ -1,0 +1,729 @@
+//! Search only the sidebar page already loaded for this configuration and
+//! socket. The switcher never refreshes that page or searches saved content.
+use super::*;
+use crate::{desktop_api::sessions::ChatRoute, i18n::ResolvedLang as Lang, state::SessionSummary};
+use std::cell::Cell;
+
+const PAGE: usize = 100;
+// Hermes can back-fill pins beyond the requested page. Allow the already
+// returned pins without letting a large/malformed page grow the chooser.
+const ROW_CAP: usize = 512;
+const QUERY_BYTES: usize = 1024;
+
+#[derive(Default)]
+pub(super) struct Switch {
+    route: RefCell<Option<ChatRoute>>,
+    inventory: RefCell<Option<Rc<ChatRoute>>>,
+    view: RefCell<Option<Rc<View>>>,
+}
+
+struct View {
+    dialog: adw::Dialog,
+    search: gtk4::SearchEntry,
+    list: gtk4::ListBox,
+    scroll: gtk4::ScrolledWindow,
+    empty: gtk4::Label,
+    close: gtk4::Button,
+    previous: Option<glib::WeakRef<gtk4::Widget>>,
+    route: RefCell<Option<ChatRoute>>,
+    rendered: RefCell<Option<Rendered>>,
+    rows: RefCell<Vec<(gtk4::ListBoxRow, String)>>,
+    recursing: Cell<bool>,
+    accepted: Cell<bool>,
+    enter: Cell<Option<u32>>,
+    escape: Cell<Option<u32>>,
+    dismiss: Cell<bool>,
+    armed: RefCell<Option<Pick>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Entry {
+    id: String,
+    title: String,
+    details: String,
+}
+
+struct Rendered {
+    token: Option<Rc<ChatRoute>>,
+    lang: Lang,
+    query: String,
+    entries: Vec<Entry>,
+}
+
+#[derive(Clone)]
+struct Pick {
+    token: Rc<ChatRoute>,
+    query: String,
+    id: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    Pinned,
+    Messenger,
+    Recent,
+}
+
+impl Group {
+    fn label(self, l: Lang) -> &'static str {
+        match self {
+            Self::Pinned => l.t("Закреплённые", "Pinned", "Angeheftet"),
+            Self::Messenger => l.t("Мессенджеры", "Messaging", "Messenger"),
+            Self::Recent => l.t("Недавние", "Recent", "Zuletzt"),
+        }
+    }
+}
+
+pub(super) fn title(l: Lang) -> &'static str {
+    l.t("Перейти к чату", "Go to chat", "Zu einem Chat wechseln")
+}
+
+/// Exact dashboard rows carry their owning profile; legacy/WS lists
+/// without row provenance are not evidence. An explicitly corrupt store
+/// isn't an empty, verified list. Keep the existing sidebar read intact.
+pub(super) fn proven_page(page: &serde_json::Value, profile: &str) -> bool {
+    if profile.trim().is_empty()
+        || page["offset"].as_u64() != Some(0)
+        || page["limit"].as_u64() != Some(PAGE as u64)
+        || page
+            .get("profile")
+            .is_some_and(|p| p.as_str() != Some(profile))
+        || page.get("ok").is_some_and(|v| v.as_bool() != Some(true))
+        || page
+            .get("storage")
+            .is_some_and(|s| !s.as_object().is_some_and(|m| m.is_empty()))
+    {
+        return false;
+    }
+    page["sessions"].as_array().is_some_and(|rows| {
+        rows.len() <= ROW_CAP
+            && rows
+                .iter()
+                .all(|row| row["profile"].as_str() == Some(profile))
+    })
+}
+
+fn display_title(stored: &str, l: Lang) -> String {
+    let title: String = stored
+        .chars()
+        .take(240)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        tr(l, "new_chat").into()
+    } else {
+        trimmed.into()
+    }
+}
+
+fn candidates(
+    sessions: &[SessionSummary],
+    pins: Option<&Vec<String>>,
+    active: Option<&str>,
+    l: Lang,
+) -> Vec<Entry> {
+    use std::collections::BTreeMap;
+    let mut ids = BTreeMap::<&str, usize>::new();
+    for row in sessions {
+        *ids.entry(&row.stored_id).or_default() += 1;
+    }
+    let mut rows = Vec::new();
+    for s in sessions {
+        let id = s.stored_id.as_str();
+        if !crate::desktop_api::saved_history::valid_id(id)
+            || ids.get(id) != Some(&1)
+            || !sidebar::session_eligible(s, active)
+        {
+            continue;
+        }
+        let pinned = s.pinned || pins.is_some_and(|pins| pins.contains(&s.stored_id));
+        let group = if pinned {
+            Group::Pinned
+        } else if s.source == "cron" {
+            // Scheduled runs have their own sidebar, not ordinary recents.
+            continue;
+        } else if sidebar::messenger(&s.source) {
+            Group::Messenger
+        } else {
+            Group::Recent
+        };
+        let mut details = group.label(l).to_string();
+        let date = format_timestamp(s.last_active.max(s.started_at));
+        if !date.is_empty() {
+            details.push_str(" · ");
+            details.push_str(&date);
+        }
+        if active == Some(id) {
+            details.push_str(" · ");
+            details.push_str(l.t("Открыт сейчас", "Current chat", "Aktueller Chat"));
+        }
+        rows.push((
+            group,
+            Entry {
+                id: s.stored_id.clone(),
+                title: display_title(&s.title, l),
+                details,
+            },
+        ));
+    }
+    // Preserve the already-loaded order within each stable group.
+    rows.sort_by_key(|(group, _)| *group);
+    let mut totals = BTreeMap::new();
+    for (_, row) in &rows {
+        *totals
+            .entry((row.title.clone(), row.details.clone()))
+            .or_insert(0_u32) += 1;
+    }
+    let mut ordinals = BTreeMap::new();
+    rows.into_iter()
+        .map(|(_, mut row)| {
+            let key = (row.title.clone(), row.details.clone());
+            if totals[&key] > 1 {
+                let at = ordinals.entry(key).or_insert(0);
+                *at += 1;
+                row.details.push_str(&format!(" · #{at}"));
+            }
+            row
+        })
+        .collect()
+}
+
+pub(super) fn key_is_enter(key: gdk::Key) -> bool {
+    matches!(
+        key,
+        gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter
+    )
+}
+
+fn weak_window(mw: &MainWindow) -> impl Fn() -> Option<MainWindow> + Clone + 'static {
+    let inner = Rc::downgrade(&mw.inner);
+    let window = mw.window.downgrade();
+    move || {
+        Some(MainWindow {
+            inner: inner.upgrade()?,
+            window: window.upgrade()?,
+        })
+    }
+}
+
+impl View {
+    fn selected(&self) -> Option<String> {
+        self.list.selected_row().and_then(|row| self.id(&row))
+    }
+
+    fn id(&self, row: &gtk4::ListBoxRow) -> Option<String> {
+        self.rows
+            .borrow()
+            .iter()
+            .find(|(w, _)| w == row)
+            .map(|(_, id)| id.clone())
+    }
+
+    fn pick(&self, selected: String) -> Option<Pick> {
+        let r = self.rendered.borrow();
+        let r = r.as_ref()?;
+        r.entries.iter().any(|e| e.id == selected).then_some(())?;
+        Some(Pick {
+            token: r.token.clone()?,
+            query: r.query.clone(),
+            id: selected,
+        })
+    }
+
+    fn clear_keys(&self) {
+        self.armed.take();
+        self.enter.set(None);
+        self.escape.set(None);
+        self.dismiss.set(false);
+    }
+
+    fn move_by(&self, earlier: bool) {
+        let rows = self.rows.borrow();
+        if rows.is_empty() {
+            return;
+        }
+        let n = rows.len();
+        let i = self
+            .list
+            .selected_row()
+            .and_then(|r| rows.iter().position(|(w, _)| *w == r));
+        let index = i.map_or(if earlier { n - 1 } else { 0 }, |i| {
+            if earlier {
+                (i + n - 1) % n
+            } else {
+                (i + 1) % n
+            }
+        });
+        let (row, _) = &rows[index];
+        self.list.select_row(Some(row));
+        if let Some(bounds) = row.compute_bounds(&self.list).filter(|r| r.height() > 0.) {
+            self.scroll.vadjustment().clamp_page(
+                f64::from(bounds.y()),
+                f64::from(bounds.y() + bounds.height()),
+            );
+        }
+    }
+}
+
+impl MainWindow {
+    fn current_quick_route(&self) -> Option<ChatRoute> {
+        let st = self.state().borrow();
+        if st.connection != ConnectionStatus::Connected {
+            return None;
+        }
+        ChatRoute::capture(st.desktop_api.as_ref()?, &st.config)
+    }
+
+    pub(in crate::ui) fn invalidate_quick_inventory(&self) {
+        self.inner.quick_switch.inventory.take();
+        self.refresh_quick_switch();
+    }
+
+    pub(super) fn commit_quick_inventory(&self, owner: Option<ChatRoute>) {
+        self.inner
+            .quick_switch
+            .inventory
+            .replace(owner.map(Rc::new));
+    }
+
+    fn quick_view_active(&self, v: &View) -> bool {
+        !v.accepted.get() && self.window.visible_dialog().as_ref() == Some(&v.dialog)
+    }
+
+    pub(in crate::ui) fn refresh_quick_switch(&self) {
+        let q = &self.inner.quick_switch;
+        let now = self.current_quick_route();
+        let changed = match (&*q.route.borrow(), &now) {
+            (Some(a), Some(b)) => !a.same(b),
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            q.route.replace(now.clone());
+            q.inventory.take();
+            self.discard_pending_sidebar_page();
+        }
+        let source = {
+            let old = q.inventory.borrow();
+            old.as_ref()
+                .filter(|a| now.as_ref().is_some_and(|b| a.same(b)))
+                .cloned()
+        };
+        if source.is_none() {
+            q.inventory.take();
+        }
+        let Some(view) = q.view.borrow().clone() else {
+            return;
+        };
+        if view.accepted.get() || view.recursing.replace(true) {
+            return;
+        }
+        let route_changed = match (&*view.route.borrow(), &now) {
+            (Some(a), Some(b)) => !a.same(b),
+            (None, None) => false,
+            _ => true,
+        };
+        view.route.replace(now);
+        if route_changed {
+            view.clear_keys();
+            view.search.set_text("");
+        }
+        let l = self.lang();
+        let raw = view.search.text();
+        let oversized = raw.len() > QUERY_BYTES;
+        let query = raw.trim().to_string();
+        let mut entries = Vec::new();
+        if source.is_some() && !oversized {
+            let st = self.state().borrow();
+            let active = st
+                .main_session_id
+                .as_ref()
+                .and_then(|id| st.live_sessions.get(id))
+                .map(|s| s.stored_id.as_str());
+            let h = &st.config.hermes;
+            entries = candidates(&st.sessions, h.pins.get(&h.active_instance_id), active, l);
+            let folded = chat_find::fold(&query);
+            entries.retain(|e| chat_find::fold(&e.title).contains(folded.as_str()));
+        }
+        let same_token = |prior: Option<&Rc<ChatRoute>>| match (prior, source.as_ref()) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        let unchanged = view.rendered.borrow().as_ref().is_some_and(|r| {
+            same_token(r.token.as_ref()) && r.lang == l && r.query == query && r.entries == entries
+        });
+        if !unchanged {
+            // Preserve a selected row on an ordinary refresh, but not a row
+            // pointer or armed activation from another inventory generation.
+            let previous = (!route_changed).then(|| view.selected()).flatten();
+            view.armed.take();
+            while let Some(row) = view.list.first_child() {
+                view.list.remove(&row);
+            }
+            let mut rows = Vec::new();
+            for entry in &entries {
+                let col = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+                for (line, dim) in [(&entry.title, false), (&entry.details, true)] {
+                    let child = gtk4::Label::builder()
+                        .label(line)
+                        .xalign(0.)
+                        .ellipsize(gtk4::pango::EllipsizeMode::End)
+                        .single_line_mode(true)
+                        .build();
+                    if dim {
+                        child.add_css_class("dim-label");
+                        child.add_css_class("caption");
+                    }
+                    col.append(&child);
+                }
+                let row = gtk4::ListBoxRow::builder()
+                    .child(&col)
+                    .focusable(false)
+                    .css_classes(["quick-chat-row"])
+                    .build();
+                row.update_property(&[
+                    gtk4::accessible::Property::Label(entry.title.as_str()),
+                    gtk4::accessible::Property::Description(entry.details.as_str()),
+                ]);
+                view.list.append(&row);
+                rows.push((row, entry.id.clone()));
+            }
+            let selected = previous
+                .as_ref()
+                .and_then(|p| rows.iter().find(|(_, id)| id == p))
+                .or_else(|| (!query.is_empty()).then(|| rows.first()).flatten());
+            view.list.select_row(selected.map(|(w, _)| w));
+            view.rows.replace(rows);
+            view.rendered.replace(Some(Rendered {
+                token: source.clone(),
+                lang: l,
+                query,
+                entries,
+            }));
+        }
+        view.dialog.set_title(title(l));
+        view.close.set_tooltip_text(Some(tr(l, "close")));
+        view.close
+            .update_property(&[gtk4::accessible::Property::Label(tr(l, "close"))]);
+        view.search
+            .set_placeholder_text(Some(l.t("Название чата", "Chat title", "Chattitel")));
+        let status = if source.is_none() {
+            l.t(
+                "Список этого подключения пока недоступен",
+                "Chats for this connection are not available yet",
+                "Chats für diese Verbindung sind noch nicht verfügbar",
+            )
+        } else if oversized {
+            l.t("Сократите запрос", "Shorten the search", "Kürze die Suche")
+        } else if !raw.trim().is_empty() {
+            l.t(
+                "Нет совпадений среди загруженных чатов",
+                "No matches in loaded chats",
+                "Keine Treffer in geladenen Chats",
+            )
+        } else {
+            l.t(
+                "Нет загруженных чатов",
+                "No loaded chats",
+                "Keine geladenen Chats",
+            )
+        };
+        view.empty.set_text(status);
+        let empty = view.rows.borrow().is_empty();
+        view.empty.set_visible(empty);
+        view.scroll.set_visible(!empty);
+        view.recursing.set(false);
+    }
+
+    fn activate_quick(&self, view: &View, pick: Pick) {
+        self.refresh_quick_switch();
+        let q = &self.inner.quick_switch;
+        if !self.quick_view_active(view)
+            || self.inner.opening.get().is_some()
+            || self.first_submit_pending()
+            || !q
+                .inventory
+                .borrow()
+                .as_ref()
+                .is_some_and(|a| Rc::ptr_eq(a, &pick.token))
+            || view.search.text().trim() != pick.query
+            || !view
+                .rendered
+                .borrow()
+                .as_ref()
+                .is_some_and(|r| r.entries.iter().any(|entry| entry.id == pick.id))
+        {
+            return;
+        }
+        let is_current = {
+            let st = self.state().borrow();
+            st.main_session_id
+                .as_ref()
+                .and_then(|id| st.live_sessions.get(id))
+                .is_some_and(|c| c.stored_id == pick.id)
+        };
+        if is_current {
+            view.dialog.close();
+            return;
+        }
+        view.accepted.set(true);
+        if self.select_history_with(&pick.id, Some((*pick.token).clone())) {
+            view.dialog.close();
+        } else {
+            view.accepted.set(false);
+            self.refresh_quick_switch();
+        }
+    }
+
+    pub(super) fn open_quick_switch(&self, previous: Option<glib::WeakRef<gtk4::Widget>>) -> bool {
+        let q = &self.inner.quick_switch;
+        let previous_view = q.view.borrow().clone();
+        if let Some(view) = previous_view.as_ref().filter(|v| self.quick_view_active(v)) {
+            return chat_find::focus_without_selecting(view.search.clone().upcast());
+        }
+        if self.inner.root_stack.visible_child_name().as_deref() != Some("main")
+            || self.window.visible_dialog().is_some()
+            || self.inner.opening.get().is_some()
+            || self.first_submit_pending()
+            || gtk4::prelude::GtkWindowExt::focus(&self.window)
+                .is_some_and(|w| w.ancestor(gtk4::Popover::static_type()).is_some())
+        {
+            return false;
+        }
+        let l = self.lang();
+        let dialog = adw::Dialog::builder()
+            .title(title(l))
+            .content_width(430)
+            .content_height(410)
+            .build();
+        dialog.add_css_class("quick-chat-dialog");
+        let body = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(8)
+            .margin_start(12)
+            .margin_end(12)
+            .margin_top(10)
+            .margin_bottom(12)
+            .build();
+        let search = gtk4::SearchEntry::new();
+        search.add_css_class("quick-chat-query");
+        if let Some(text) =
+            gtk4::prelude::EditableExt::delegate(&search).and_downcast::<gtk4::Text>()
+        {
+            text.set_max_length(512);
+        }
+        let list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::Single)
+            .focusable(false)
+            .css_classes(["boxed-list"])
+            .build();
+        let scroll = gtk4::ScrolledWindow::builder()
+            .child(&list)
+            .vexpand(true)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .build();
+        let empty = gtk4::Label::builder()
+            .wrap(true)
+            .vexpand(true)
+            .justify(gtk4::Justification::Center)
+            .css_classes(["dim-label", "quick-chat-empty"])
+            .build();
+        body.append(&search);
+        body.append(&empty);
+        body.append(&scroll);
+        let toolbar = adw::ToolbarView::new();
+        let header = adw::HeaderBar::builder()
+            .show_start_title_buttons(false)
+            .show_end_title_buttons(false)
+            .build();
+        let close = gtk4::Button::builder()
+            .icon_name("window-close-symbolic")
+            .focusable(false)
+            .build();
+        header.pack_end(&close);
+        toolbar.add_top_bar(&header);
+        toolbar.set_content(Some(&body));
+        dialog.set_child(Some(&toolbar));
+        dialog.set_focus(Some(&search));
+        let view = Rc::new(View {
+            dialog,
+            search,
+            list,
+            scroll,
+            empty,
+            close,
+            previous: previous.or_else(|| {
+                gtk4::prelude::GtkWindowExt::focus(&self.window).map(|w| w.downgrade())
+            }),
+            route: RefCell::new(self.current_quick_route()),
+            rendered: Default::default(),
+            rows: Default::default(),
+            recursing: Default::default(),
+            accepted: Default::default(),
+            enter: Default::default(),
+            escape: Default::default(),
+            dismiss: Default::default(),
+            armed: Default::default(),
+        });
+        let get = weak_window(self);
+        let weak = Rc::downgrade(&view);
+        let search_get = get.clone();
+        let search_v = weak.clone();
+        view.search.connect_changed(move |_| {
+            if let Some((mw, v)) = search_get().zip(search_v.upgrade()) {
+                v.armed.take();
+                mw.refresh_quick_switch();
+            }
+        });
+        let act = get.clone();
+        let click_v = weak.clone();
+        view.list.connect_row_activated(move |_, row| {
+            if let Some((mw, v)) = act().zip(click_v.upgrade()) {
+                if v.enter.get().is_none() && v.escape.get().is_none() {
+                    if let Some(p) = v.id(row).and_then(|id| v.pick(id)) {
+                        mw.activate_quick(&v, p);
+                    }
+                }
+            }
+        });
+        let selected = weak.clone();
+        view.search.connect_activate(move |_| {
+            if let Some(v) = selected.upgrade() {
+                // GTK has let the input method handle Return first. Wait
+                // for release before closing, or repeat can reach Send.
+                if v.enter.get().is_some()
+                    && v.escape.get().is_none()
+                    && !v.dismiss.get()
+                    && v.armed.borrow().is_none()
+                {
+                    let p = v.selected().and_then(|id| v.pick(id));
+                    v.armed.replace(p);
+                }
+            }
+        });
+        let key = gtk4::EventControllerKey::new();
+        key.set_name(Some("quick-chat-capture"));
+        key.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let down = weak.clone();
+        key.connect_key_pressed(move |_, k, code, mods| {
+            if let Some(v) = down.upgrade() {
+                if k == gdk::Key::Escape {
+                    v.armed.take();
+                    v.escape.set(Some(code));
+                    return glib::Propagation::Stop;
+                }
+                if key_is_enter(k)
+                    && !mods.intersects(
+                        gdk::ModifierType::SHIFT_MASK
+                            | gdk::ModifierType::CONTROL_MASK
+                            | gdk::ModifierType::ALT_MASK
+                            | gdk::ModifierType::SUPER_MASK,
+                    )
+                    && v.enter.replace(Some(code)) != Some(code)
+                {
+                    v.armed.take();
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        let up = weak.clone();
+        let apply = get.clone();
+        key.connect_key_released(move |_, k, code, _| {
+            if let Some((mw, v)) = apply().zip(up.upgrade()) {
+                if k == gdk::Key::Escape && v.escape.replace(None) == Some(code) {
+                    if v.enter.get().is_some() {
+                        v.dismiss.set(true); // Don't expose the composer to a still-held Return.
+                    } else {
+                        v.dialog.close();
+                    }
+                } else if key_is_enter(k) && v.enter.replace(None) == Some(code) {
+                    let p = v.armed.take();
+                    if v.dismiss.replace(false) {
+                        v.dialog.close();
+                    } else if v.escape.get().is_none() {
+                        if let Some(p) = p {
+                            mw.activate_quick(&v, p);
+                        }
+                    }
+                }
+            }
+        });
+        view.dialog.add_controller(key);
+        let navigate = gtk4::EventControllerKey::new();
+        navigate.set_name(Some("quick-chat-navigation"));
+        let mv = weak.clone();
+        navigate.connect_key_pressed(move |_, k, _, mods| {
+            if matches!(
+                k,
+                gdk::Key::Up | gdk::Key::Down | gdk::Key::KP_Up | gdk::Key::KP_Down
+            ) && !mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK)
+            {
+                if let Some(v) = mv.upgrade() {
+                    v.armed.take();
+                    v.move_by(matches!(k, gdk::Key::Up | gdk::Key::KP_Up));
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        view.dialog.add_controller(navigate);
+        let dismiss = view.dialog.downgrade();
+        let dismiss_v = weak.clone();
+        view.close.connect_clicked(move |_| {
+            if dismiss_v
+                .upgrade()
+                .is_some_and(|v| v.enter.get().is_none() && v.escape.get().is_none())
+            {
+                if let Some(d) = dismiss.upgrade() {
+                    d.close();
+                }
+            }
+        });
+        view.dialog.connect_closed(move |_| {
+            if let Some((mw, v)) = get().zip(weak.upgrade()) {
+                let q = &mw.inner.quick_switch;
+                if !q
+                    .view
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|current| Rc::ptr_eq(current, &v))
+                {
+                    return;
+                }
+                q.view.take();
+                v.clear_keys();
+                if !v.accepted.get() {
+                    let prior = v.previous.clone();
+                    let get = weak_window(&mw);
+                    glib::idle_add_local_once(move || {
+                        if let Some(mw) = get() {
+                            if mw.window.visible_dialog().is_none()
+                                && mw.inner.quick_switch.view.borrow().is_none()
+                            {
+                                if let Some(focus) = prior.and_then(|w| w.upgrade()).filter(|w| {
+                                    w.is_mapped()
+                                        && w.is_sensitive()
+                                        && w.root().is_some_and(|r| {
+                                            r == *mw.window.upcast_ref::<gtk4::Root>()
+                                        })
+                                }) {
+                                    chat_find::focus_without_selecting(focus);
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        q.view.replace(Some(view.clone()));
+        self.refresh_quick_switch();
+        view.dialog.present(Some(&self.window));
+        chat_find::focus_without_selecting(view.search.clone().upcast());
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -184,6 +184,7 @@ pub enum UiCommand {
         selection: u64,
         stored_id: String,
         for_spotlight: bool,
+        guard: Option<crate::desktop_api::sessions::ResumeGuard>,
     },
     RenameSession {
         session_id: String,

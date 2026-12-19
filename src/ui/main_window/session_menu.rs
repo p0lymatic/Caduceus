@@ -46,6 +46,14 @@ impl MainWindow {
     /// The previous conversation stays readable while a slow history request
     /// runs. Its draft may not be submitted accidentally to that old chat.
     pub(in crate::ui) fn request_history(&self, id: &str) -> bool {
+        self.request_history_with(id, None)
+    }
+
+    fn request_history_with(
+        &self,
+        id: &str,
+        guard: Option<crate::desktop_api::sessions::ResumeGuard>,
+    ) -> bool {
         if id.is_empty() || self.state().borrow().connection != ConnectionStatus::Connected {
             return false;
         }
@@ -57,10 +65,14 @@ impl MainWindow {
                 selection,
                 stored_id: id.into(),
                 for_spotlight: false,
+                guard: guard.clone(),
             })
             .is_err()
         {
             return false;
+        }
+        if let Some(previous) = self.inner.opening_guard.replace(guard) {
+            previous.retire();
         }
         self.inner.opening_serial.set(selection);
         self.inner.opening.set(Some(selection));
@@ -99,6 +111,9 @@ impl MainWindow {
     }
 
     pub(in crate::ui) fn cancel_opening(&self) {
+        if let Some(guard) = self.inner.opening_guard.take() {
+            guard.retire();
+        }
         if self.inner.opening.take().is_none() {
             return;
         }
@@ -114,29 +129,73 @@ impl MainWindow {
     }
 
     pub(super) fn select_history(&self, stored: &str) {
+        let _ = self.select_history_with(stored, None);
+    }
+
+    pub(super) fn select_history_with(
+        &self,
+        stored: &str,
+        scoped: Option<crate::desktop_api::sessions::ChatRoute>,
+    ) -> bool {
         if stored.is_empty() {
-            return;
+            return false;
         }
-        self.return_to_chat();
+        let owned_only = scoped.is_some();
         let cached = {
             let s = self.state().borrow();
-            s.live_sessions
-                .values()
-                .find(|c| c.stored_id == stored)
-                .map(|c| c.live_id.clone())
+            if let Some(route) = &scoped {
+                if self.inner.opening.get().is_some()
+                    || self.first_submit_pending()
+                    || !s
+                        .desktop_api
+                        .as_ref()
+                        .is_some_and(|a| route.matches(a, &s.config))
+                {
+                    return false;
+                }
+            }
+            let mut candidates = s.live_sessions.values().filter(|c| {
+                c.stored_id == stored
+                    && scoped.as_ref().is_none_or(|route| {
+                        c.stream_loss.is_none()
+                            && c.model_connection
+                                .as_ref()
+                                .is_some_and(|p| p.matches(&route.api))
+                    })
+            });
+            let one = candidates.next();
+            if scoped.is_some() && candidates.next().is_some() {
+                None // Let the exact existing stored-id resume resolve ambiguous live entries.
+            } else {
+                one.map(|c| c.live_id.clone())
+            }
         };
-        if let Some(lid) = cached {
+        if scoped.is_none() {
+            self.return_to_chat();
+        }
+        let opened = if let Some(lid) = cached {
+            if owned_only {
+                self.return_to_chat();
+            }
             self.cancel_opening();
-            self.state().borrow_mut().main_session_id = Some(lid.clone());
+            self.state().borrow_mut().main_session_id = Some(lid);
             self.refresh_chat();
             self.refresh_model_selector();
+            true
         } else {
-            self.request_history(stored);
-        }
-        if self.inner.shell.is_collapsed() {
+            let guard = scoped.map(crate::desktop_api::sessions::ResumeGuard::new);
+            let accepted = self.request_history_with(stored, guard);
+            if accepted && owned_only {
+                self.return_to_chat();
+            }
+            accepted
+        };
+        if self.inner.shell.is_collapsed() && (opened || !owned_only) {
             self.inner.shell.set_show_sidebar(false)
         }
+        opened
     }
+
     pub(super) fn active_menu(&self, button: &gtk4::Button) {
         let s = self.state().borrow();
         let chat = s

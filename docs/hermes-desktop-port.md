@@ -74,6 +74,18 @@ Legacy gateways returning `inflight` can restore a partial response, error
 and corrections. Committed display text wins over related model-only snapshots.
 This does not implement full canonical owner-event replay or queued-turn recovery.
 
+### Quickly switching chats
+
+Use **Ctrl+P** or **Go to chat** in the **Ctrl+K** command palette. The
+switcher searches the visible titles on the already-loaded, scoped sidebar
+page. It includes pinned, recent and messaging chats, not archived history
+or unverified lists. For older conversations use **History** separately.
+
+Use the arrows and Return to pick a row, or Escape to close without opening
+anything. The current chat simply closes the picker. A different chat opens
+through the usual selection workflow, with no searching or fetching before
+you choose it. Drafts remain with their conversations.
+
 ### Reusing a message in the current draft
 
 **Add text to draft** appends the visible text of an eligible user-role

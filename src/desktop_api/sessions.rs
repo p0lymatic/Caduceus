@@ -5,6 +5,70 @@ use std::collections::HashMap;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+/// The already-loaded sidebar inventory and an explicit Quick Switch
+/// selection must stay on the same configured route and actual socket.
+#[derive(Clone, Debug)]
+pub struct ChatRoute {
+    pub api: Api,
+    draft: super::first_submit::DraftOwner,
+}
+
+impl ChatRoute {
+    pub fn capture(api: &Api, config: &crate::config::Config) -> Option<Self> {
+        let active = config.active_instance();
+        let draft = super::first_submit::DraftOwner::from_config(config);
+        let profile = if active.profile.is_empty() {
+            "default"
+        } else {
+            &active.profile
+        };
+        (active.kind == crate::config::AgentKind::Hermes
+            && api.is_active()
+            && api.profile == profile
+            && api.is_first_route(&draft, &active.ws_url, &active.auth_token))
+        .then(|| Self {
+            api: api.clone(),
+            draft,
+        })
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        self.api.same_connection(&other.api)
+            && self.api.profile == other.api.profile
+            && self.draft == other.draft
+    }
+
+    pub fn matches(&self, api: &Api, config: &crate::config::Config) -> bool {
+        Self::capture(api, config).is_some_and(|route| self.same(&route))
+    }
+}
+
+/// Cancellation is shared with the existing worker queue. No guard is
+/// attached to the original sidebar/History paths.
+#[derive(Clone, Debug)]
+pub struct ResumeGuard {
+    route: ChatRoute,
+    active: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ResumeGuard {
+    pub fn new(route: ChatRoute) -> Self {
+        Self {
+            route,
+            active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        }
+    }
+
+    pub fn allows(&self, api: &Api, config: &crate::config::Config) -> bool {
+        self.active.load(std::sync::atomic::Ordering::Acquire) && self.route.matches(api, config)
+    }
+
+    pub fn retire(&self) {
+        self.active
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 type Key = (String, String, String, String);
 #[derive(Default)]
 pub(super) struct Edits(Mutex<HashMap<Key, Value>>);

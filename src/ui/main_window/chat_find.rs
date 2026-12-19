@@ -102,7 +102,7 @@ impl Mounted {
     }
 }
 
-fn fold(text: &str) -> glib::GString {
+pub(super) fn fold(text: &str) -> glib::GString {
     let nfc = glib::normalize(text, glib::NormalizeMode::DefaultCompose);
     glib::normalize(glib::casefold(nfc), glib::NormalizeMode::DefaultCompose)
 }
@@ -644,7 +644,7 @@ fn matching_line(label: &gtk4::Label, query: &str, visible_bytes: usize) -> Opti
     Some((y, (f64::from(rect.height()) / scale).max(1.)))
 }
 
-fn focus_without_selecting(w: gtk4::Widget) -> bool {
+pub(super) fn focus_without_selecting(w: gtk4::Widget) -> bool {
     if let Some(text) = w.downcast_ref::<gtk4::Text>() {
         text.grab_focus_without_selecting()
     } else if let Some(entry) = w.downcast_ref::<gtk4::Entry>() {

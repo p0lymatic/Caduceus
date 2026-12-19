@@ -196,6 +196,7 @@ async fn wire_resume_scopes_projects_dedupes_and_never_resubmits() {
         selection: if id == "selected" { 23 } else { 7 },
         stored_id: id.into(),
         for_spotlight: false,
+        guard: None,
     };
     cmd.send(resume("previous")).await.unwrap();
     cmd.send(resume("selected")).await.unwrap();
@@ -290,6 +291,92 @@ async fn wire_resume_scopes_projects_dedupes_and_never_resubmits() {
         None
     )
     .is_none());
+}
+
+/// Quick Switch reuses the already-selected resume method. The worker must
+/// not send a stale menu activation across a changed socket, nor dispatch a
+/// cancelled selection kept in its channel.
+#[tokio::test]
+async fn scoped_picker_uses_one_resume_only_on_the_same_socket_profile() {
+    use crate::desktop_api::sessions::{ChatRoute, ResumeGuard};
+    use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
+    let (a, b) = tokio::io::duplex(128 * 1024);
+    let sock = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
+    let mut server = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
+    let (cmd, input) = async_channel::unbounded();
+    let (event, events) = async_channel::unbounded();
+    let (tx, rpc) = mpsc::channel(8);
+    let (other_tx, _other_rpc) = mpsc::channel(8);
+    let mut cfg = Config::default();
+    cfg.hermes.instances[0].profile = "demo".into();
+    let connect = |tx| {
+        Api::new("ws://127.0.0.1:9/api/ws", false, None, "demo", tx)
+            .unwrap()
+            .pin_first_route(&cfg)
+    };
+    let api = connect(tx);
+    let other = connect(other_tx);
+    let current = ChatRoute::capture(&api, &cfg).unwrap();
+    let stale = ResumeGuard::new(ChatRoute::capture(&other, &cfg).unwrap());
+    let cancelled = ResumeGuard::new(current.clone());
+    cancelled.retire();
+    let valid = ResumeGuard::new(current);
+    let task = tokio::spawn(async move {
+        handle_connection(sock, &mut cfg, false, &input, &event, rpc, Some(api)).await
+    });
+    let next =
+        |message: Message| -> Value { serde_json::from_str(message.to_text().unwrap()).unwrap() };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let req = next(server.next().await.unwrap().unwrap());
+            let response = json!({"jsonrpc":"2.0","id":req["id"],"result":{"sessions":[],"servers":[],"plugins":[]}});
+            server.send(Message::Text(response.to_string().into())).await.unwrap();
+            if req["method"] == "session.list" { break; }
+        }
+        loop {
+            if matches!(events.recv().await.unwrap(), BackendEvent::ConnectionChanged(ConnectionStatus::Connected)) {
+                break;
+            }
+        }
+        for (selection, id, guard) in [(1,"other-socket",stale),(2,"cancelled",cancelled),(3,"chosen-fixture",valid)] {
+            cmd.send(UiCommand::ResumeSession { selection, stored_id:id.into(), for_spotlight:false, guard:Some(guard) }).await.unwrap();
+        }
+        loop {
+            let req=next(server.next().await.unwrap().unwrap());
+            assert!(!matches!(req["method"].as_str(),Some("prompt.submit" | "session.steer")));
+            if req["method"]=="session.resume" {
+                assert_eq!(req["params"]["session_id"],"chosen-fixture");
+                assert_eq!(req["params"]["profile"],"demo");
+                let response=json!({"jsonrpc":"2.0","id":req["id"],"result":{"session_id":"chosen-live","stored_session_id":"chosen-fixture","info":{"profile_name":"demo"},"messages":[]}});
+                server.send(Message::Text(response.to_string().into())).await.unwrap();
+                break;
+            }
+        }
+        let mut refusals=Vec::new();
+        loop {
+            match events.recv().await.unwrap() {
+                BackendEvent::ResumeFailed { selection,.. } => refusals.push(selection),
+                BackendEvent::SessionResumed { selection,live_id,.. } => {
+                    assert_eq!((selection,live_id.as_str()),(3,"chosen-live"));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(refusals,[1,2]);
+        assert!(tokio::time::timeout(Duration::from_millis(50),async {
+            loop {
+                let req=next(server.next().await.unwrap().unwrap());
+                assert_ne!(req["method"],"session.resume");
+                assert_ne!(req["method"],"prompt.submit");
+            }
+        }).await.is_err());
+    }).await.unwrap();
+    server.close(None).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 #[test]

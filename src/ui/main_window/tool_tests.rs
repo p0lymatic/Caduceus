@@ -292,6 +292,7 @@ impl MainWindow {
             selection,
             stored_id,
             for_spotlight: false,
+            ..
         } = commands.try_recv().unwrap()
         else {
             panic!("no history request");

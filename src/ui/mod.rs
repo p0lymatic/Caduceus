@@ -156,6 +156,7 @@ pub fn handle_backend_event(
                 }
                 st.desktop_api = Some(api);
             }
+            main_win.refresh_quick_switch();
             main_win.refresh_first_submit();
             main_win.refresh_model_selector();
             main_win.refresh_status_only();
@@ -214,6 +215,7 @@ pub fn handle_backend_event(
             spotlight.refresh_connection();
         }
         BackendEvent::SessionsLoaded(sessions) => {
+            main_win.invalidate_sidebar_page();
             let keep_draft = main_win.keeps_local_first_draft();
             let auto_resume = {
                 let mut st = state.borrow_mut();
@@ -423,6 +425,8 @@ pub fn handle_backend_event(
             main_win.refresh_status_only();
         }
         BackendEvent::SessionDeleted { stored_id } => {
+            // A read already in flight must not resurrect a deleted chat.
+            main_win.discard_pending_sidebar_page();
             {
                 let mut st = state.borrow_mut();
                 st.sessions.retain(|s| s.stored_id != stored_id);

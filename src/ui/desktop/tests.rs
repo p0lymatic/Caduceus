@@ -946,6 +946,8 @@ fn desktop_workflows() {
             assert_eq!(requests.lock().unwrap().len(), before_find);
             mw.exercise_reuse_draft(&commands, &event).await;
             assert_eq!(requests.lock().unwrap().len(), before_find);
+            mw.exercise_quick_switch(&commands, &event).await;
+            assert_eq!(requests.lock().unwrap().len(), before_find);
             // Real gateway events, both shell styles, no keyboard or pointer injection.
             let payload = json!({"display_kind":"process_complete","display_text":"Fixture process exited","turn_id":"test-turn",
                 "text":format!("[IMPORTANT: Background process proc_001122334455 completed normally (exit code 0).\nCommand: fixture\nOutput:\n<a href='invalid'>literal</a>]\n\n{}",crate::transcript::FOOTER)});
