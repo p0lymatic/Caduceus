@@ -3,6 +3,7 @@ mod attachment_chip_tests;
 mod attachment_clear;
 mod attachment_ingress;
 mod chat_find;
+mod close_drafts;
 mod code_wrap;
 #[cfg(test)]
 mod composer_tests;
@@ -133,6 +134,7 @@ struct MainWindowInner {
     copy_feedback: glib::WeakRef<adw::Toast>,
     draft_reuse: message_actions::DraftReuse,
     drafts: RefCell<HashMap<DraftKey, Draft>>,
+    close_drafts: close_drafts::Guard,
     state: Rc<RefCell<AppState>>,
     ui_tx: async_channel::Sender<UiCommand>,
     root_stack: gtk4::Stack,
@@ -870,6 +872,7 @@ impl MainWindow {
             copy_feedback: Default::default(),
             draft_reuse: Default::default(),
             drafts: RefCell::new(HashMap::new()),
+            close_drafts: Default::default(),
             state: state.clone(),
             ui_tx,
             root_stack: root_stack.clone(),
@@ -1095,6 +1098,9 @@ impl MainWindow {
         esc.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let m = mw.clone();
         esc.connect_key_pressed(move |_, key, code, mods| {
+            if m.draft_close_key_pressed(key, code) {
+                return glib::Propagation::Stop;
+            }
             if let Some(result) = m.outline_key_pressed(key, code, mods) {
                 return result;
             }
@@ -1147,7 +1153,10 @@ impl MainWindow {
             glib::Propagation::Proceed
         });
         let m = mw.clone();
-        esc.connect_key_released(move |_, key, code, _| m.outline_key_released(key, code));
+        esc.connect_key_released(move |_, key, code, _| {
+            m.draft_close_key_released(code);
+            m.outline_key_released(key, code);
+        });
         shortcuts::bind(&mw, &esc);
         mw.window.add_controller(esc);
         let m = mw.clone();
@@ -1198,6 +1207,7 @@ impl MainWindow {
         mw.inner.chat_find.bind(&mw);
         mw.inner.chat_outline.bind(&mw);
         mw.inner.latest_scroll.bind(&mw);
+        mw.inner.close_drafts.bind(&mw);
         mw.connect_signals(
             &new_session_btn,
             &skills_btn,
