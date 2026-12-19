@@ -267,6 +267,7 @@ fn current_dialog(window: &adw::ApplicationWindow, dialog: &adw::Dialog) -> bool
 }
 
 pub(super) fn guard_dialog(dialog: &adw::Dialog, window: &adw::ApplicationWindow, name: &str) {
+    super::defer_dialog_release(dialog);
     let keys = gtk4::EventControllerKey::new();
     keys.set_name(Some(name));
     keys.set_propagation_phase(gtk4::PropagationPhase::Capture);

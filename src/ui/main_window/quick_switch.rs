@@ -703,6 +703,7 @@ impl MainWindow {
             .content_height(410)
             .build();
         dialog.add_css_class("quick-chat-dialog");
+        defer_dialog_release(&dialog);
         let body = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(8)

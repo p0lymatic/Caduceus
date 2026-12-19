@@ -62,6 +62,17 @@ pub struct MainWindow {
     inner: Rc<MainWindowInner>,
 }
 
+// A sheet can finish closing inside libadwaita's breakpoint allocation when
+// the parent crosses the narrow/wide threshold. Its host drops the last
+// reference there. Keep the dialog (and its breakpoint bin) through that
+// allocation, without delaying focus restoration or retaining the dialog.
+fn defer_dialog_release(dialog: &adw::Dialog) {
+    dialog.connect_unmap(|dialog| {
+        let hold = dialog.clone();
+        glib::idle_add_local_once(move || drop(hold));
+    });
+}
+
 #[cfg(test)]
 impl MainWindow {
     // Attachment and dialog shortcuts can install other key controllers first.

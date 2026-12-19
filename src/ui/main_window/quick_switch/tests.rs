@@ -1157,3 +1157,64 @@ fn quick_title_search_workflows() {
         quick_title_workflow(&app, "classic", "de", 1100).await;
     });
 }
+
+#[test]
+#[ignore = "requires a private GTK display with fatal criticals"]
+fn quick_switch_resize_while_closing() {
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .application_id("poly.caduceus.resize")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let cfg = crate::config::Config {
+        onboarding_completed: true,
+        ..Default::default()
+    };
+    crate::load_css(&cfg.appearance);
+    let mut state = AppState::new(cfg);
+    state.connection = ConnectionStatus::Connected;
+    let (tx, _rx) = async_channel::unbounded();
+    let mw = MainWindow::new(&app, Rc::new(RefCell::new(state)), tx);
+    mw.window.set_default_size(410, 640);
+    mw.present();
+    glib::MainContext::default().block_on(async {
+        wait_for("the compact main window maps", || {
+            mw.window.is_mapped() && mw.inner.shell.is_collapsed()
+        })
+        .await;
+        let editor = mw.inner.input_view.buffer();
+        editor.set_text("Draft preserved across rapid resizes");
+        for width in [1100, 410].into_iter().cycle().take(12) {
+            assert!(mw.open_quick_switch(None));
+            let dialog = mw.window.visible_dialog().unwrap();
+            let weak = dialog.downgrade();
+            wait_for("the switcher has a frame", || {
+                dialog.is_mapped() && dialog.width() > 0
+            })
+            .await;
+            glib::timeout_future(Duration::from_millis(28)).await;
+            assert!(dialog.close());
+            drop(dialog);
+            // 'closed' signals the start of the exit animation. Resize now,
+            // while the host may still be allocating the outgoing dialog.
+            mw.window.set_default_size(width, 640);
+            wait_for(
+                "the old switcher is released and the new layout is live",
+                || {
+                    weak.upgrade().is_none()
+                        && mw.window.width() == width
+                        && mw.inner.root_stack.is_mapped()
+                },
+            )
+            .await;
+            assert!(mw.window.visible_dialog().is_none());
+            assert!(mw.inner.quick_switch.view.borrow().is_none());
+            assert_eq!(
+                editor.text(&editor.start_iter(), &editor.end_iter(), false),
+                "Draft preserved across rapid resizes"
+            );
+        }
+        mw.window.destroy();
+    });
+}
