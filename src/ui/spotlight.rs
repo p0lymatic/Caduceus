@@ -5,6 +5,7 @@ mod editor;
 use crate::config::spotlight::{Look, SpotlightConfig, BUILTINS};
 mod motion;
 mod placement;
+pub(super) mod session;
 use crate::i18n::{resolve_lang, tr};
 use crate::state::{
     AgentStatus, AppState, Attachment, CaptureTarget, ChatMessage, ConnectionStatus, MessageRole,
@@ -63,6 +64,7 @@ struct SpotlightInner {
     screen_reveal: gtk4::Revealer,
     opening: Cell<u64>,
     closing: Cell<bool>,
+    hidden_session: RefCell<Option<session::HiddenSession>>,
     elapsed: gtk4::Label,
     started: Cell<Option<std::time::Instant>>,
     stream_scheduled: Cell<bool>,
@@ -233,6 +235,7 @@ impl SpotlightWindow {
             started: Cell::new(None),
             opening: Cell::new(0),
             closing: Cell::new(false),
+            hidden_session: Default::default(),
             stream_scheduled: Cell::new(false),
             follow: Cell::new(true),
             status_dot,
@@ -418,15 +421,6 @@ impl SpotlightWindow {
         let close = move || {
             if sp.inner.opening.get() == token && sp.inner.closing.get() {
                 sp.window.set_visible(false);
-                let options = sp.inner.state.borrow().config.spotlight.clone();
-                if options.clear_on_close && !sp.is_generating() {
-                    sp.inner.state.borrow_mut().spotlight_session_id = None;
-                    sp.inner.notice.take();
-                }
-                if !options.remember_input {
-                    sp.inner.entry.set_text("")
-                }
-
                 sp.inner.card.remove_css_class("spotlight-closing");
                 sp.inner.closing.set(false)
             }
@@ -461,6 +455,7 @@ impl SpotlightWindow {
             .set(self.inner.opening.get().wrapping_add(1));
         self.inner.closing.set(false);
         self.inner.card.remove_css_class("spotlight-closing");
+        self.resume_session();
         self.sync_preferences();
         self.refresh_connection();
         self.refresh_response();
@@ -478,6 +473,8 @@ impl SpotlightWindow {
     }
 
     fn connect_signals(&self) {
+        let sp = self.clone();
+        self.window.connect_hide(move |_| sp.session_hidden());
         let sp = self.clone();
         self.inner
             .status_dot
@@ -686,8 +683,7 @@ impl SpotlightWindow {
         if self.is_generating() {
             return;
         }
-        self.inner.notice.take();
-        self.inner.state.borrow_mut().spotlight_session_id = None;
+        self.detach_session();
         self.inner.entry.set_text("");
         self.refresh_response();
     }

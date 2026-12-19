@@ -424,14 +424,9 @@ impl Editor {
                 "Entwurf beim Ausblenden behalten"
             )
         );
-        option!(
-            clear_on_close,
-            l.t(
-                "Начинать новый чат после скрытия",
-                "Start a new chat after hiding",
-                "Nach dem Ausblenden neuen Chat öffnen"
-            )
-        );
+        let rows = session::SessionRows::new(&general, &cfg, l);
+        let e = self.clone();
+        rows.connect_changed(move |rows| rows.apply(&mut e.cfg.borrow_mut()));
     }
 }
 

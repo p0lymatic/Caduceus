@@ -602,6 +602,28 @@ fn spotlight_launch_placement_workflow() {
         let saved = Config::load_or_create().spotlight;
         assert_eq!((saved.width, saved.launch_rise), (440, 120));
         assert_eq!(st.borrow().config.spotlight, saved);
+        let mode = widgets::<adw::ComboRow>(&prefs)
+            .into_iter()
+            .find(|r| r.title() == "Новый чат")
+            .unwrap();
+        let delay = widgets::<adw::SpinRow>(&prefs)
+            .into_iter()
+            .find(|r| r.title() == "Пауза, мин")
+            .unwrap();
+        assert_eq!(mode.selected(), 0);
+        assert!(!delay.get_visible());
+        mode.set_selected(2);
+        assert!(delay.get_visible());
+        assert_eq!(Config::load_or_create().spotlight.new_chat_after_minutes, 3);
+        delay.set_value(7.);
+        assert_eq!(Config::load_or_create().spotlight.new_chat_after_minutes, 7);
+        mode.set_selected(1);
+        let immediate = Config::load_or_create().spotlight;
+        assert!(immediate.clear_on_close && !delay.get_visible());
+        assert_eq!(immediate.new_chat_after_minutes, 0);
+        mode.set_selected(2);
+        delay.set_value(3.);
+        assert!(!st.borrow().config.spotlight.clear_on_close);
         crate::ui::test_support::photograph(prefs.upcast_ref(), "spotlight-preferences");
         prefs.close();
         settle().await;
@@ -626,7 +648,95 @@ fn spotlight_launch_placement_workflow() {
         assert!(fresh.inner.entry.has_focus() || fresh.inner.entry.focus_child().is_some());
         crate::ui::test_support::photograph(&fresh.window, "spotlight-first-launch");
         fresh.window.destroy();
+        check_session_timer(&app).await;
     });
+}
+
+async fn check_session_timer(app: &adw::Application) {
+    let mut state = AppState::new(Config::load_or_create());
+    state.config.appearance.animations_enabled = false;
+    state.connection = ConnectionStatus::Connected;
+    state.spotlight_session_id = Some("old".into());
+    state.main_session_id = Some("old".into());
+    state.live_sessions.insert(
+        "old".into(),
+        SessionState {
+            live_id: "old".into(),
+            messages: vec![ChatMessage::plain(
+                "answer".into(),
+                MessageRole::Assistant,
+                "Reply".into(),
+            )],
+            ..Default::default()
+        },
+    );
+    let state = Rc::new(RefCell::new(state));
+    let (tx, rx) = async_channel::unbounded();
+    let sp = SpotlightWindow::new(app, state.clone(), tx);
+    let hide_for = |seconds| {
+        sp.dismiss();
+        assert!(!sp.window.is_visible());
+        sp.inner.hidden_session.borrow_mut().as_mut().unwrap().since -=
+            Duration::from_secs(seconds);
+    };
+    sp.present();
+    settle().await;
+    sp.inner.entry.set_text("draft");
+    for _ in 0..2 {
+        hide_for(120);
+        sp.present();
+        assert_eq!(sp.inner.last_answer.borrow().as_deref(), Some("Reply"));
+    }
+
+    // Neither an unfinished answer nor a newly arrived prompt may be abandoned.
+    state
+        .borrow_mut()
+        .live_sessions
+        .get_mut("old")
+        .unwrap()
+        .is_generating = true;
+    sp.dismiss();
+    assert!(sp.inner.hidden_session.borrow().is_none());
+    state
+        .borrow_mut()
+        .live_sessions
+        .get_mut("old")
+        .unwrap()
+        .is_generating = false;
+    sp.present();
+    hide_for(240);
+    assert!(state
+        .borrow_mut()
+        .live_sessions
+        .get_mut("old")
+        .unwrap()
+        .restore_prompts(
+            &serde_json::json!({"prompts":[{"kind":"approval","command":"apply","prompt_id":"r1","choices":["once","deny"]}]})
+        ));
+    sp.present();
+    assert_eq!(state.borrow().spotlight_session_id.as_deref(), Some("old"));
+    state
+        .borrow_mut()
+        .live_sessions
+        .get_mut("old")
+        .unwrap()
+        .prompts
+        .clear();
+
+    hide_for(180);
+    sp.present();
+    settle().await;
+    assert!(state.borrow().spotlight_session_id.is_none());
+    assert!(sp.inner.last_answer.borrow().is_none());
+    assert_eq!(state.borrow().main_session_id.as_deref(), Some("old"));
+    assert_eq!(state.borrow().live_sessions["old"].messages.len(), 1);
+    assert_eq!(sp.inner.entry.text(), "draft");
+    assert!(rx.is_empty());
+    sp.submit_prompt();
+    assert!(matches!(rx.try_recv().unwrap(), UiCommand::SubmitPrompt {
+        live_session_id: None, for_spotlight: true, text, ..
+    } if text == "draft"));
+    sp.window.destroy();
 }
 
 async fn check_raised_replies(sp: &SpotlightWindow, idle: i32) {

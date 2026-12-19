@@ -156,6 +156,8 @@ Spotlight is a compact prompt window that can be toggled with `caduceus --spotli
 
 To open Spotlight higher, set **Settings → Connection → Spotlight → Raise window on open**. Try 120 logical pixels, then close and reopen Spotlight. The setting is shared across designs and ranges from 0 (normal placement) to 320. Wayland compositors control window placement, so the offset works best when new windows are centered. Caduceus limits the offset on small screens.
 
+**New chat** in the same section or in the design editor’s **Behaviour** tab controls when Spotlight starts fresh. It keeps the current chat by default. Choose **As soon as Spotlight hides** or **After a delay** (3 minutes by default, adjustable from 1 to 1440). Reopening Spotlight restarts the interval. Only time spent hidden counts. Running requests, pending questions and chat history are preserved. **Keep draft when hidden** controls unsent text separately.
+
 | Shortcut | Action |
 | --- | --- |
 | `Enter` | Send the prompt |

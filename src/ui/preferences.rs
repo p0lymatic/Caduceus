@@ -154,6 +154,8 @@ fn open_preferences_inner(
     spot_group.add(&spot_rise_row);
     spot_group.add(&spot_w_row);
     spot_group.add(&hide_focus_row);
+    let session_rows =
+        super::spotlight::session::SessionRows::new(&spot_group, &cfg.spotlight, lang);
     conn_page.add(&spot_group);
 
     let ov_group = adw::PreferencesGroup::builder()
@@ -517,6 +519,7 @@ fn open_preferences_inner(
         let quality_row = quality_row.clone();
         let hide_shot_row = hide_shot_row.clone();
         let hide_focus_row = hide_focus_row.clone();
+        let session_rows = session_rows.clone();
         let spot_w_row = spot_w_row.clone();
         let spot_rise_row = spot_rise_row.clone();
         let mcp_bind_row = mcp_bind_row.clone();
@@ -574,6 +577,7 @@ fn open_preferences_inner(
                 st.config.screenshot.jpeg_quality = quality_row.value().round() as u8;
                 st.config.screenshot.hide_window_during_capture = hide_shot_row.is_active();
                 st.config.spotlight.hide_on_focus_lost = hide_focus_row.is_active();
+                session_rows.apply(&mut st.config.spotlight);
                 st.config.spotlight.width = spot_w_row.value().round() as i32;
                 st.config.spotlight.launch_rise = spot_rise_row.value().round() as i32;
                 st.config.overlay.mcp_bind = mcp_bind_row.text().trim().to_string();
@@ -699,6 +703,8 @@ fn open_preferences_inner(
     wire_change!(quality_row, connect_value_notify);
     wire_change!(hide_shot_row, connect_active_notify);
     wire_change!(hide_focus_row, connect_active_notify);
+    let cb = save_and_notify.clone();
+    session_rows.connect_changed(move |_| cb(false));
     wire_change!(spot_w_row, connect_value_notify);
     wire_change!(spot_rise_row, connect_value_notify);
     wire_change!(mcp_bind_row, connect_changed);

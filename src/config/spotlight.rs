@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const MAX_RISE: i32 = 320;
+pub const MAX_IDLE_MINUTES: u32 = 24 * 60;
 pub const BUILTINS: &[&str] = &[
     "minimal", "compact", "paper", "terminal", "capsule", "glass", "classic",
 ];
@@ -29,6 +30,8 @@ pub struct SpotlightConfig {
     pub variants: BTreeMap<String, Look>,
     pub clear_screen_after_send: bool,
     pub clear_on_close: bool,
+    /// Zero keeps the current chat until the user resets it.
+    pub new_chat_after_minutes: u32,
     pub remember_input: bool,
 }
 impl Default for SpotlightConfig {
@@ -42,6 +45,7 @@ impl Default for SpotlightConfig {
             variants: Default::default(),
             clear_screen_after_send: false,
             clear_on_close: false,
+            new_chat_after_minutes: 0,
             remember_input: true,
         }
     }
@@ -325,6 +329,11 @@ impl SpotlightConfig {
         self.width = self.width.clamp(420, 1600);
         self.max_height = self.max_height.clamp(350, 1400);
         self.launch_rise = self.launch_rise.clamp(0, MAX_RISE);
+        self.new_chat_after_minutes = if self.clear_on_close {
+            0
+        } else {
+            self.new_chat_after_minutes.min(MAX_IDLE_MINUTES)
+        };
         self.variants.retain(|id, profile| {
             profile.normalize();
             BUILTINS.contains(&id.as_str()) || (id.starts_with("user-") && !profile.name.is_empty())
