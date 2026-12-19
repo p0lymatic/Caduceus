@@ -122,7 +122,8 @@ pub struct ChatMessage {
     pub thinking: String,
     pub thinking_duration_s: Option<f64>,
     pub tools: Vec<ToolCallItem>,
-    pub attachments: Vec<Attachment>,
+    // Mounted messages keep immutable attachment identity across local clones.
+    pub attachments: Vec<std::sync::Arc<Attachment>>,
     pub is_streaming: bool,
 }
 

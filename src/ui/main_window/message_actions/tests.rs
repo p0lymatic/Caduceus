@@ -117,10 +117,10 @@ impl MainWindow {
                 {"row_id":97,"role":"user","content":"model-only input","display_kind":"hidden"},
                 {"row_id":98,"role":"user","content":TAIL}
             ]}));
-            messages[0].attachments.push(file("old-source-file"));
+            messages[0].attachments.push(file("old-source-file").into());
             let mut file_only =
                 ChatMessage::plain("file-only".into(), MessageRole::User, "".into());
-            file_only.attachments.push(file("only-file"));
+            file_only.attachments.push(file("only-file").into());
             messages.push(file_only);
             for (id, rows) in [
                 (A, messages),

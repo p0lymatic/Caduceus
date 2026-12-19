@@ -259,7 +259,7 @@ pub(super) fn preview_for_backend(parent: &Page, file: &Artifact, backend: Optio
                 match f.kind {
                     Kind::Image => {
                         let bytes = api.artifact_bytes(&f, MAX_IMAGE_BYTES).await?;
-                        let pixels = gio::spawn_blocking(move || decode_image(bytes))
+                        let pixels = gio::spawn_blocking(move || decode_image(&bytes))
                             .await
                             .map_err(|_| "Image preview failed")??;
                         Ok(Preview::Image(pixels))
@@ -351,7 +351,7 @@ enum Preview {
     Text(TextPreview),
 }
 
-fn decode_image(bytes: Vec<u8>) -> Result<image::RgbaImage> {
+pub(in crate::ui) fn decode_image(bytes: &[u8]) -> Result<image::RgbaImage> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;

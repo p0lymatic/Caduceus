@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 mod agents;
 mod artifacts;
+pub(super) use artifacts::decode_image;
 mod capabilities;
 mod center;
 mod git_review;

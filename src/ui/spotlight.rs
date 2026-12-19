@@ -809,7 +809,7 @@ impl SpotlightWindow {
                 thinking: String::new(),
                 thinking_duration_s: None,
                 tools: Vec::new(),
-                attachments: atts.clone(),
+                attachments: atts.iter().cloned().map(Into::into).collect(),
                 is_streaming: false,
             };
             if let Some(ref id) = lid {

@@ -43,6 +43,10 @@ pub(super) struct Context {
 }
 
 impl Context {
+    pub(super) fn same_transcript(&self, transcript: &TranscriptScope) -> bool {
+        &self.transcript == transcript
+    }
+
     pub(super) fn same(&self, other: &Self) -> bool {
         self.transcript == other.transcript
             && self.opening_serial == other.opening_serial
@@ -714,6 +718,7 @@ impl MainWindow {
         self.sync_code_wrap(page.as_ref());
         let current = page.filter(|_| !self.chat_obscured_by_drawer());
         self.sync_chat_outline(current.as_ref());
+        self.sync_inline_viewer();
         let same = match (&*f.context.borrow(), &current) {
             (Some(a), Some(b)) => a.same(b),
             (None, None) => true,

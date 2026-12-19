@@ -102,7 +102,9 @@ impl MainWindow {
         ]}));
         assert_eq!(first[0].saved_row(), Some(71));
         let mut history = first;
-        history[0].attachments.push(file("sent-file-only-needle"));
+        history[0]
+            .attachments
+            .push(file("sent-file-only-needle").into());
         history[1].thinking = "reasoning-only-needle".into();
         history[1].tools.push(ToolCallItem {
             tool_id: "find-tool".into(),

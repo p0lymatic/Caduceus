@@ -45,29 +45,39 @@ pub fn attachment_thumbnail(
     let tex = if let Some(cached) = THUMB_CACHE.with(|c| c.borrow().get(&key).cloned()) {
         cached
     } else {
-        let img = image::load_from_memory(raw_bytes).ok()?;
-        let thumb = img
-            .resize_to_fill(
-                width as u32,
-                height as u32,
-                image::imageops::FilterType::Lanczos3,
-            )
-            .to_rgba8();
-        let (tw, th) = thumb.dimensions();
-        let bytes = glib::Bytes::from(&thumb.into_raw());
-        let tex: gdk::Texture = gdk::MemoryTexture::new(
+        let tex = thumbnail_texture(raw_bytes, width, height)?;
+        THUMB_CACHE.with(|c| c.borrow_mut().insert(key, tex.clone()));
+        tex
+    };
+    Some(thumbnail_frame(&tex, width, height))
+}
+
+pub(super) fn thumbnail_texture(raw_bytes: &[u8], width: i32, height: i32) -> Option<gdk::Texture> {
+    let img = image::load_from_memory(raw_bytes).ok()?;
+    let thumb = img
+        .resize_to_fill(
+            width as u32,
+            height as u32,
+            image::imageops::FilterType::Lanczos3,
+        )
+        .to_rgba8();
+    let (tw, th) = thumb.dimensions();
+    let bytes = glib::Bytes::from_owned(thumb.into_raw());
+    Some(
+        gdk::MemoryTexture::new(
             tw as i32,
             th as i32,
             gdk::MemoryFormat::R8g8b8a8,
             &bytes,
             (tw * 4) as usize,
         )
-        .upcast();
-        THUMB_CACHE.with(|c| c.borrow_mut().insert(key, tex.clone()));
-        tex
-    };
+        .upcast(),
+    )
+}
+
+pub(super) fn thumbnail_frame(tex: &gdk::Texture, width: i32, height: i32) -> gtk4::Widget {
     let pic = gtk4::Picture::builder()
-        .paintable(&tex)
+        .paintable(tex)
         .content_fit(gtk4::ContentFit::Cover)
         .can_shrink(true)
         .width_request(width)
@@ -80,7 +90,7 @@ pub fn attachment_thumbnail(
         .css_classes(["attachment-thumb"])
         .build();
     frame.append(&pic);
-    Some(frame.upcast())
+    frame.upcast()
 }
 
 pub fn tool_icon_name(name: &str) -> &'static str {

@@ -10,6 +10,7 @@ mod composer_focus;
 mod composer_tests;
 mod copy_feedback;
 mod first_submit;
+mod inline_image;
 mod inspector;
 mod latest_scroll;
 mod loaded_start;
@@ -129,6 +130,7 @@ struct MainWindowInner {
     chat_find: chat_find::Find,
     chat_outline: chat_find::outline::Outline,
     code_wrap: code_wrap::Wraps,
+    inline_image: inline_image::Viewer,
     draft_key: RefCell<Option<DraftKey>>,
     draft_serial: std::cell::Cell<u64>,
     attachment_feedback: glib::WeakRef<adw::Toast>,
@@ -870,6 +872,7 @@ impl MainWindow {
             chat_find,
             chat_outline,
             code_wrap: Default::default(),
+            inline_image: Default::default(),
             draft_key: RefCell::new(None),
             draft_serial: Default::default(),
             attachment_feedback: Default::default(),
@@ -2196,7 +2199,7 @@ impl MainWindow {
             thinking: String::new(),
             thinking_duration_s: None,
             tools: Vec::new(),
-            attachments: atts.clone(),
+            attachments: atts.iter().cloned().map(Into::into).collect(),
             is_streaming: false,
         };
 
@@ -3251,7 +3254,7 @@ impl MainWindow {
         let desktop = st.config.appearance.ui_style != "classic";
         let scope = chat_find::TranscriptScope::from_state(&st);
         let mut mounted = chat_find::Mounted::new(scope.clone());
-        let mut latest_rows = latest_scroll::Mounted::new(scope);
+        let mut latest_rows = latest_scroll::Mounted::new(scope.clone());
         let Some(sid) = st.main_session_id.clone() else {
             let _ = clear();
             if desktop {
@@ -3303,6 +3306,13 @@ impl MainWindow {
             for m in &sess.messages {
                 m.text.hash(&mut content);
                 m.thinking.hash(&mut content);
+                if m.role == MessageRole::User {
+                    for a in m.attachments.iter().filter(|a| a.is_image) {
+                        // Only the allocation identity, never the image bytes,
+                        // participates in frequent transcript signature checks.
+                        std::sync::Arc::as_ptr(a).hash(&mut content);
+                    }
+                }
                 h.push_str(&format!(
                     "|{}:{:?}:{}:{}:{}/{}:{:?}",
                     m.id,
@@ -3378,6 +3388,7 @@ impl MainWindow {
             self.request_latest_motion();
             return;
         }
+        let image_scope = scope.map(Rc::new);
         let mut has_loaded_body = false;
         for (idx, msg) in sess.messages.iter().enumerate() {
             let is_last = idx + 1 == msg_count;
@@ -3417,11 +3428,16 @@ impl MainWindow {
                             .column_spacing(4)
                             .row_spacing(2)
                             .build();
-                        for att in &msg.attachments {
+                        for (slot, att) in msg.attachments.iter().enumerate() {
                             if att.is_image {
-                                if let Some(thumb) =
-                                    attachment_thumbnail(&att.id, &att.raw_bytes, 96, 72)
-                                {
+                                if let Some(thumb) = self.inline_thumbnail(
+                                    image_scope.as_ref(),
+                                    msg,
+                                    idx,
+                                    slot,
+                                    att,
+                                    lang,
+                                ) {
                                     att_row.insert(&thumb, -1);
                                 }
                             } else {

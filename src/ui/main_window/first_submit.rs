@@ -796,7 +796,7 @@ impl MainWindow {
                         thinking: String::new(),
                         thinking_duration_s: None,
                         tools: Vec::new(),
-                        attachments: packet.files.clone(),
+                        attachments: packet.files.iter().cloned().map(Into::into).collect(),
                         is_streaming: false,
                     },
                 );

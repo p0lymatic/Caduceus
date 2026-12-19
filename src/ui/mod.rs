@@ -158,6 +158,7 @@ pub fn handle_backend_event(
                 }
                 st.desktop_api = Some(api);
             }
+            main_win.sync_inline_viewer();
             main_win.refresh_quick_switch();
             main_win.refresh_first_submit();
             main_win.refresh_model_selector();
