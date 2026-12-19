@@ -214,6 +214,7 @@ impl MainWindow {
             );
         };
         event(BackendEvent::SessionCreated {
+            owner: None,
             live_id: UNCONFIRMED.into(),
             stored_id: UNCONFIRMED.into(),
             title: "unconfirmed".into(),

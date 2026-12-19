@@ -3,6 +3,20 @@ use super::{enc, Api};
 use crate::protocol::model_picker::Choice;
 use serde_json::{json, Value};
 
+/// A create/resume on one socket cannot authorize model picks on a later
+/// socket, even for the same host, profile and textual session ID.
+#[derive(Clone, Debug)]
+pub struct ConnectionProof {
+    socket: std::sync::Weak<super::Connection>,
+    profile: String,
+}
+
+impl ConnectionProof {
+    pub fn matches(&self, api: &Api) -> bool {
+        self.profile == api.profile && self.socket.ptr_eq(&std::sync::Arc::downgrade(&api.inner))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fence {
     pub revision: u64,
@@ -42,6 +56,13 @@ pub fn selectable(choice: &Choice) -> bool {
 }
 
 impl Api {
+    pub fn model_connection_proof(&self) -> ConnectionProof {
+        ConnectionProof {
+            socket: std::sync::Arc::downgrade(&self.inner),
+            profile: self.profile.clone(),
+        }
+    }
+
     /// This route reads the session's persistence record, not provider
     /// inventory or agent initialization (exact Hermes dashboard contract).
     pub async fn model_pick_fence(&self, session: &str) -> Result<Fence, PickError> {
@@ -164,6 +185,26 @@ mod tests {
             model: "family/new-v1:free".into(),
             provider: "custom:two".into(),
         }
+    }
+
+    #[tokio::test]
+    async fn created_or_attached_identity_is_not_valid_on_a_replacement_socket() {
+        let (sender, _rx) = tokio::sync::mpsc::channel(2);
+        let create = || {
+            Api::new(
+                "ws://127.0.0.1:9/api/ws",
+                false,
+                None,
+                "default",
+                sender.clone(),
+            )
+            .unwrap()
+        };
+        let initial = create();
+        let proof = initial.model_connection_proof();
+        assert!(proof.matches(&initial.clone()));
+        assert!(!proof.matches(&create()));
+        assert!(!proof.matches(&initial.for_profile("another")));
     }
 
     #[test]

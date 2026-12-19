@@ -117,6 +117,7 @@ pub async fn run_acp_backend(
                             if active_session_id.is_none() {
                                 let _ = ev_tx.send(BackendEvent::ConnectionChanged(ConnectionStatus::Connected)).await;
                                 let _ = ev_tx.send(BackendEvent::SessionCreated {
+                                    owner: None,
                                     live_id: sid.into(),
                                     stored_id: sid.into(),
                                     title: instance.name.clone(),

@@ -272,6 +272,7 @@ pub enum BackendEvent {
         data: serde_json::Value,
     },
     SessionCreated {
+        owner: Option<crate::desktop_api::Api>,
         live_id: String,
         stored_id: String,
         title: String,
@@ -445,6 +446,7 @@ pub struct SessionState {
     pub title: String,
     pub execution_generation: u64,
     pub saved_identity: Option<SavedIdentity>,
+    pub model_connection: Option<crate::desktop_api::model_picker::ConnectionProof>,
     pub stream_loss: Option<StreamLoss>,
     pub messages: Vec<ChatMessage>,
     pub tool_turn: ToolTurn,

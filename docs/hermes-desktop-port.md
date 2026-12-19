@@ -99,9 +99,10 @@ distinguish loading/empty/error/no matches and preserve the search while the
 catalogue arrives. Checkmarks use the active chat's provider and model together,
 not the profile's default. Opening and filtering do not refresh inventory.
 
-A pick in an idle LOCAL chat confirmed by a canonical Hermes gateway reads
-that exact session's mutation fence, then makes at most one session-scoped
-atomic model change. It never writes the profile's default, credentials, or
+A pick in an idle LOCAL chat confirmed on the current canonical Hermes
+connection reads that exact session's mutation fence, then makes at most one
+session-scoped atomic model change. Reconnecting does not carry the old
+socket's permission to change models in its already-open chats. It never writes the profile's default, credentials, or
 provider configuration. The requested provider and model must be confirmed by
 the owner's exact committed receipt; stale replies, refusals, deferred picks
 and confirmation requests cannot optimistically replace the active model.

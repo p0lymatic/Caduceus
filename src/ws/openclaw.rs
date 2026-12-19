@@ -91,6 +91,7 @@ pub async fn run_openclaw_backend(
     let session_key = "main".to_string();
     let _ = ev_tx
         .send(BackendEvent::SessionCreated {
+            owner: None,
             live_id: session_key.clone(),
             stored_id: session_key.clone(),
             title: instance.name.clone(),

@@ -238,6 +238,7 @@ pub fn handle_backend_event(
             }
         }
         BackendEvent::SessionCreated {
+            owner,
             live_id,
             stored_id,
             title,
@@ -261,10 +262,21 @@ pub fn handle_backend_event(
                     agent_status = AgentStatus::Thinking;
                     turn_started_at = Some(std::time::Instant::now());
                 }
+                let model_connection = owner.as_ref().and_then(|owner| {
+                    st.desktop_api
+                        .as_ref()
+                        .filter(|api| {
+                            api.is_active()
+                                && api.same_connection(owner)
+                                && api.profile == owner.profile
+                        })
+                        .map(crate::desktop_api::Api::model_connection_proof)
+                });
                 st.live_sessions.insert(
                     live_id.clone(),
                     SessionState {
                         live_id: live_id.clone(),
+                        model_connection,
                         stored_id,
                         title,
                         execution_generation,
@@ -335,6 +347,9 @@ pub fn handle_backend_event(
                     title,
                     execution_generation,
                     saved_identity,
+                    model_connection: owner
+                        .as_ref()
+                        .map(crate::desktop_api::Api::model_connection_proof),
                     messages,
                     ..Default::default()
                 };

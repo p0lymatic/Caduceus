@@ -128,6 +128,10 @@ impl MainWindow {
             || session.stored_id != *live
             || !crate::desktop_api::saved_history::valid_id(live)
             || session.stream_loss.is_some()
+            || session
+                .model_connection
+                .as_ref()
+                .is_none_or(|proof| !proof.matches(api))
             || session.info["desktop_protocol"] != "hermes-gateway-v1"
             || session.info["profile_name"].as_str() != Some(profile)
             || !matches!(
@@ -234,10 +238,15 @@ impl MainWindow {
 
     pub(super) fn close_model_popover(&self) -> bool {
         let view = self.inner.model_picker.view.borrow().clone();
-        let Some(view) = view.filter(|v| v.popover.is_visible()) else {
-            return false;
-        };
+        let Some(view) = view else { return false };
         view.accepts_clicks.set(false);
+        if !view.popover.is_visible() || !view.popover.is_mapped() {
+            self.inner.model_picker.view.take();
+            if view.popover.parent().is_some() {
+                view.popover.unparent();
+            }
+            return false;
+        }
         if gtk4::prelude::GtkWindowExt::focus(&self.window)
             .is_some_and(|w| w.is_ancestor(&view.popover))
             && !self.inner.input_view.grab_focus()
@@ -249,7 +258,7 @@ impl MainWindow {
     }
 
     pub(super) fn open_model_popover(&self, anchor: &gtk4::Button) {
-        if self.close_model_popover() {
+        if self.close_model_popover() || !anchor.is_mapped() {
             return;
         }
         let l = self.lang();

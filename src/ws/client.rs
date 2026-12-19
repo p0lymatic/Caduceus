@@ -51,6 +51,7 @@ enum PendingRpc {
     Ping,
     SessionList,
     SessionCreate {
+        owner: Option<crate::desktop_api::Api>,
         for_spotlight: bool,
         pending_prompt: Option<(String, Vec<Attachment>)>,
     },
@@ -704,6 +705,7 @@ where
                                 send_rpc(
                                     build_session_create(&next_id("create")),
                                     PendingRpc::SessionCreate {
+                                        owner: desktop.clone(),
                                         for_spotlight,
                                         pending_prompt: None,
                                     },
@@ -754,6 +756,7 @@ where
                                     send_rpc(
                                         build_session_create(&next_id("create")),
                                         PendingRpc::SessionCreate {
+                                            owner: desktop.clone(),
                                             for_spotlight,
                                             pending_prompt: Some((text, attachments)),
                                         },
@@ -908,6 +911,7 @@ where
                                     pending.insert(
                                         req.id,
                                         PendingRpc::SessionCreate {
+                                            owner: desktop.clone(),
                                             for_spotlight: false,
                                             pending_prompt: Some((command, Vec::new())),
                                         },
@@ -1316,6 +1320,7 @@ async fn handle_incoming_frame(
                     let _ = ev_tx.send(BackendEvent::SessionsLoaded(sessions)).await;
                 }
                 PendingRpc::SessionCreate {
+                    owner,
                     for_spotlight,
                     pending_prompt,
                 } => {
@@ -1341,6 +1346,7 @@ async fn handle_incoming_frame(
                         .unwrap_or(0);
                     let _ = ev_tx
                         .send(BackendEvent::SessionCreated {
+                            owner,
                             live_id: live_id.clone(),
                             stored_id,
                             title,

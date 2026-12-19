@@ -69,6 +69,26 @@ fn catalog() -> ModelCatalogue {
     })).unwrap()))
 }
 
+fn photograph(popover: &gtk4::Popover, name: &str) {
+    let Some(dir) = std::env::var_os("CADUCEUS_QA_SHOTS") else {
+        return;
+    };
+    let snapshot = gtk4::Snapshot::new();
+    gtk4::WidgetPaintable::new(Some(popover)).snapshot(
+        &snapshot,
+        f64::from(popover.width()),
+        f64::from(popover.height()),
+    );
+    // Wayland popovers own their own surface, not the parent window's
+    // GtkWidgetPaintable; snapshot the popup rather than assuming a parent frame.
+    if let (Some(node), Some(renderer)) = (snapshot.to_node(), popover.renderer()) {
+        renderer
+            .render_texture(&node, None)
+            .save_to_png(std::path::PathBuf::from(dir).join(format!("{name}.png")))
+            .unwrap();
+    }
+}
+
 fn label_in(parent: &impl IsA<gtk4::Widget>, expected: &str) -> bool {
     let mut child = parent.first_child();
     while let Some(w) = child {
@@ -88,7 +108,6 @@ impl MainWindow {
         &self,
         commands: &async_channel::Receiver<UiCommand>,
         event: impl Fn(BackendEvent),
-        shot: impl Fn(&str),
     ) {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -139,17 +158,18 @@ impl MainWindow {
             tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
             (addr, tx)
         });
-        let api = {
+        let connect_api = || {
             let _context = rt.enter();
             Api::new(
                 &format!("ws://{addr}/api/ws"),
                 false,
                 Some("synthetic-model".into()),
                 "default",
-                rpc,
+                rpc.clone(),
             )
             .unwrap()
         };
+        let api = connect_api();
         let saved_config = self.state().borrow().config.clone();
         let backup = {
             let mut s = self.state().borrow_mut();
@@ -168,6 +188,7 @@ impl MainWindow {
                         live_id: id.into(),
                         stored_id: id.into(),
                         execution_generation: 2,
+                        model_connection: Some(api.model_connection_proof()),
                         info: info(provider, model, 4, 2),
                         ..Default::default()
                     },
@@ -175,6 +196,12 @@ impl MainWindow {
             }
             std::mem::replace(&mut *s, fixture)
         };
+        let drawers = (
+            self.inner.shell.shows_sidebar(),
+            self.inner.chat_split.shows_sidebar(),
+        );
+        self.inner.shell.set_show_sidebar(false);
+        self.inner.chat_split.set_show_sidebar(false);
         self.window.set_default_size(410, 640);
         self.retranslate();
         self.inner.input_view.buffer().set_text("resident draft");
@@ -251,20 +278,28 @@ impl MainWindow {
         install(catalog());
         wait_for(|| view().rows.borrow().len() == 3 && view().popover.is_mapped()).await;
         assert_eq!(view().search.text(), "shArEd");
-        wait_for(|| {
+        let search_focused = || {
             let search = &view().search;
             gtk4::prelude::GtkWindowExt::focus(&self.window)
                 .is_some_and(|w| w == *search.upcast_ref::<gtk4::Widget>() || w.is_ancestor(search))
                 || search.focus_child().is_some_and(|child| child.has_focus())
-        })
-        .await;
+        };
+        settle().await;
+        assert!(
+            search_focused(),
+            "expected the existing SearchEntry to own focus; GTK has {:?}, modal={:?}, left={}, right={}",
+            gtk4::prelude::GtkWindowExt::focus(&self.window).map(|w| w.type_().name()),
+            self.window.visible_dialog().map(|d| d.type_().name()),
+            self.inner.shell.shows_sidebar(),
+            self.inner.chat_split.shows_sidebar()
+        );
         assert!(nth("one", "shared").has_css_class("model-picker-current"));
         assert!(!nth("two", "shared").has_css_class("model-picker-current"));
         assert!(!nth("unavailable", "shared").is_sensitive());
         assert!(nth("two", "shared").is_sensitive());
         assert!(view().popover.width() <= 410);
         assert!(view().search.is_mapped());
-        shot("model-picker-410");
+        photograph(&view().popover, "model-popup-410");
 
         view().search.set_text("nothing here");
         wait_for(|| matches("Модели не найдены.")).await;
@@ -386,21 +421,43 @@ impl MainWindow {
             }
             self.retranslate();
             settle().await;
-            if style == "classic" {
-                self.inner.status.model.emit_clicked();
-            } else {
-                self.inner.model_btn.emit_clicked();
-            }
+            // The common composer button is visible in both shells;
+            // the alternate status-bar anchor is hidden in Classic.
+            assert!(self.inner.model_btn.is_mapped());
+            self.inner.model_btn.emit_clicked();
             wait_for(|| view().popover.is_mapped()).await;
             candidate(query);
             wait_for(|| view().rows.borrow().len() == 3).await;
             assert!(nth("two", "shared").has_css_class("model-picker-current"));
             candidate("no matches");
             wait_for(|| matches(empty)).await;
-            shot(&format!("model-picker-{lang}"));
-            self.close_model_popover();
+            photograph(&view().popover, &format!("model-popup-{lang}"));
+            assert!(self.close_model_popover(), "expected visible {style} popup");
             wait_for(|| picker.view.borrow().is_none()).await;
         }
+        // Fresh chats have no saved history marker; replacing the socket
+        // does not reuse their previous API's model authority.
+        let replacement = connect_api();
+        assert!(self.state().borrow().live_sessions[FIRST]
+            .saved_identity
+            .is_none());
+        event(BackendEvent::DesktopApi(replacement.clone()));
+        event(BackendEvent::ModelCatalogue {
+            owner: Some(replacement),
+            state: catalog(),
+        });
+        self.inner.model_btn.emit_clicked();
+        wait_for(|| view().popover.is_mapped()).await;
+        candidate("another");
+        wait_for(|| view().rows.borrow().len() == 1).await;
+        assert!(!nth("one", "another").is_sensitive());
+        nth("one", "another").emit_clicked();
+        assert_eq!(counts(), (4, 3));
+        assert!(self.close_model_popover());
+        wait_for(|| picker.view.borrow().is_none()).await;
+        event(BackendEvent::DesktopApi(api.clone()));
+        install(catalog());
+
         // No success inferred from an unstamped legacy or disconnected session.
         self.state()
             .borrow_mut()
@@ -422,6 +479,8 @@ impl MainWindow {
         assert!(http.lock().unwrap().is_empty() && ws.lock().unwrap().is_empty());
 
         *self.state().borrow_mut() = backup;
+        self.inner.shell.set_show_sidebar(drawers.0);
+        self.inner.chat_split.set_show_sidebar(drawers.1);
         self.window.set_default_size(1100, 740);
         self.retranslate();
         // Runtime drops on this GLib thread after scoped tasks have returned.
