@@ -23,6 +23,14 @@ use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+pub(super) fn window_width_row(l: crate::i18n::ResolvedLang, width: i32) -> adw::SpinRow {
+    use libadwaita::prelude::*;
+    let row = adw::SpinRow::with_range(420., 1600., 10.);
+    row.set_title(tr(l, "window_width"));
+    row.set_value(width as f64);
+    row
+}
+
 pub(super) fn launch_rise_row(l: crate::i18n::ResolvedLang, rise: i32) -> adw::SpinRow {
     use libadwaita::prelude::*;
     let row = adw::SpinRow::with_range(0., crate::config::spotlight::MAX_RISE as f64, 10.);

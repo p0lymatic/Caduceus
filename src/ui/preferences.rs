@@ -139,13 +139,11 @@ fn open_preferences_inner(
         .title(tr(lang, "hide_on_focus_lost"))
         .active(cfg.spotlight.hide_on_focus_lost)
         .build();
-    let spot_w_row = adw::SpinRow::with_range(480.0, 1200.0, 20.0);
-    spot_w_row.set_title(tr(lang, "window_width"));
-    spot_w_row.set_value(cfg.spotlight.width as f64);
-    spot_group.add(&hide_focus_row);
-    spot_group.add(&spot_w_row);
+    let spot_w_row = super::spotlight::window_width_row(lang, cfg.spotlight.width);
     let spot_rise_row = super::spotlight::launch_rise_row(lang, cfg.spotlight.launch_rise);
     spot_group.add(&spot_rise_row);
+    spot_group.add(&spot_w_row);
+    spot_group.add(&hide_focus_row);
     conn_page.add(&spot_group);
 
     let ov_group = adw::PreferencesGroup::builder()

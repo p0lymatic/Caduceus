@@ -89,6 +89,13 @@ async fn exercise_editor(sp: &SpotlightWindow, shot: &impl Fn(&gtk4::Window, &st
         .into_iter()
         .find(|r| r.title() == "Подсказка в пустом поле")
         .unwrap();
+    let rise_row = |w: &adw::Window| {
+        widgets::<adw::SpinRow>(w)
+            .into_iter()
+            .find(|r| r.title() == "Поднять окно при открытии, px")
+            .unwrap()
+    };
+    rise_row(&editor).set_value(180.);
     edit_placeholder.set_text("Только предпросмотр");
     assert_ne!(
         sp.inner.entry.placeholder_text().as_deref(),
@@ -104,6 +111,7 @@ async fn exercise_editor(sp: &SpotlightWindow, shot: &impl Fn(&gtk4::Window, &st
         .placeholder
         .is_empty());
 
+    assert_eq!(sp.inner.state.borrow().config.spotlight.launch_rise, 0);
     let editor = open_editor(sp).await;
     button(&editor, "Сохранить копию").emit_clicked();
     name_preset(&editor, "Копия").await;
@@ -142,6 +150,7 @@ async fn exercise_editor(sp: &SpotlightWindow, shot: &impl Fn(&gtk4::Window, &st
         .find(|r| r.title() == "Подсказка в пустом поле")
         .unwrap();
     placeholder.set_text("Применённый дизайн");
+    rise_row(&editor).set_value(110.);
     button(&editor, "Применить").emit_clicked();
     settle().await;
     assert!(sp.window.is_mapped() && !sp.inner.editing.get());
@@ -151,6 +160,7 @@ async fn exercise_editor(sp: &SpotlightWindow, shot: &impl Fn(&gtk4::Window, &st
         Some("Применённый дизайн")
     );
     let cfg = Config::load_or_create().spotlight;
+    assert_eq!(cfg.launch_rise, 110);
     assert_eq!(cfg.variants.len(), 1);
     assert_eq!(cfg.look().name, "Переименованная копия");
     sp.select_design("minimal");
@@ -500,19 +510,24 @@ impl SpotlightWindow {
 #[test]
 #[ignore = "requires a private GTK display"]
 fn spotlight_launch_placement_workflow() {
+    use adw::prelude::*;
+    assert!(Config::config_path().starts_with(std::env::temp_dir()));
     adw::init().unwrap();
     let app = adw::Application::builder()
         .application_id("poly.caduceus.placement")
         .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
         .build();
     app.register(gtk4::gio::Cancellable::NONE).unwrap();
-    let mut cfg = Config::default();
+    let mut cfg = Config {
+        language: "ru".into(),
+        ..Default::default()
+    };
     cfg.appearance.animations_enabled = false;
     cfg.spotlight.hide_on_focus_lost = false;
     crate::load_css(&cfg.appearance);
     let st = Rc::new(RefCell::new(AppState::new(cfg)));
     let (tx, _) = async_channel::unbounded();
-    let sp = SpotlightWindow::new(&app, st.clone(), tx);
+    let sp = SpotlightWindow::new(&app, st.clone(), tx.clone());
     glib::MainContext::default().block_on(async {
         sp.present();
         settle().await;
@@ -527,6 +542,9 @@ fn spotlight_launch_placement_workflow() {
             sp.present();
             settle().await;
             let panel = sp.window.child().unwrap();
+            if rise == 90 {
+                crate::ui::test_support::photograph(&sp.window, "spotlight-raised");
+            }
             assert_eq!(sp.inner.card.height(), card);
             assert_eq!(sp.window.width(), width);
             assert_eq!(panel.height(), height);
@@ -538,6 +556,28 @@ fn spotlight_launch_placement_workflow() {
             );
             assert!(sp.inner.entry.has_focus() || sp.inner.entry.focus_child().is_some());
         }
+
+        // An unrelated preferences change must not clamp a width originally
+        // picked in the design editor. Test on a private configuration only.
+        st.borrow_mut().config.spotlight.width = 440;
+        crate::ui::preferences::open_preferences(&sp.window, st.clone(), tx, Rc::new(|| {}));
+        settle().await;
+        let prefs = gtk4::Window::list_toplevels()
+            .into_iter()
+            .find_map(|w| w.downcast::<adw::PreferencesWindow>().ok())
+            .unwrap();
+        let row = widgets::<adw::SpinRow>(&prefs)
+            .into_iter()
+            .find(|r| r.title() == "Поднять окно при открытии, px")
+            .unwrap();
+        row.set_value(120.);
+        settle().await;
+        let saved = Config::load_or_create().spotlight;
+        assert_eq!((saved.width, saved.launch_rise), (440, 120));
+        assert_eq!(st.borrow().config.spotlight, saved);
+        crate::ui::test_support::photograph(prefs.upcast_ref(), "spotlight-preferences");
+        prefs.close();
+        settle().await;
         sp.window.destroy();
     });
 }

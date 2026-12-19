@@ -166,16 +166,12 @@ impl Editor {
             ),
         );
         let e = self.clone();
-        number(
-            &size,
-            tr(l, "window_width"),
-            cfg.width,
-            (420, 1600, 10),
-            move |n| {
-                e.cfg.borrow_mut().width = n;
-                e.preview()
-            },
-        );
+        let width = super::super::window_width_row(l, cfg.width);
+        width.connect_value_notify(move |row| {
+            e.cfg.borrow_mut().width = row.value().round() as i32;
+            e.preview();
+        });
+        size.add(&width);
         let e = self.clone();
         number(
             &size,
