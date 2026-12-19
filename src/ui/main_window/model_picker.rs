@@ -1,7 +1,9 @@
+mod presets;
 use super::{
     first_submit::{self, DraftModel, DraftModelMode},
     *,
 };
+use crate::config::models::{Library, Scope};
 use crate::{
     desktop_api::{
         model_picker::{selectable, Fence, PickError, Receipt},
@@ -106,6 +108,8 @@ struct RenderKey {
     selected: Choice,
     draft: Option<DraftModel>,
     catalogue: ModelCatalogue,
+    scope: Scope,
+    library: std::sync::Arc<Library>,
     mode: Mode,
     serial: u64,
     error: Option<PickError>,
@@ -160,6 +164,7 @@ pub(super) struct Picker {
 
 impl Picker {
     pub fn bind(&self, mw: &MainWindow) {
+        mw.load_model_presets();
         let inner = Rc::downgrade(&mw.inner);
         let win = mw.window.downgrade();
         mw.inner.page_stack.connect_visible_child_notify(move |_| {
@@ -345,6 +350,8 @@ impl MainWindow {
             selected,
             draft,
             catalogue,
+            library: self.state().borrow().model_presets.clone(),
+            scope: Scope::new(&self.state().borrow().config),
             mode,
             serial: picker.serial.get(),
             error: picker.error.get(),
@@ -390,6 +397,7 @@ impl MainWindow {
             return;
         }
         self.retire_chat_outline(true);
+        self.load_model_presets();
         let l = self.lang();
         let popover = gtk4::Popover::new();
         popover.add_css_class("model-picker");
@@ -524,7 +532,9 @@ impl MainWindow {
         });
         let focused_default = gtk4::prelude::GtkWindowExt::focus(&self.window)
             .is_some_and(|w| w.has_css_class("model-picker-default") && w.is_ancestor(&v.list));
-        if old_focus.is_some() || focused_default {
+        let focused_editor = gtk4::prelude::GtkWindowExt::focus(&self.window)
+            .is_some_and(|w| w.has_css_class("model-preset-edit") && w.is_ancestor(&v.list));
+        if old_focus.is_some() || focused_default || focused_editor {
             // Keep a lasting GTK focus target before removing a focused row.
             if !v.search.grab_focus() {
                 gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk4::Widget>);
@@ -569,24 +579,45 @@ impl MainWindow {
         let mut displayed = 0;
         let mut total = 0;
         let mut matches = 0;
-        let mut group = |provider: &str,
+        let mut pinned_heading = false;
+        let mut group = |pins: bool,
+                         provider: &str,
                          name: &str,
                          authenticated: Option<bool>,
                          models: &[String],
                          unavailable: Option<&HashSet<String>>| {
             let remaining = terms_missing_from_provider(&terms, provider, name);
-            total += models.len();
+            if !pins {
+                total += models.len();
+            }
             let mut first = true;
             for model in models {
-                if !model_contains_terms(model, &remaining) {
+                let preset = key.library.get(&key.scope, provider, model);
+                if preset.is_some_and(|p| p.pinned) != pins {
+                    continue;
+                }
+                if !model_contains_terms(model, &remaining)
+                    && !preset.is_some_and(|p| {
+                        let alias = p.alias.to_lowercase();
+                        let model = model.to_lowercase();
+                        remaining
+                            .iter()
+                            .all(|term| alias.contains(*term) || model.contains(*term))
+                    })
+                {
                     continue;
                 }
                 matches += 1;
                 if displayed == 140 {
                     continue;
                 }
-                if first {
-                    let heading = note(name);
+                if first && !(pins && pinned_heading) {
+                    let heading = note(if pins {
+                        pinned_heading = true;
+                        l.t("Закреплённые", "Pinned", "Angeheftet")
+                    } else {
+                        name
+                    });
                     heading.add_css_class("heading");
                     heading.add_css_class("model-picker-provider");
                     v.list.append(&heading);
@@ -607,21 +638,33 @@ impl MainWindow {
                     // Restored below, after the row is rooted.
                     button.add_css_class("model-picker-restore-focus");
                 }
-                v.list.append(&button);
+                let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
+                button.set_hexpand(true);
+                line.append(&button);
+                if selectable(&choice) {
+                    line.append(&self.preset_button(key, &choice));
+                }
+                v.list.append(&line);
                 v.rows.borrow_mut().push((choice, button));
                 displayed += 1;
             }
         };
-        for pr in &inventory.providers {
-            group(
-                &pr.slug,
-                &pr.name,
-                pr.authenticated,
-                &pr.models,
-                Some(&pr.unavailable),
-            );
+        // Pinned entries share the same search, availability and selection
+        // checks, but come before the row limit and are not listed twice.
+        for pins in [true, false] {
+            for pr in &inventory.providers {
+                group(
+                    pins,
+                    &pr.slug,
+                    &pr.name,
+                    pr.authenticated,
+                    &pr.models,
+                    Some(&pr.unavailable),
+                );
+            }
         }
         group(
+            false,
             "",
             l.t("Другие модели", "Other models", "Weitere Modelle"),
             None,
@@ -668,14 +711,38 @@ impl MainWindow {
         selected: bool,
         available: Option<bool>,
     ) -> gtk4::Button {
+        let preset = key.library.get(&key.scope, &choice.provider, &choice.model);
+        let alias = preset.map(|p| p.alias.as_str()).filter(|s| !s.is_empty());
         let text = gtk4::Label::builder()
-            .label(&choice.model)
+            .label(alias.unwrap_or(&choice.model))
             .xalign(0.0)
             .hexpand(true)
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .build();
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
-        row.append(&text);
+        let labels = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        labels.append(&text);
+        if let Some(p) = preset {
+            let mut fields = Vec::new();
+            if p.pinned {
+                fields.push(provider);
+            }
+            if alias.is_some() {
+                fields.push(&choice.model);
+            }
+            fields.extend(p.settings().map(|(_, value)| value));
+            if !fields.is_empty() {
+                let detail = gtk4::Label::builder()
+                    .label(fields.join(" · "))
+                    .xalign(0.)
+                    .css_classes(["caption", "dim-label"])
+                    .single_line_mode(true)
+                    .ellipsize(gtk4::pango::EllipsizeMode::Middle)
+                    .build();
+                labels.append(&detail);
+            }
+        }
+        row.append(&labels);
         let l = key.lang;
         let suffix = if selected {
             row.append(&gtk4::Image::from_icon_name("object-select-symbolic"));
@@ -714,7 +781,10 @@ impl MainWindow {
         if selected {
             button.add_css_class("model-picker-current");
         }
-        let fallback = format!("{} · {provider}", choice.model);
+        let mut fallback = format!("{} · {provider}", choice.model);
+        if let Some(alias) = alias {
+            fallback = format!("{alias} · {fallback}");
+        }
         let label = if suffix.is_empty() {
             fallback.clone()
         } else {
@@ -759,9 +829,7 @@ impl MainWindow {
         button.connect_clicked(move |button| {
             if let (Some(inner), Some(window)) = (inner.upgrade(), win.upgrade()) {
                 let current_row = inner.model_picker.view.borrow().as_ref().is_some_and(|v| {
-                    v.accepts_clicks.get()
-                        && v.popover.is_visible()
-                        && button.parent().as_ref() == Some(v.list.upcast_ref())
+                    v.accepts_clicks.get() && v.popover.is_visible() && button.is_ancestor(&v.list)
                 });
                 if current_row && button.is_mapped() && button.is_sensitive() {
                     let mw = MainWindow { inner, window };

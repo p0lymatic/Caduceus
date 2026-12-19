@@ -1544,6 +1544,12 @@ impl MainWindow {
         if default && !model.is_empty() {
             details = format!("{} · {details}", first_submit::model_default(lang));
         }
+        let label = if let Some(alias) = st.model_alias(provider, model) {
+            details = format!("{alias} · {details}");
+            alias
+        } else {
+            label
+        };
         let tooltip = if self.model_pick_pending() {
             format!("{details}\n{}", model_picker::pending_text(lang))
         } else {

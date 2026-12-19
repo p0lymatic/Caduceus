@@ -465,6 +465,7 @@ pub struct AppState {
     pub(crate) hermes_settings: crate::desktop_api::settings::Settings,
     pub current_model: String,
     pub model_catalogue: ModelCatalogue,
+    pub model_presets: std::sync::Arc<crate::config::models::Library>,
     pub current_provider: String,
     pub slash_commands: Vec<SlashCommand>,
     pub mcp_servers: Vec<McpServerRow>,
@@ -476,6 +477,14 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub fn model_alias(&self, provider: &str, model: &str) -> Option<&str> {
+        let scope = crate::config::models::Scope::new(&self.config);
+        self.model_presets
+            .get(&scope, provider, model)
+            .map(|p| p.alias.as_str())
+            .filter(|s| !s.is_empty())
+    }
+
     /// The connection-wide catalogue can describe a draft's default. It
     /// doesn't say what a different or already-open chat is actually using.
     pub fn model_for(&self, session: Option<&str>) -> (&str, &str) {
@@ -514,6 +523,7 @@ impl AppState {
             hermes_settings: Default::default(),
             current_model: String::new(),
             model_catalogue: ModelCatalogue::Loading,
+            model_presets: Default::default(),
             current_provider: String::new(),
             slash_commands: Vec::new(),
             mcp_servers: Vec::new(),
