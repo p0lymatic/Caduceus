@@ -1549,7 +1549,6 @@ impl MainWindow {
         add_menu_btn: &gtk4::Button,
         model_btn: &gtk4::Button,
     ) {
-        let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let mw_side = self.clone();
         toggle_sidebar_btn.connect_clicked(move |_| {
             mw_side.toggle_sidebar();
@@ -1790,6 +1789,7 @@ impl MainWindow {
         // + Attach / Screenshot menu popover
         let mw_menu = self.clone();
         add_menu_btn.connect_clicked(move |btn| {
+            let lang = mw_menu.lang();
             let pop = gtk4::Popover::new();
             pop.set_parent(btn);
 

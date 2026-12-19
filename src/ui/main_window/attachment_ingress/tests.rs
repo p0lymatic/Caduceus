@@ -677,3 +677,80 @@ fn attachment_feedback_workflows() {
         );
     });
 }
+
+#[test]
+#[ignore = "runs on a private Wayland display using scripts/test-desktop.sh"]
+fn composer_menu_localization_workflows() {
+    assert!(std::env::var("WAYLAND_DISPLAY")
+        .unwrap()
+        .starts_with("caduceus-qa-"));
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .application_id("poly.caduceus.composer-menu-localization")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    let cfg = Config {
+        onboarding_completed: true,
+        language: "ru".into(),
+        ..Default::default()
+    };
+    crate::load_css(&cfg.appearance);
+    let (tx, commands) = async_channel::unbounded();
+    let mw = MainWindow::new(&app, Rc::new(RefCell::new(AppState::new(cfg))), tx);
+    mw.window.set_default_size(410, 640);
+    mw.present();
+
+    glib::MainContext::default().block_on(async {
+        settle().await;
+        let draft = mw.inner.input_view.buffer();
+        let text = "Keep this local draft while the locale changes";
+        draft.set_text(text);
+        let plus = &mw.inner.add_menu_btn;
+        let open_popover = || child::<gtk4::Popover>(plus.upcast_ref(), &WidgetExt::is_mapped);
+
+        // One already-created GTK window and one connected button, in
+        // both shells. Inspect only the two labels, never their actions.
+        for (style, width) in [("desktop", 410), ("classic", 1100)] {
+            for (locale, tip, screenshot, files) in [
+                ("ru", "Добавить", "Скриншот", "Файлы"),
+                ("de", "Hinzufügen", "Bildschirmfoto", "Dateien"),
+                ("en", "Add", "Screenshot", "Files"),
+                ("ru", "Добавить", "Скриншот", "Файлы"),
+            ] {
+                chooser_layout(&mw, style, locale, width).await;
+                assert_eq!(plus.tooltip_text().as_deref(), Some(tip));
+                plus.emit_clicked();
+                wait_for("the existing plus popover is mapped", || {
+                    open_popover().is_some()
+                })
+                .await;
+                let popover = open_popover().unwrap();
+                let rows = popover.child().and_downcast::<gtk4::Box>().unwrap();
+                let mut labels = Vec::new();
+                let mut next = rows.first_child();
+                while let Some(row) = next {
+                    next = row.next_sibling();
+                    let name = child::<gtk4::Label>(&row, &WidgetExt::is_mapped).unwrap();
+                    labels.push(name.text().to_string());
+                }
+                assert_eq!(labels, [screenshot, files], "{style}, locale {locale}");
+                assert!(commands.try_recv().is_err(), "opening the menu is passive");
+                popover.popdown();
+                wait_for("the previous popover is no longer visible", || {
+                    open_popover().is_none()
+                })
+                .await;
+            }
+        }
+        assert_eq!(
+            draft.text(&draft.start_iter(), &draft.end_iter(), false),
+            text
+        );
+        assert!(mw.inner.pending_attachments.borrow().is_empty());
+        assert!(
+            commands.try_recv().is_err(),
+            "no screenshot, file picker or RPC was invoked"
+        );
+    });
+}
