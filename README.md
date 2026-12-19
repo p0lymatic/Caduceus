@@ -41,9 +41,10 @@ No Electron, no X11 workarounds, and no simulated mouse or keyboard input. Caduc
 
 ## Video
 
-[![Watch the Caduceus 1.0 beta promo](assets/screenshots/caduceus-promo-preview.png)](assets/media/caduceus-promo.mp4)
+![Caduceus 1.0 beta promo](assets/screenshots/caduceus-promo.gif)
 
-A 28-second tour: the welcome screen, streaming replies, custom panel colors, dark mode, and the Spotlight designs. Click the preview to play the MP4.
+A short preview of streaming replies, custom panel colors, dark mode, and the Spotlight designs.
+[Watch the full 28-second MP4](assets/media/caduceus-promo.mp4).
 
 ## Requirements
 
