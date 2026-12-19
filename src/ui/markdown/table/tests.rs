@@ -90,6 +90,52 @@ fn quoted_table_does_not_break_the_markup_on_either_side() {
 }
 
 #[test]
+fn nested_quote_keeps_literal_fence_table_and_prose_in_order() {
+    let source = concat!(
+        "> Внешняя цитата.\n>\n",
+        "> > Перед примером.\n> >\n",
+        "> > ~~~text\n",
+        "> >   [literal] < & 雪\n",
+        "> >\n",
+        "> >     | not | a table |\n",
+        "> > ~~~\n> >\n",
+        "> > | Key | Value |\n",
+        "> > | --- | --- |\n",
+        "> > | note | Значение |\n",
+        "> >\n",
+        "> > После таблицы.\n>\n",
+        "> Конец цитаты.\n",
+        "\nОбычный текст.\n",
+    );
+    let blocks = parse_markdown_blocks(source);
+    let [MdBlock::RichText(before), MdBlock::Code { lang, code }, MdBlock::Table(table), MdBlock::RichText(after)] =
+        blocks.as_slice()
+    else {
+        panic!("expected quoted prose, one code block, one table, and resumed prose: {blocks:?}");
+    };
+
+    assert_eq!(lang, "text");
+    assert_eq!(code, "  [literal] < & 雪\n\n    | not | a table |");
+    assert_eq!(table.rows, [["Key", "Value"], ["note", "Значение"]]);
+    assert!(!table.limited);
+
+    // Check displayed words and their order without snapshotting markup.
+    let prose = |markup: &str| {
+        markup
+            .split('<')
+            .flat_map(|part| {
+                let text = part.split_once('>').map_or(part, |(_, text)| text);
+                text.split_whitespace()
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(prose(before), "Внешняя цитата. Перед примером.");
+    assert_eq!(prose(after), "После таблицы. Конец цитаты. Обычный текст.");
+    assert!(after.ends_with("Обычный текст."));
+}
+
+#[test]
 fn limits_are_explicit_and_never_cut_a_utf8_scalar_or_inline_tag() {
     let table = projected(&generated(COLUMNS + 1, ROWS + 2, "visible"));
     assert_eq!(table.columns.len(), COLUMNS);
