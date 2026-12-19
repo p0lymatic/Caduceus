@@ -113,6 +113,7 @@ impl MainWindow {
                     tx.clone(),
                 )
                 .unwrap()
+                .pin_first_route(&self.state().borrow().config)
             }
         };
         let api = {
@@ -423,8 +424,122 @@ impl MainWindow {
         assert_eq!(editor(), "new and different text");
         assert!(self.inner.send_btn.is_sensitive());
         assert!(self.active_id().is_none());
-        assert!(answers.lock().unwrap().is_empty());
+        assert!(!self.state().borrow().live_sessions["refused"].is_generating);
         no_submit();
+
+        // Editing the endpoint or profile of an identically named client
+        // does not expose a provisional draft from another scope.
+        let original = self.state().borrow().config.hermes.clone();
+        for change_profile in [true, false] {
+            {
+                let mut s = self.state().borrow_mut();
+                let mut active = s.config.active_instance();
+                if change_profile {
+                    active.profile = "different".into();
+                } else {
+                    active.ws_url = "ws://127.0.0.1:42/api/ws?token=fixture-only".into();
+                }
+                let id = s.config.hermes.active_instance_id.clone();
+                s.config.hermes.instances.retain(|i| i.id != id);
+                active.id = id;
+                s.config.hermes.instances.push(active);
+            }
+            self.refresh_chat();
+            assert!(editor().is_empty() && labels().is_empty());
+            assert!(!banner.is_revealed());
+            put(
+                "other configured draft",
+                vec![file("other-config-file", false)],
+            );
+            assert!(!self.inner.send_btn.is_sensitive());
+            self.send_or_stop();
+            settle().await;
+            assert_eq!(
+                count(),
+                13,
+                "old yet connected socket cannot route the new configuration's draft"
+            );
+            self.state().borrow_mut().config.hermes = original.clone();
+            self.refresh_chat();
+            assert_eq!(editor(), "new and different text");
+            assert!(labels().is_empty());
+            assert_eq!(count(), 13);
+        }
+
+        {
+            let mut s = self.state().borrow_mut();
+            let mut active = s.config.active_instance();
+            active.auth_token = "rotated-synthetic-token".into();
+            let id = s.config.hermes.active_instance_id.clone();
+            s.config.hermes.instances.retain(|i| i.id != id);
+            active.id = id;
+            s.config.hermes.instances.push(active);
+        }
+        self.refresh_chat();
+        assert_eq!(
+            editor(),
+            "new and different text",
+            "token rotation must not move this draft"
+        );
+        assert!(!self.inner.send_btn.is_sensitive());
+        self.send_or_stop();
+        settle().await;
+        assert_eq!(count(), 13);
+        self.state().borrow_mut().config.hermes = original;
+        self.refresh_chat();
+
+        // A provisional slash opens only a verified empty chat. It
+        // cannot become model input or run until a second explicit Send.
+        put("/help", vec![file("command-file", false)]);
+        queue(Then::Now(Ok(create("command-chat"))));
+        self.send_or_stop();
+        wait_for(
+            "the local command draft gets its own confirmed chat",
+            || self.active_id().as_deref() == Some("command-chat"),
+        )
+        .await;
+        assert_eq!(count(), 14);
+        assert_eq!(log.lock().unwrap().last().unwrap().0, "session.create");
+        assert_eq!(editor(), "/help");
+        assert_eq!(buf.cursor_position(), 3);
+        assert_eq!(labels(), ["command-file"]);
+        assert!(self.state().borrow().live_sessions["command-chat"]
+            .messages
+            .is_empty());
+        no_submit();
+        self.send_or_stop();
+        let command = std::iter::from_fn(|| commands.try_recv().ok())
+            .find(|cmd| matches!(cmd, UiCommand::ExecuteSlash { .. }));
+        assert!(
+            matches!(command,Some(UiCommand::ExecuteSlash{ live_session_id:Some(id), command }) if id=="command-chat" && command=="/help")
+        );
+        assert_eq!(labels(), ["command-file"]);
+        assert_eq!(count(), 14);
+
+        // A fast admission can clear the composer before the next key
+        // event of a double Return. The explicit Stop is still available.
+        self.inner.new_session_btn.emit_clicked();
+        put("quick accepted message", Vec::new());
+        queue(Then::Now(Ok(create("fast-accept"))));
+        queue(Then::Now(Ok(admitted("fast-accept"))));
+        self.composer_return();
+        wait_for("the quick admission clears only its sent draft", || {
+            self.active_id().as_deref() == Some("fast-accept")
+        })
+        .await;
+        assert!(editor().is_empty() && self.is_current_generating());
+        no_submit();
+        self.composer_return();
+        assert!(
+            commands.try_recv().is_err(),
+            "an empty Return interrupted the new turn"
+        );
+        self.inner.send_btn.emit_clicked();
+        assert!(
+            matches!(commands.try_recv(),Ok(UiCommand::Interrupt { live_session_id, .. }) if live_session_id=="fast-accept")
+        );
+        assert_eq!(count(), 16);
+        assert!(answers.lock().unwrap().is_empty());
 
         *self.state().borrow_mut() = backup;
         self.inner.shell.set_show_sidebar(drawers.0);

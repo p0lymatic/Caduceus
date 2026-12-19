@@ -36,7 +36,16 @@ pub(super) fn turn_stamp(params: &Value, payload: &Value) -> Option<TurnStamp> {
     Some(TurnStamp {
         id,
         generation: outer.or(inner),
-        authority_epoch: identifier(params, "authority_epoch")?.map(str::to_owned),
+        authority_epoch: match params.get("authority_epoch") {
+            None | Some(Value::Null) => None,
+            Some(epoch) => Some(
+                nonempty(epoch)
+                    .map(str::to_owned)
+                    // The durable canonical owner publishes an integer
+                    // epoch, standalone mirrors can use an opaque string.
+                    .or_else(|| epoch.as_u64().map(|n| n.to_string()))?,
+            ),
+        },
     })
 }
 
@@ -327,6 +336,26 @@ mod tests {
                 "payload":{"status":"complete","turn_id":7}}}),
         ] {
             assert!(matches!(parse_frame_value(fixture), IncomingFrame::Unknown));
+        }
+    }
+
+    #[test]
+    fn numeric_canonical_epoch_and_legacy_strings_remain_fenced() {
+        for (epoch, expected) in [(json!(8), "8"), (json!("legacy-owner"), "legacy-owner")] {
+            let frame = parse_frame_value(json!({"method":"event","params":{
+                "session_id":"fixture","type":"message.delta","admission_id":"admit",
+                "authority_epoch":epoch,"execution_generation":1,"payload":{"text":"literal"}
+            }}));
+            assert!(
+                matches!(frame,IncomingFrame::Event(GatewayEvent::MessageDelta {turn,..})
+                if turn.authority_epoch.as_deref()==Some(expected) && turn.generation==Some(1))
+            );
+        }
+        for epoch in [json!(-1), json!(false), json!(1.5), json!(""), json!({})] {
+            let frame = parse_frame_value(json!({"method":"event","params":{
+                "session_id":"fixture","type":"message.delta","authority_epoch":epoch,"payload":{"text":"not accepted"}
+            }}));
+            assert!(matches!(frame, IncomingFrame::Unknown));
         }
     }
 

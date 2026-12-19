@@ -8,6 +8,89 @@ use std::sync::{
     Arc,
 };
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct DraftOwner {
+    instance: String,
+    profile: String,
+    kind: &'static str,
+    gateway: Option<String>,
+}
+
+impl DraftOwner {
+    pub(crate) fn from_config(config: &crate::config::Config) -> Self {
+        let active = config.active_instance();
+        // Keep the configured route, not a reconnect's ephemeral local
+        // socket, and do not retain/embed any gateway credentials or token.
+        let gateway = reqwest::Url::parse(&active.ws_url)
+            .ok()
+            .and_then(|mut url| {
+                url.set_username("").ok()?;
+                url.set_password(None).ok()?;
+                url.set_query(None);
+                url.set_fragment(None);
+                Some(url.to_string())
+            });
+        Self {
+            instance: config.hermes.active_instance_id.clone(),
+            profile: if active.profile.is_empty() {
+                "default".into()
+            } else {
+                active.profile
+            },
+            kind: active.kind.label(),
+            gateway,
+        }
+    }
+}
+
+pub(crate) struct RoutePin {
+    owner: DraftOwner,
+    configured_url: String,
+    credential: String,
+}
+
+impl Api {
+    /// Stamp the intended route at connect time, rather than comparing
+    /// an ephemeral native URL to settings. Raw configured authentication
+    /// never becomes part of a draft key, log, or display field.
+    pub(crate) fn pin_first_route(mut self, config: &crate::config::Config) -> Self {
+        let active = config.active_instance();
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.first_route = Some(RoutePin {
+                owner: DraftOwner::from_config(config),
+                configured_url: active.ws_url,
+                credential: active.auth_token,
+            });
+        }
+        self
+    }
+
+    pub(crate) fn note_first_protocol(&self, inventory: &Value) {
+        if inventory["sessions"].is_array()
+            && matches!(inventory["scope"].as_str(), Some("stored" | "live"))
+        {
+            self.inner.first_canonical.store(true, Ordering::Release);
+        }
+    }
+
+    fn expects_canonical_first(&self) -> bool {
+        self.native() || self.inner.first_canonical.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn is_first_route(
+        &self,
+        owner: &DraftOwner,
+        configured_url: &str,
+        credential: &str,
+    ) -> bool {
+        self.inner.first_route.as_ref().is_some_and(|pin| {
+            &pin.owner == owner
+                && pin.configured_url == configured_url
+                && pin.credential == credential
+        })
+    }
+}
+
 const CREATE_REQUESTED: u8 = 1;
 const CREATE_VERIFIED: u8 = 2;
 const READY: u8 = CREATE_REQUESTED | CREATE_VERIFIED;
@@ -131,7 +214,7 @@ fn owns_profile(v: &Value, profile: &str) -> bool {
     field_match(v, "profile", profile) && field_match(v, "profile_name", profile)
 }
 
-fn created(v: Value, profile: &str) -> Option<Created> {
+fn created(v: Value, profile: &str, canonical: bool) -> Option<Created> {
     if !success(&v)
         || !owns_profile(&v, profile)
         || v.get("running").is_some_and(|r| r.as_bool() != Some(false))
@@ -168,10 +251,11 @@ fn created(v: Value, profile: &str) -> Option<Created> {
                 profile_id: id(info.get("profile_id")?)?.to_owned(),
             })
         }
-        None if info
-            .get("desktop_contract")
-            .and_then(Value::as_u64)
-            .is_some_and(|n| n > 0) =>
+        None if !canonical
+            && info
+                .get("desktop_contract")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 0) =>
         {
             if v.get("execution_generation").is_some() {
                 return None;
@@ -303,7 +387,8 @@ impl Api {
             .rpc_wire("session.create", params, Some(permit.step(Step::Create)))
             .await
         {
-            Ok(reply) => created(reply, &self.profile).ok_or(CreateFailure::Unconfirmed),
+            Ok(reply) => created(reply, &self.profile, self.expects_canonical_first())
+                .ok_or(CreateFailure::Unconfirmed),
             Err(error) if refused(&error) => Err(CreateFailure::Refused),
             Err(_) => Err(CreateFailure::Unconfirmed),
         }
@@ -402,7 +487,7 @@ mod tests {
 
     #[test]
     fn fresh_scope_and_admission_are_two_separate_proofs() {
-        let session = created(fresh(), "default").unwrap();
+        let session = created(fresh(), "default", true).unwrap();
         for (field, bad) in [
             ("session_id", json!("")),
             ("stored_session_id", json!("different")),
@@ -415,7 +500,7 @@ mod tests {
         ] {
             let mut v = fresh();
             v[field] = bad;
-            assert!(created(v, "default").is_none());
+            assert!(created(v, "default", true).is_none());
         }
         let v = json!({"status":"started","sequence":1,"admission_id":"a",
             "ref":{"session_id":"fixture","profile_id":"opaque-profile"},
@@ -452,8 +537,10 @@ mod tests {
             admission(&json!({"voice_stopped":true}), &session, "default"),
             Admission::Refused
         );
-        let old=created(json!({"session_id":"live-old","stored_session_id":"stored-old","messages":[],"message_count":0,
-            "info":{"desktop_contract":8,"profile_name":"default"}}),"default").unwrap();
+        let legacy = json!({"session_id":"live-old","stored_session_id":"stored-old","messages":[],"message_count":0,
+            "info":{"desktop_contract":8,"profile_name":"default"}});
+        assert!(created(legacy.clone(), "default", true).is_none());
+        let old = created(legacy, "default", false).unwrap();
         assert_eq!(
             admission(&json!({"status":"streaming"}), &old, "default"),
             Admission::Accepted { terminal: false }
@@ -462,7 +549,7 @@ mod tests {
 
     #[test]
     fn every_attachment_requires_its_confirmed_exact_reference() {
-        let session = created(fresh(), "default").unwrap();
+        let session = created(fresh(), "default", true).unwrap();
         assert_eq!(
             attachment(
                 &json!({"attached":true,"path":"/tmp/synthetic","mime":"image/png"}),

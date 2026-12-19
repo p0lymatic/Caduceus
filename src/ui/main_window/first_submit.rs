@@ -7,12 +7,6 @@ use crate::{
     i18n::ResolvedLang as Lang,
 };
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct DraftOwner {
-    instance: String,
-    profile: String,
-}
-
 struct Visit {
     draft: DraftOwner,
     selected: Option<String>,
@@ -37,6 +31,7 @@ struct Packet {
     raw: String,
     text: String,
     files: Vec<Attachment>,
+    open_for_command: bool,
 }
 
 #[derive(Clone)]
@@ -46,6 +41,7 @@ struct Attempt {
     api: Api,
     id: String,
     permit: Permit,
+    staged: Rc<RefCell<Option<(String, String)>>>,
     packet: Rc<Packet>,
 }
 
@@ -199,17 +195,16 @@ impl MainWindow {
         } else {
             active.profile.as_str()
         };
+        let draft = DraftOwner::from_config(&st.config);
         let api = st.desktop_api.as_ref().filter(|a| {
             st.connection == ConnectionStatus::Connected
                 && active.kind == AgentKind::Hermes
                 && a.is_active()
                 && a.profile == profile
+                && a.is_first_route(&draft, &active.ws_url, &active.auth_token)
         });
         Visit {
-            draft: DraftOwner {
-                instance: st.config.hermes.active_instance_id.clone(),
-                profile: profile.into(),
-            },
+            draft,
             selected: st.main_session_id.clone(),
             chat: self.inner.page_stack.visible_child_name().as_deref() == Some("chat")
                 && self.inner.opening.get().is_none(),
@@ -248,6 +243,7 @@ impl MainWindow {
             } else {
                 Notice::NotSent
             };
+            self.clear_staged_wait(&attempt);
             first.notice(&attempt, note);
         }
     }
@@ -258,15 +254,27 @@ impl MainWindow {
 
     pub(in crate::ui) fn keeps_local_first_draft(&self) -> bool {
         let visit = self.first_visit();
-        visit.selected.is_none()
-            && (self.first_submit_pending()
-                || self
-                    .inner
-                    .first_submit
-                    .memos
-                    .borrow()
-                    .get(&visit.draft)
-                    .is_some_and(|memo| memo.notice.is_some() || !memo.uncertain.is_empty()))
+        if visit.selected.is_some() {
+            return false;
+        }
+        let editor_is_this_draft = self
+            .inner
+            .draft_key
+            .borrow()
+            .as_ref()
+            .is_some_and(|(owner, stored)| owner == &visit.draft && stored.is_none());
+        let local_input = editor_is_this_draft
+            && (self.inner.input_view.buffer().char_count() != 0
+                || !self.inner.pending_attachments.borrow().is_empty());
+        local_input
+            || self.first_submit_pending()
+            || self
+                .inner
+                .first_submit
+                .memos
+                .borrow()
+                .get(&visit.draft)
+                .is_some_and(|memo| memo.notice.is_some() || !memo.uncertain.is_empty())
     }
 
     pub(in crate::ui) fn refresh_first_submit(&self) {
@@ -322,9 +330,9 @@ impl MainWindow {
         }
         if visit.api.is_none() {
             return Some(l.t(
-                "Нет подтверждённого подключения для нового чата",
-                "No confirmed connection for a new chat",
-                "Keine bestätigte Verbindung für einen neuen Chat",
+                "Переподключитесь к Hermes, чтобы отправить первый текст",
+                "Reconnect to Hermes before sending a first message",
+                "Vor der ersten Nachricht erneut mit Hermes verbinden",
             ));
         }
         None
@@ -347,25 +355,31 @@ impl MainWindow {
         self.inner.input_view.grab_focus();
     }
 
-    pub(super) fn submit_first(&self, raw: String, text: String, allow_files: bool) {
+    pub(super) fn submit_first(&self, raw: String, text: String, open_for_command: bool) {
         let visit = self.sync_first_visit();
         if !visit.chat || visit.selected.is_some() || self.first_submit_block(&raw).is_some() {
             return;
         }
         let Some(api) = visit.api else { return };
         let first = &self.inner.first_submit;
-        let files = if allow_files {
-            self.inner.pending_attachments.borrow().clone()
-        } else {
+        let files = if open_for_command {
             Vec::new()
+        } else {
+            self.inner.pending_attachments.borrow().clone()
         };
-        let packet = Rc::new(Packet { raw, text, files });
+        let packet = Rc::new(Packet {
+            raw,
+            text,
+            files,
+            open_for_command,
+        });
         let attempt = Attempt {
             serial: first.next_serial(),
             draft: visit.draft,
             api,
             id: uuid::Uuid::new_v4().to_string(),
             permit: Permit::default(),
+            staged: Default::default(),
             packet,
         };
         let previous_ids = {
@@ -425,6 +439,13 @@ impl MainWindow {
                     return;
                 }
             };
+            if attempt.packet.open_for_command {
+                // A slash command in a local draft is not model input.
+                // Keep it in the verified empty chat for an explicit next
+                // Send, which uses the existing live slash.exec path.
+                mw.adopt_first(&attempt, &created, None);
+                return;
+            }
             mw.first_phase(Notice::Attaching);
             drop(mw);
             let mut text = attempt.packet.text.clone();
@@ -481,7 +502,7 @@ impl MainWindow {
             let Some(mw) = current() else { return };
             match reply {
                 Admission::Accepted { terminal } if attempt.permit.may_have_sent() => {
-                    mw.accept_first(&attempt, &created, insert_at, terminal)
+                    mw.adopt_first(&attempt, &created, Some((insert_at, terminal)))
                 }
                 Admission::Refused => mw.finish_first_failure(&attempt, Notice::Rejected),
                 _ if attempt.permit.may_have_sent() => {
@@ -531,6 +552,9 @@ impl MainWindow {
                 ..Default::default()
             },
         );
+        attempt
+            .staged
+            .replace(Some((c.live.clone(), c.stored.clone())));
         true
     }
 
@@ -550,16 +574,33 @@ impl MainWindow {
             })
     }
 
+    fn clear_staged_wait(&self, attempt: &Attempt) {
+        let ids = attempt.staged.borrow();
+        if let (Some((live, stored)), Ok(mut st)) = (ids.as_ref(), self.state().try_borrow_mut()) {
+            if let Some(session) = st.live_sessions.get_mut(live).filter(|s| {
+                s.stored_id == *stored
+                    && s.model_connection
+                        .as_ref()
+                        .is_some_and(|p| p.matches(&attempt.api))
+            }) {
+                // Don't retain a phantom waiting bubble in a known unsent
+                // chat, or overwrite any execution confirmed by real events.
+                session.reject_optimistic_turn();
+            }
+        }
+    }
+
     fn finish_first_failure(&self, attempt: &Attempt, notice: Notice) {
         let first = &self.inner.first_submit;
         first.active.take();
         attempt.permit.retire();
+        self.clear_staged_wait(attempt);
         first.notice(attempt, notice);
         self.refresh_first_submit();
         self.update_send_button(false);
     }
 
-    fn accept_first(&self, attempt: &Attempt, created: &Created, index: usize, terminal: bool) {
+    fn adopt_first(&self, attempt: &Attempt, created: &Created, admitted: Option<(usize, bool)>) {
         let first = &self.inner.first_submit;
         let packet = &attempt.packet;
         {
@@ -574,23 +615,25 @@ impl MainWindow {
                 self.finish_first_failure(attempt, Notice::Unknown);
                 return;
             };
-            s.messages.insert(
-                index.min(s.messages.len()),
-                ChatMessage {
-                    id: attempt.id.clone(),
-                    role: MessageRole::User,
-                    text: packet.text.clone(),
-                    thinking: String::new(),
-                    thinking_duration_s: None,
-                    tools: Vec::new(),
-                    attachments: packet.files.clone(),
-                    is_streaming: false,
-                },
-            );
-            if terminal && s.is_generating {
-                // Receipt means admitted, not that any specific answer
-                // arrived. Don't reopen a turn which already settled.
-                s.lose_turn();
+            if let Some((index, terminal)) = admitted {
+                s.messages.insert(
+                    index.min(s.messages.len()),
+                    ChatMessage {
+                        id: attempt.id.clone(),
+                        role: MessageRole::User,
+                        text: packet.text.clone(),
+                        thinking: String::new(),
+                        thinking_duration_s: None,
+                        tools: Vec::new(),
+                        attachments: packet.files.clone(),
+                        is_streaming: false,
+                    },
+                );
+                if terminal && s.is_generating {
+                    // Receipt means admitted, not that any specific answer
+                    // arrived. Don't reopen a turn which already settled.
+                    s.lose_turn();
+                }
             }
             st.main_session_id = Some(created.live.clone());
         }
@@ -601,27 +644,35 @@ impl MainWindow {
         }
         // Keep typing, cursor and files that changed during delivery right
         // here in the newly opened chat. Only untouched sent content leaves.
-        self.inner.draft_key.replace(Some((
-            attempt.draft.instance.clone(),
-            Some(created.stored.clone()),
-        )));
-        let buffer = self.inner.input_view.buffer();
-        if buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) == packet.raw {
-            buffer.set_text("");
+        self.inner
+            .draft_key
+            .replace(Some((attempt.draft.clone(), Some(created.stored.clone()))));
+        if admitted.is_some() {
+            let buffer = self.inner.input_view.buffer();
+            if buffer.text(&buffer.start_iter(), &buffer.end_iter(), false) == packet.raw {
+                buffer.set_text("");
+            }
+            self.inner.pending_attachments.borrow_mut().retain(|file| {
+                !packet.files.iter().any(|sent| {
+                    sent.id == file.id
+                        && sent.name == file.name
+                        && sent.mime == file.mime
+                        && sent.base64_data == file.base64_data
+                })
+            });
         }
-        self.inner.pending_attachments.borrow_mut().retain(|file| {
-            !packet.files.iter().any(|sent| {
-                sent.id == file.id
-                    && sent.name == file.name
-                    && sent.mime == file.mime
-                    && sent.base64_data == file.base64_data
-            })
-        });
         self.refresh_attachments_strip();
         *self.inner.auto_scroll.borrow_mut() = true;
         self.refresh_chat();
         self.refresh_sessions();
         let _ = self.inner.ui_tx.try_send(UiCommand::FetchSessions);
+        if admitted.is_none() {
+            self.show_backend_notice(self.lang().t(
+                "Чат открыт. Отправьте команду ещё раз, чтобы выполнить её.",
+                "Chat opened. Send the command again to run it.",
+                "Chat geöffnet. Sende den Befehl erneut, um ihn auszuführen.",
+            ));
+        }
     }
 }
 

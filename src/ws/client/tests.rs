@@ -691,7 +691,7 @@ async fn wire_first_message_uses_one_live_admission_and_no_retired_frames() {
     let sock = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
     let mut server = WebSocketStream::from_raw_socket(b, Role::Server, None).await;
     let (_cmd, rx) = async_channel::unbounded();
-    let (tx_events, _events) = async_channel::unbounded();
+    let (tx_events, events) = async_channel::unbounded();
     let (tx, rpc_rx) = mpsc::channel(16);
     let api = Api::new("ws://127.0.0.1:9/api/ws", false, None, "demo", tx).unwrap();
     let owner = api.clone();
@@ -717,11 +717,16 @@ async fn wire_first_message_uses_one_live_admission_and_no_retired_frames() {
                 "session.create" => {
                     operations.push("create");
                     assert_eq!(params, &json!({"source":"gui","profile":"demo"}));
-                    json!({"session_id":"only","stored_session_id":"only","running":false,
-                        "messages":[],"message_count":0,"pending":[],"prompts":[],"revision":0,
-                        "authority_epoch":8,"execution_generation":0,"last_sequence":0,
-                        "replay_epoch":"e","subscription_id":"sub",
-                        "info":{"desktop_protocol":"hermes-gateway-v1","source":"gui","profile_name":"demo","profile_id":"opaque"}})
+                    if operations.len() == 1 {
+                        json!({"session_id":"wrong-dialect","stored_session_id":"wrong-dialect",
+                            "message_count":0,"messages":[],"info":{"desktop_contract":8,"profile_name":"demo"}})
+                    } else {
+                        json!({"session_id":"only","stored_session_id":"only","running":false,
+                            "messages":[],"message_count":0,"pending":[],"prompts":[],"revision":0,
+                            "authority_epoch":8,"execution_generation":0,"last_sequence":0,
+                            "replay_epoch":"e","subscription_id":"sub",
+                            "info":{"desktop_protocol":"hermes-gateway-v1","source":"gui","profile_name":"demo","profile_id":"opaque"}})
+                    }
                 }
                 "prompt.submit" => {
                     operations.push("submit");
@@ -729,12 +734,28 @@ async fn wire_first_message_uses_one_live_admission_and_no_retired_frames() {
                         params,
                         &json!({"session_id":"only","profile":"demo","text":"fixture once","submission_id":"one-key"})
                     );
+                    for (order, kind, payload) in [
+                        (1, "message.start", json!({})),
+                        (2, "message.delta", json!({"text":"first real wire delta"})),
+                        (
+                            3,
+                            "message.complete",
+                            json!({"status":"complete","text":"first real wire delta"}),
+                        ),
+                    ] {
+                        server.send(Message::Text(json!({"jsonrpc":"2.0","method":"event","params":{
+                            "session_id":"only","type":kind,"seq":order,"replay_epoch":"e",
+                            "authority_epoch":8,"admission_id":"admit-once","execution_generation":1,
+                            "payload":payload
+                        }}).to_string().into())).await.unwrap();
+                    }
                     json!({"ref":{"session_id":"only","profile_id":"opaque"},"authority_epoch":8,
                         "execution_generation":1,"admission_id":"admit-once","status":"started","sequence":1,"outcome":null})
                 }
                 "file.attach" | "image.attach_bytes" | "session.resume" => {
                     panic!("unexpected {method}")
                 }
+                "session.list" => json!({"sessions":[],"scope":"stored"}),
                 _ => json!({"sessions":[],"servers":[],"plugins":[]}),
             };
             server
@@ -745,7 +766,7 @@ async fn wire_first_message_uses_one_live_admission_and_no_retired_frames() {
                 ))
                 .await
                 .unwrap();
-            if operations.len() == 2 {
+            if operations.len() == 3 {
                 let more = tokio::time::timeout(Duration::from_millis(100), server.next()).await;
                 assert!(
                     more.is_err(),
@@ -759,6 +780,21 @@ async fn wire_first_message_uses_one_live_admission_and_no_retired_frames() {
     let retired = Permit::default();
     assert!(!retired.retire());
     assert!(api.first_create("no-first", &retired).await.is_err());
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Ok(event) = events.recv().await {
+            if matches!(
+                event,
+                BackendEvent::ConnectionChanged(ConnectionStatus::Connected)
+            ) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let wrong = Permit::default();
+    assert!(api.first_create("wrong-dialect", &wrong).await.is_err());
+    assert!(!wrong.retire());
     let owner = Permit::default();
     let created = api.first_create("one-key", &owner).await.unwrap();
     assert!(owner.confirm_created());
@@ -769,7 +805,51 @@ async fn wire_first_message_uses_one_live_admission_and_no_retired_frames() {
     assert!([left, right].contains(&Admission::Accepted { terminal: false }));
     assert!([left, right].contains(&Admission::Unknown));
     assert!(owner.retire());
-    assert_eq!(wire.await.unwrap(), ["create", "submit"]);
+    let observed = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut result = Vec::new();
+        loop {
+            match events.recv().await.unwrap() {
+                BackendEvent::ExecutionGeneration {
+                    session_id,
+                    generation,
+                } if session_id == "only" => {
+                    assert_eq!(generation, 1);
+                    result.push("generation");
+                }
+                BackendEvent::MessageStart {
+                    session_id, turn, ..
+                } if session_id == "only" => {
+                    assert_eq!(turn.authority_epoch.as_deref(), Some("8"));
+                    result.push("start");
+                }
+                BackendEvent::MessageDelta {
+                    session_id,
+                    turn,
+                    text,
+                } if session_id == "only" => {
+                    assert_eq!(turn.authority_epoch.as_deref(), Some("8"));
+                    assert_eq!(text.as_deref(), Some("first real wire delta"));
+                    result.push("delta");
+                }
+                BackendEvent::MessageComplete {
+                    session_id,
+                    turn,
+                    text,
+                    ..
+                } if session_id == "only" => {
+                    assert_eq!(turn.authority_epoch.as_deref(), Some("8"));
+                    assert_eq!(text, "first real wire delta");
+                    result.push("complete");
+                    break result;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(observed, ["generation", "start", "delta", "complete"]);
+    assert_eq!(wire.await.unwrap(), ["create", "create", "submit"]);
     worker.abort();
 }
 

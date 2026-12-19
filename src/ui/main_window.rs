@@ -55,7 +55,9 @@ struct Draft {
     attachments: Vec<Attachment>,
 }
 
-type DraftKey = (String, Option<String>);
+use crate::desktop_api::first_submit::DraftOwner;
+
+type DraftKey = (DraftOwner, Option<String>);
 
 struct MainWindowInner {
     history_serial: std::cell::Cell<u64>,
@@ -1501,10 +1503,17 @@ impl MainWindow {
 
         let mw_prefs = self.clone();
         prefs_btn.connect_clicked(move |_| {
+            let inner = Rc::downgrade(&mw_prefs.inner);
+            let win = mw_prefs.window.downgrade();
             preferences::open_preferences(
                 &mw_prefs.window,
                 mw_prefs.inner.state.clone(),
                 mw_prefs.inner.ui_tx.clone(),
+                Rc::new(move || {
+                    if let (Some(inner), Some(window)) = (inner.upgrade(), win.upgrade()) {
+                        MainWindow { inner, window }.refresh_chat();
+                    }
+                }),
             );
         });
 
@@ -1590,7 +1599,7 @@ impl MainWindow {
                 if mods.contains(gdk::ModifierType::SHIFT_MASK) {
                     return glib::Propagation::Proceed;
                 }
-                mw_key.send_or_stop();
+                mw_key.composer_return();
                 return glib::Propagation::Stop;
             }
             if key == gdk::Key::Escape {
@@ -1934,12 +1943,26 @@ impl MainWindow {
         }
     }
 
+    fn composer_return(&self) {
+        let buffer = self.inner.input_view.buffer();
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+        // Return submits text; it is not the Stop button. In particular a
+        // repeated key event must not stop a just-accepted first message.
+        if self.is_current_generating() && text.trim().is_empty() {
+            return;
+        }
+        self.send_or_stop();
+    }
+
     fn send_or_stop(&self) {
         if self.inner.opening.get().is_some()
             || self.inner.state.borrow().connection != ConnectionStatus::Connected
             || self.inner.ui_tx.is_closed()
         {
             return;
+        }
+        if self.active_id().is_none() {
+            self.sync_draft();
         }
         let buf = self.inner.input_view.buffer();
         let text = buf
@@ -2006,7 +2029,7 @@ impl MainWindow {
         let is_slash = trimmed.starts_with('/');
         let live_id = self.active_id();
         if live_id.is_none() {
-            self.submit_first(text, trimmed, !is_slash);
+            self.submit_first(text, trimmed, is_slash);
             return;
         }
 
@@ -2208,12 +2231,7 @@ impl MainWindow {
 
     pub(super) fn clear_deleted_draft(&self, id: &str) {
         let key = (
-            self.state()
-                .borrow()
-                .config
-                .hermes
-                .active_instance_id
-                .clone(),
+            DraftOwner::from_config(&self.state().borrow().config),
             Some(id.to_owned()),
         );
         self.inner.drafts.borrow_mut().remove(&key);
@@ -2850,7 +2868,7 @@ impl MainWindow {
                 .as_ref()
                 .and_then(|id| st.live_sessions.get(id))
                 .map(|session| session.stored_id.clone());
-            (st.config.hermes.active_instance_id.clone(), id)
+            (DraftOwner::from_config(&st.config), id)
         };
         let previous = self.inner.draft_key.replace(Some(key.clone()));
         let Some(old) = previous else { return };

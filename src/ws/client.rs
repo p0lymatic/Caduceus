@@ -418,6 +418,7 @@ pub async fn run_backend(
                     rpc_tx,
                 ) {
                     Ok(api) => {
+                        let api = api.pin_first_route(&config);
                         let _ = ev_tx.send(BackendEvent::DesktopApi(api.clone())).await;
                         Some(api)
                     }
@@ -684,6 +685,7 @@ where
                                 ev_tx,
                                 debug_ws,
                                 &mut verified,
+                                desktop.as_ref(),
                             ).await;
                         }
                     }
@@ -1165,6 +1167,7 @@ async fn handle_incoming_frame(
     ev_tx: &async_channel::Sender<BackendEvent>,
     debug_ws: bool,
     verified: &mut bool,
+    desktop: Option<&crate::desktop_api::Api>,
 ) {
     match frame {
         IncomingFrame::Response {
@@ -1285,6 +1288,9 @@ async fn handle_incoming_frame(
             }
             let val = result.unwrap_or(serde_json::Value::Null);
             if !*verified && matches!(rpc, PendingRpc::SessionList) {
+                if let Some(api) = desktop {
+                    api.note_first_protocol(&val);
+                }
                 *verified = true;
                 let _ = ev_tx
                     .send(BackendEvent::ConnectionChanged(ConnectionStatus::Connected))

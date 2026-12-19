@@ -101,7 +101,11 @@ stops the send. Leaving the draft or changing gateway retires the pending
 work; a late response cannot send to a different chat or move its focus.
 The composer keeps text, cursor and files while it waits. Only a verified
 admission clears the unchanged sent text and sent files; subsequent typing
-and new files stay in the composer.
+and new files stay in the composer. If the first input is a slash command,
+Send opens the verified empty chat but keeps the command and files in place;
+the next explicit Send runs it via the existing chat command route. It never
+turns the command into a model prompt. Drafts are separated by the
+configured gateway, instance and profile.
 
 If delivery cannot be confirmed after the prompt may have gone out, the
 draft stays available and its unchanged payload is not submitted again.

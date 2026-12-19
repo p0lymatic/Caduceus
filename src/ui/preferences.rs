@@ -309,14 +309,16 @@ pub fn open_preferences(
     parent: &impl IsA<gtk4::Window>,
     state: Rc<RefCell<AppState>>,
     ui_tx: async_channel::Sender<UiCommand>,
+    on_route_change: Rc<dyn Fn()>,
 ) {
-    open_preferences_inner(parent, state, ui_tx, None, None, None);
+    open_preferences_inner(parent, state, ui_tx, on_route_change, None, None, None);
 }
 
 fn open_preferences_inner(
     parent: &impl IsA<gtk4::Window>,
     state: Rc<RefCell<AppState>>,
     ui_tx: async_channel::Sender<UiCommand>,
+    on_route_change: Rc<dyn Fn()>,
     initial_page: Option<String>,
     initial_width: Option<i32>,
     initial_height: Option<i32>,
@@ -1071,6 +1073,7 @@ fn open_preferences_inner(
         Rc::new(move |reconnect: bool| {
             let old_lang = resolve_lang(&state.borrow().config.language);
             let old_style = state.borrow().config.appearance.ui_style.clone();
+            let old_connection = state.borrow().config.active_instance();
             let (new_cfg, lang_changed) = {
                 let mut st = state.borrow_mut();
                 let active_id = st.config.hermes.active_instance_id.clone();
@@ -1144,6 +1147,13 @@ fn open_preferences_inner(
                 let new_lang = resolve_lang(&st.config.language);
                 (st.config.clone(), new_lang != old_lang)
             };
+            let connection = new_cfg.active_instance();
+            if old_connection.ws_url != connection.ws_url
+                || old_connection.auth_token != connection.auth_token
+                || old_connection.profile != connection.profile
+            {
+                on_route_change();
+            }
             let cmd = if reconnect {
                 UiCommand::Reconnect(new_cfg)
             } else {
@@ -1157,6 +1167,7 @@ fn open_preferences_inner(
             if lang_changed {
                 let state_next = state.clone();
                 let tx_next = ui_tx.clone();
+                let on_route_change = on_route_change.clone();
                 let win_weak = win_weak.clone();
                 let parent_weak = parent_weak.clone();
                 gtk4::glib::timeout_add_local_once(
@@ -1175,6 +1186,7 @@ fn open_preferences_inner(
                             &parent_ref,
                             state_next,
                             tx_next,
+                            on_route_change,
                             page,
                             Some(width),
                             Some(height),
