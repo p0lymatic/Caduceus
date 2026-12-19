@@ -380,6 +380,16 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::En => "Hide when focus is lost",
             ResolvedLang::De => "Bei Fokusverlust ausblenden",
         },
+        "spotlight_rise" => lang.t(
+            "Поднять окно при открытии, px",
+            "Raise window on open, px",
+            "Fenster beim Öffnen anheben, px",
+        ),
+        "spotlight_rise_hint" => lang.t(
+            "0 — обычное положение. Применяется при следующем открытии Spotlight.",
+            "0 keeps the usual position. Takes effect the next time Spotlight opens.",
+            "0 behält die normale Position bei. Gilt ab dem nächsten Öffnen von Spotlight.",
+        ),
         "window_width" => match lang {
             ResolvedLang::Ru => "Ширина окна",
             ResolvedLang::En => "Window width",

@@ -191,6 +191,12 @@ impl Editor {
                 e.preview()
             },
         );
+        let e = self.clone();
+        let rise = super::super::launch_rise_row(l, cfg.launch_rise);
+        rise.connect_value_notify(move |row| {
+            e.cfg.borrow_mut().launch_rise = row.value().round() as i32;
+        });
+        size.add(&rise);
         let frame = group(&geometry, l.t("Панель", "Panel", "Leiste"));
         select!(
             frame,

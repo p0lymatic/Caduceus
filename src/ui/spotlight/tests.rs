@@ -496,3 +496,48 @@ impl SpotlightWindow {
         style.set_color_scheme(adw::ColorScheme::ForceLight);
     }
 }
+
+#[test]
+#[ignore = "requires a private GTK display"]
+fn spotlight_launch_placement_workflow() {
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .application_id("poly.caduceus.placement")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let mut cfg = Config::default();
+    cfg.appearance.animations_enabled = false;
+    cfg.spotlight.hide_on_focus_lost = false;
+    crate::load_css(&cfg.appearance);
+    let st = Rc::new(RefCell::new(AppState::new(cfg)));
+    let (tx, _) = async_channel::unbounded();
+    let sp = SpotlightWindow::new(&app, st.clone(), tx);
+    glib::MainContext::default().block_on(async {
+        sp.present();
+        settle().await;
+        let height = sp.window.height();
+        let card = sp.inner.card.height();
+        let width = sp.window.width();
+        assert!(height > card && card > 0);
+        for rise in [90, 160, 0, 60, 0] {
+            sp.dismiss();
+            settle().await;
+            st.borrow_mut().config.spotlight.launch_rise = rise;
+            sp.present();
+            settle().await;
+            let panel = sp.window.child().unwrap();
+            assert_eq!(sp.inner.card.height(), card);
+            assert_eq!(sp.window.width(), width);
+            assert_eq!(panel.height(), height);
+            assert!(
+                (sp.window.height() - height - 2 * rise).abs() <= 2,
+                "rise={rise} initial={height} window={} panel={}",
+                sp.window.height(),
+                panel.height()
+            );
+            assert!(sp.inner.entry.has_focus() || sp.inner.entry.focus_child().is_some());
+        }
+        sp.window.destroy();
+    });
+}

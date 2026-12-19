@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub const MAX_RISE: i32 = 320;
 pub const BUILTINS: &[&str] = &[
     "minimal", "compact", "paper", "terminal", "capsule", "glass", "classic",
 ];
@@ -21,6 +22,8 @@ pub const ALIGNMENT: &[&str] = &["top", "bottom"];
 pub struct SpotlightConfig {
     pub width: i32,
     pub max_height: i32,
+    /// Logical pixels above the usual position, shared by every design.
+    pub launch_rise: i32,
     pub hide_on_focus_lost: bool,
     pub preset: String,
     pub variants: BTreeMap<String, Look>,
@@ -33,6 +36,7 @@ impl Default for SpotlightConfig {
         Self {
             width: 760,
             max_height: 620,
+            launch_rise: 0,
             hide_on_focus_lost: true,
             preset: "minimal".into(),
             variants: Default::default(),
@@ -320,6 +324,7 @@ impl SpotlightConfig {
     pub fn normalize(&mut self) {
         self.width = self.width.clamp(420, 1600);
         self.max_height = self.max_height.clamp(350, 1400);
+        self.launch_rise = self.launch_rise.clamp(0, MAX_RISE);
         self.variants.retain(|id, profile| {
             profile.normalize();
             BUILTINS.contains(&id.as_str()) || (id.starts_with("user-") && !profile.name.is_empty())
@@ -399,6 +404,8 @@ mod tests {
         assert_eq!(s.preset, "minimal");
         assert_eq!(s.width, 940);
         assert!(!s.hide_on_focus_lost);
+        assert_eq!(s.launch_rise, 0);
+        s.launch_rise = 125;
         for id in BUILTINS {
             s.preset = (*id).into();
             let original = s.look();

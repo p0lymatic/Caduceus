@@ -4,6 +4,7 @@ mod design;
 mod editor;
 use crate::config::spotlight::{Look, SpotlightConfig, BUILTINS};
 mod motion;
+mod placement;
 use crate::i18n::{resolve_lang, tr};
 use crate::state::{
     AgentStatus, AppState, Attachment, CaptureTarget, ChatMessage, ConnectionStatus, MessageRole,
@@ -21,6 +22,15 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+pub(super) fn launch_rise_row(l: crate::i18n::ResolvedLang, rise: i32) -> adw::SpinRow {
+    use libadwaita::prelude::*;
+    let row = adw::SpinRow::with_range(0., crate::config::spotlight::MAX_RISE as f64, 10.);
+    row.set_title(tr(l, "spotlight_rise"));
+    row.set_subtitle(tr(l, "spotlight_rise_hint"));
+    row.set_value(rise as f64);
+    row
+}
 
 #[derive(Clone)]
 pub struct SpotlightWindow {
@@ -200,6 +210,7 @@ impl SpotlightWindow {
 
         outer.append(&card);
         window.set_child(Some(&outer));
+        placement::bind(&window, &outer);
 
         let inner = Rc::new(SpotlightInner {
             stream: Default::default(),
@@ -434,6 +445,11 @@ impl SpotlightWindow {
         self.sync_preferences();
         self.refresh_connection();
         self.refresh_response();
+        {
+            let st = self.inner.state.borrow();
+            let cfg = &st.config.spotlight;
+            placement::prepare(&self.window, cfg.launch_rise, cfg.width);
+        }
         self.window.present();
         self.inner.entry.grab_focus_without_selecting();
         if self.motion() {

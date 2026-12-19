@@ -144,6 +144,8 @@ fn open_preferences_inner(
     spot_w_row.set_value(cfg.spotlight.width as f64);
     spot_group.add(&hide_focus_row);
     spot_group.add(&spot_w_row);
+    let spot_rise_row = super::spotlight::launch_rise_row(lang, cfg.spotlight.launch_rise);
+    spot_group.add(&spot_rise_row);
     conn_page.add(&spot_group);
 
     let ov_group = adw::PreferencesGroup::builder()
@@ -365,6 +367,7 @@ fn open_preferences_inner(
         let hide_shot_row = hide_shot_row.clone();
         let hide_focus_row = hide_focus_row.clone();
         let spot_w_row = spot_w_row.clone();
+        let spot_rise_row = spot_rise_row.clone();
         let mcp_bind_row = mcp_bind_row.clone();
         let mcp_token_row = mcp_token_row.clone();
         let top_off_row = top_off_row.clone();
@@ -418,6 +421,7 @@ fn open_preferences_inner(
                 st.config.screenshot.hide_window_during_capture = hide_shot_row.is_active();
                 st.config.spotlight.hide_on_focus_lost = hide_focus_row.is_active();
                 st.config.spotlight.width = spot_w_row.value().round() as i32;
+                st.config.spotlight.launch_rise = spot_rise_row.value().round() as i32;
                 st.config.overlay.mcp_bind = mcp_bind_row.text().trim().to_string();
                 st.config.overlay.mcp_auth_token = mcp_token_row.text().trim().to_string();
                 st.config.overlay.top_bar_offset_px = top_off_row.value().round() as i32;
@@ -533,6 +537,7 @@ fn open_preferences_inner(
     wire_change!(hide_shot_row, connect_active_notify);
     wire_change!(hide_focus_row, connect_active_notify);
     wire_change!(spot_w_row, connect_value_notify);
+    wire_change!(spot_rise_row, connect_value_notify);
     wire_change!(mcp_bind_row, connect_changed);
     wire_change!(mcp_token_row, connect_changed);
     wire_change!(top_off_row, connect_value_notify);
