@@ -1,43 +1,25 @@
 name: CI
 
 on:
+  push:
+    branches: [bleedingedge]
   pull_request:
+    branches: [master]
   workflow_dispatch:
 
 jobs:
-  check:
-    name: Format, lint, test
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy, llvm-tools-preview
-
-      - name: Cache cargo registry and build
-        uses: Swatinem/rust-cache@v2
-
-      - name: Check formatting
-        run: cargo fmt --check
-
-      - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-      - name: Unit and private Wayland tests with LLVM coverage
-        env:
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_TEST_DEBUG: "1"
-        run: bash scripts/coverage.sh
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: caduceus-coverage
-          path: target/coverage-report/
-          if-no-files-found: error
+  build:
+    if: github.event.deleted != true
+    # The called workflow reduces this to read-only except for publishing.
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        # A push can contain several commits. PRs test the proposed merge;
+        # manual runs build the exact revision selected at dispatch time.
+        revision: ${{ github.event.commits[0].id && github.event.commits.*.id || fromJSON(format('["{0}"]', github.sha)) }}
+    uses: ./.github/workflows/packages.yml
+    with:
+      revision: ${{ matrix.revision }}
