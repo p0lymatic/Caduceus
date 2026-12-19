@@ -341,9 +341,15 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 order: FrameOrder { epoch, seq },
             })
         }
-        "gateway.ready" if params.get("session_id").is_none() => Some(GatewayEvent::GatewayReady {
-            canonical: payload["session_authority"] == true,
-        }),
+        "gateway.ready"
+            if ["session_id", "profile", "profile_name", "profile_id"]
+                .iter()
+                .all(|key| params.get(key).is_none() && payload.get(key).is_none()) =>
+        {
+            Some(GatewayEvent::GatewayReady {
+                canonical: payload["session_authority"] == true,
+            })
+        }
         "message.start" if !sid.is_empty() && (payload.is_null() || payload.is_object()) => {
             let turn = stamp()?;
             let id = format!(
