@@ -125,11 +125,6 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::En => "How can I help?",
             ResolvedLang::De => "Wie kann ich helfen?",
         },
-        "empty_subtitle" => match lang {
-            ResolvedLang::Ru => "Напишите сообщение в поле ниже",
-            ResolvedLang::En => "Type a message below",
-            ResolvedLang::De => "Schreiben Sie unten eine Nachricht",
-        },
         "search" => match lang {
             ResolvedLang::Ru => "Поиск",
             ResolvedLang::En => "Search",
@@ -260,10 +255,65 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::En => "Overlay MCP token",
             ResolvedLang::De => "Overlay-MCP-Token",
         },
+        "update_available" => match lang {
+            ResolvedLang::Ru => "Доступно обновление",
+            ResolvedLang::En => "Update available",
+            ResolvedLang::De => "Update verfügbar",
+        },
+        "update_now" => match lang {
+            ResolvedLang::Ru => "Обновить",
+            ResolvedLang::En => "Update",
+            ResolvedLang::De => "Aktualisieren",
+        },
+        "update_open" => match lang {
+            ResolvedLang::Ru => "Открыть страницу",
+            ResolvedLang::En => "Open release page",
+            ResolvedLang::De => "Release-Seite öffnen",
+        },
+        "update_later" => match lang {
+            ResolvedLang::Ru => "Позже",
+            ResolvedLang::En => "Later",
+            ResolvedLang::De => "Später",
+        },
+        "update_check" => match lang {
+            ResolvedLang::Ru => "Проверить обновления",
+            ResolvedLang::En => "Check for updates",
+            ResolvedLang::De => "Nach Updates suchen",
+        },
+        "update_current" => match lang {
+            ResolvedLang::Ru => "Установлена последняя версия",
+            ResolvedLang::En => "You have the latest version",
+            ResolvedLang::De => "Die aktuelle Version ist installiert",
+        },
+        "update_failed" => match lang {
+            ResolvedLang::Ru => "Не удалось проверить обновления",
+            ResolvedLang::En => "Could not check for updates",
+            ResolvedLang::De => "Update-Prüfung fehlgeschlagen",
+        },
+        "update_installed" => match lang {
+            ResolvedLang::Ru => "Обновление установлено. Перезапустите Caduceus.",
+            ResolvedLang::En => "Update installed. Restart Caduceus.",
+            ResolvedLang::De => "Update installiert. Caduceus neu starten.",
+        },
+        "updates" => match lang {
+            ResolvedLang::Ru => "Обновления",
+            ResolvedLang::En => "Updates",
+            ResolvedLang::De => "Updates",
+        },
         "panels" => match lang {
             ResolvedLang::Ru => "Панели",
             ResolvedLang::En => "Panels",
             ResolvedLang::De => "Panels",
+        },
+        "image_loading" => match lang {
+            ResolvedLang::Ru => "Загрузка изображения…",
+            ResolvedLang::En => "Loading image…",
+            ResolvedLang::De => "Bild wird geladen…",
+        },
+        "image_open" => match lang {
+            ResolvedLang::Ru => "Открыть изображение",
+            ResolvedLang::En => "Open image",
+            ResolvedLang::De => "Bild öffnen",
         },
         "panel_background" => match lang {
             ResolvedLang::Ru => "Фон панели",
@@ -284,11 +334,6 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::Ru => "Сбросить цвет панели",
             ResolvedLang::En => "Reset panel color",
             ResolvedLang::De => "Panelfarbe zurücksetzen",
-        },
-        "composer_two_row" => match lang {
-            ResolvedLang::Ru => "Двухстрочная панель ввода",
-            ResolvedLang::En => "Two-row composer",
-            ResolvedLang::De => "Zweizeiliges Eingabefeld",
         },
         "composer_show_model" => match lang {
             ResolvedLang::Ru => "Выбор модели в панели",
@@ -1374,7 +1419,6 @@ mod tests {
             "new_session",
             "new_chat",
             "empty_title",
-            "empty_subtitle",
             "search",
             "skills",
             "tools",
@@ -1386,7 +1430,6 @@ mod tests {
             "priority_inference",
             "overlay_mcp_bind",
             "overlay_mcp_token",
-            "composer_two_row",
             "start_working",
             "connected",
             "reconnect",

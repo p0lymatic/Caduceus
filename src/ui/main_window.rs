@@ -52,7 +52,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -228,6 +228,11 @@ struct MainWindowInner {
     add_menu_btn: gtk4::Button,
     connection_banner: gtk4::Revealer,
     connection_banner_lbl: gtk4::Label,
+    update_banner: gtk4::Revealer,
+    update_label: gtk4::Label,
+    update_btn: gtk4::Button,
+    latest_release: RefCell<Option<crate::updates::Release>>,
+    update_busy: Cell<bool>,
     chat_title_lbl: gtk4::Label,
     agent_activity_box: gtk4::Box,
     agent_spinner: gtk4::Spinner,
@@ -596,6 +601,42 @@ impl MainWindow {
             .reveal_child(false)
             .child(&banner_box)
             .build();
+
+        let update_label = gtk4::Label::builder()
+            .label(tr(lang, "update_available"))
+            .xalign(0.0)
+            .hexpand(true)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .build();
+        let update_btn = gtk4::Button::builder()
+            .label(tr(lang, "update_now"))
+            .valign(gtk4::Align::Center)
+            .css_classes(["flat", "banner-action"])
+            .build();
+        let update_dismiss = gtk4::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text(tr(lang, "update_later"))
+            .valign(gtk4::Align::Center)
+            .css_classes(["flat", "circular"])
+            .build();
+        let update_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(10)
+            .css_classes(["connection-banner", "update-banner"])
+            .build();
+        update_box.append(&gtk4::Image::from_icon_name(
+            "software-update-available-symbolic",
+        ));
+        update_box.append(&update_label);
+        update_box.append(&update_btn);
+        update_box.append(&update_dismiss);
+        let update_banner = gtk4::Revealer::builder()
+            .transition_type(gtk4::RevealerTransitionType::SlideDown)
+            .transition_duration(200)
+            .reveal_child(false)
+            .child(&update_box)
+            .build();
+        content_vbox.append(&update_banner);
         content_vbox.append(&connection_banner);
         let opening_banner = adw::Banner::builder()
             .use_markup(false)
@@ -977,6 +1018,11 @@ impl MainWindow {
             add_menu_btn: add_menu_btn.clone(),
             connection_banner,
             connection_banner_lbl,
+            update_banner,
+            update_label,
+            update_btn: update_btn.clone(),
+            latest_release: RefCell::new(None),
+            update_busy: Cell::new(false),
             chat_title_lbl,
             agent_activity_box,
             agent_spinner,
@@ -1250,6 +1296,13 @@ impl MainWindow {
             }
         });
 
+        let mw_update = mw.clone();
+        update_btn.connect_clicked(move |_| mw_update.install_update());
+        let mw_dismiss = mw.clone();
+        update_dismiss.connect_clicked(move |_| {
+            mw_dismiss.inner.update_banner.set_reveal_child(false);
+        });
+
         let mw_banner = mw.clone();
         banner_btn.connect_clicked(move |_| {
             let cfg = mw_banner.inner.state.borrow().config.clone();
@@ -1365,6 +1418,8 @@ impl MainWindow {
 
         mw.refresh_appearance();
         mw.refresh_chat();
+        let mw_updates = mw.clone();
+        glib::timeout_add_seconds_local_once(6, move || mw_updates.check_updates(false));
         mw
     }
 
@@ -2865,6 +2920,97 @@ impl MainWindow {
         search.grab_focus();
     }
 
+    /// Checks the public release feed without blocking the GTK main loop.
+    pub fn check_updates(&self, manual: bool) {
+        if self.inner.update_busy.replace(true) {
+            return;
+        }
+        let (tx, rx) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(crate::updates::check(crate::version::VERSION));
+        });
+        let mw = self.clone();
+        glib::spawn_future_local(async move {
+            let result = rx.recv().await.unwrap_or_else(|_| Err("cancelled".into()));
+            mw.finish_update_check(result, manual);
+        });
+    }
+
+    fn finish_update_check(
+        &self,
+        result: Result<Option<crate::updates::Release>, String>,
+        manual: bool,
+    ) {
+        self.inner.update_busy.set(false);
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        match result {
+            Ok(Some(release)) => {
+                self.inner.update_label.set_label(&format!(
+                    "{} · {}",
+                    tr(lang, "update_available"),
+                    release.version
+                ));
+                *self.inner.latest_release.borrow_mut() = Some(release);
+                self.inner.update_banner.set_reveal_child(true);
+            }
+            Ok(None) if manual => self.show_backend_notice(tr(lang, "update_current")),
+            Ok(None) => {}
+            Err(err) if manual => {
+                tracing::warn!("Update check failed: {err}");
+                self.show_backend_notice(tr(lang, "update_failed"));
+            }
+            Err(err) => tracing::warn!("Update check failed: {err}"),
+        }
+    }
+
+    fn open_release_page(&self, url: &str) {
+        let launcher = gtk4::UriLauncher::new(url);
+        launcher.launch(Some(&self.window), None::<&gio::Cancellable>, |_| {});
+    }
+
+    fn install_update(&self) {
+        let Some(release) = self.inner.latest_release.borrow().clone() else {
+            return;
+        };
+        let target = crate::updates::installable();
+        let (Some(binary), Some(target)) = (release.binary.clone(), target) else {
+            self.open_release_page(&release.page);
+            return;
+        };
+        if self.inner.update_busy.replace(true) {
+            return;
+        }
+        self.inner.update_btn.set_sensitive(false);
+        let (tx, rx) = async_channel::bounded(1);
+        let download_target = target.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send_blocking(crate::updates::download(&binary, &download_target));
+        });
+        let mw = self.clone();
+        glib::spawn_future_local(async move {
+            let result = rx.recv().await.unwrap_or_else(|_| Err("cancelled".into()));
+            mw.inner.update_busy.set(false);
+            mw.inner.update_btn.set_sensitive(true);
+            let lang = resolve_lang(&mw.inner.state.borrow().config.language);
+            match result {
+                Ok(staged) => match crate::updates::swap(&staged, &target) {
+                    Ok(()) => {
+                        mw.inner.update_banner.set_reveal_child(false);
+                        mw.show_backend_notice(tr(lang, "update_installed"));
+                    }
+                    Err(err) => {
+                        tracing::warn!("Update swap failed: {err}");
+                        mw.open_release_page(&release.page);
+                    }
+                },
+                Err(err) => {
+                    tracing::warn!("Update download failed: {err}");
+                    mw.open_release_page(&release.page);
+                }
+            }
+        });
+    }
+
     pub fn refresh_usage(&self) {
         let st = self.inner.state.borrow();
         let lang = resolve_lang(&st.config.language);
@@ -3428,14 +3574,6 @@ impl MainWindow {
                 &gtk4::Label::builder()
                     .label(tr(lang, "empty_title"))
                     .css_classes(["empty-state-title"])
-                    .build(),
-            );
-            empty.append(
-                &gtk4::Label::builder()
-                    .label(tr(lang, "empty_subtitle"))
-                    .wrap(true)
-                    .justify(gtk4::Justification::Center)
-                    .css_classes(["dim-label", "empty-state-subtitle"])
                     .build(),
             );
             container.append(&empty);

@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build the beta binary
+    runs-on: ubuntu-24.04
+    env:
+      CADUCEUS_CHANNEL: beta
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev pkg-config
+
+      - name: Build application
+        run: cargo build --release --locked
+
+      - name: Stage the self-update asset
+        run: |
+          mkdir -p dist
+          cp target/release/caduceus dist/caduceus-linux-x86_64
+          chmod 755 dist/caduceus-linux-x86_64
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/caduceus-linux-x86_64
+          generate_release_notes: true

@@ -375,10 +375,6 @@ fn open_preferences_inner(
     let comp_group = adw::PreferencesGroup::builder()
         .title(tr(lang, "composer"))
         .build();
-    let comp_two_row = adw::SwitchRow::builder()
-        .title(tr(lang, "composer_two_row"))
-        .active(cfg.appearance.composer_two_row)
-        .build();
     let comp_model_row = adw::SwitchRow::builder()
         .title(tr(lang, "composer_show_model"))
         .active(cfg.appearance.composer_show_model)
@@ -394,12 +390,99 @@ fn open_preferences_inner(
     let comp_max_h_row = adw::SpinRow::with_range(80.0, 360.0, 20.0);
     comp_max_h_row.set_title(tr(lang, "composer_max_height"));
     comp_max_h_row.set_value(cfg.appearance.composer_max_height as f64);
-    comp_group.add(&comp_two_row);
     comp_group.add(&comp_model_row);
     comp_group.add(&comp_timer_row);
     comp_group.add(&comp_ctx_row);
     comp_group.add(&comp_max_h_row);
     app_page.add(&comp_group);
+
+    let update_group = adw::PreferencesGroup::builder()
+        .title(tr(lang, "updates"))
+        .build();
+    let version_row = adw::ActionRow::builder()
+        .title(crate::version::title())
+        .subtitle(format!("v{}", crate::version::VERSION))
+        .build();
+    let check_updates = gtk4::Button::builder()
+        .label(tr(lang, "update_check"))
+        .valign(gtk4::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    version_row.add_suffix(&check_updates);
+    update_group.add(&version_row);
+    app_page.add(&update_group);
+
+    {
+        let win = win.downgrade();
+        check_updates.connect_clicked(move |button| {
+            button.set_sensitive(false);
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(crate::updates::check(crate::version::VERSION));
+            });
+            let win = win.clone();
+            let button = button.clone();
+            gtk4::glib::spawn_future_local(async move {
+                let result = rx.recv().await.unwrap_or_else(|_| Err("cancelled".into()));
+                button.set_sensitive(true);
+                let Some(win) = win.upgrade() else {
+                    return;
+                };
+                match result {
+                    Ok(Some(release)) => {
+                        let dialog = adw::AlertDialog::new(
+                            Some(tr(lang, "update_available")),
+                            Some(&format!(
+                                "{}\n\n{}",
+                                release.version,
+                                release
+                                    .notes
+                                    .lines()
+                                    .take(12)
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            )),
+                        );
+                        dialog.add_response("later", tr(lang, "update_later"));
+                        dialog.add_response("open", tr(lang, "update_open"));
+                        dialog.set_default_response(Some("open"));
+                        dialog.set_close_response("later");
+                        dialog.set_response_appearance("open", adw::ResponseAppearance::Suggested);
+                        let page = release.page.clone();
+                        let win_next = win.clone();
+                        dialog.connect_response(None, move |_, response| {
+                            if response == "open" {
+                                let launcher = gtk4::UriLauncher::new(&page);
+                                launcher.launch(
+                                    Some(&win_next),
+                                    None::<&gtk4::gio::Cancellable>,
+                                    |_| {},
+                                );
+                            }
+                        });
+                        dialog.present(Some(&win));
+                    }
+                    Ok(None) => {
+                        let dialog = adw::AlertDialog::new(
+                            Some(tr(lang, "updates")),
+                            Some(tr(lang, "update_current")),
+                        );
+                        dialog.add_response("close", "OK");
+                        dialog.present(Some(&win));
+                    }
+                    Err(err) => {
+                        tracing::warn!("Update check failed: {err}");
+                        let dialog = adw::AlertDialog::new(
+                            Some(tr(lang, "updates")),
+                            Some(tr(lang, "update_failed")),
+                        );
+                        dialog.add_response("close", "OK");
+                        dialog.present(Some(&win));
+                    }
+                }
+            });
+        });
+    }
 
     // ── Page 3: Hermes ───────────────────────────────────────────────────────
     let (hermes_page, sync_hermes) = hermes::page(&state, &ui_tx, lang);
@@ -451,7 +534,6 @@ fn open_preferences_inner(
         let anim_row = anim_row.clone();
         let lang_row = lang_row.clone();
         let ui_style_row = ui_style_row.clone();
-        let comp_two_row = comp_two_row.clone();
         let comp_model_row = comp_model_row.clone();
         let comp_timer_row = comp_timer_row.clone();
         let comp_ctx_row = comp_ctx_row.clone();
@@ -536,7 +618,6 @@ fn open_preferences_inner(
                     .get(lang_row.selected() as usize)
                     .unwrap_or(&"auto")
                     .to_string();
-                st.config.appearance.composer_two_row = comp_two_row.is_active();
                 st.config.appearance.composer_show_model = comp_model_row.is_active();
                 st.config.appearance.composer_show_timer = comp_timer_row.is_active();
                 st.config.appearance.composer_show_context = comp_ctx_row.is_active();
@@ -635,7 +716,6 @@ fn open_preferences_inner(
     wire_change!(anim_row, connect_active_notify);
     wire_change!(lang_row, connect_selected_notify);
     wire_change!(ui_style_row, connect_selected_notify);
-    wire_change!(comp_two_row, connect_active_notify);
     wire_change!(comp_model_row, connect_active_notify);
     wire_change!(comp_timer_row, connect_active_notify);
     wire_change!(comp_ctx_row, connect_active_notify);

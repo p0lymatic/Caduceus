@@ -9,6 +9,7 @@ pub mod screenshot;
 pub mod state;
 mod transcript;
 pub mod ui;
+pub mod updates;
 pub mod version;
 pub mod ws;
 
@@ -125,6 +126,16 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
     margin-right: 10px;
 }}
 
+.markdown-image {{
+    margin: 6px 0;
+}}
+.markdown-image picture {{
+    border-radius: 10px;
+}}
+.markdown-image button {{
+    padding: 0;
+}}
+
 .code-block {{
     background-color: alpha(@view_bg_color, 0.72);
     border: 1px solid @borders;
@@ -229,6 +240,11 @@ const BASE_CSS: &str = r#"
 .connection-detail {
     font-size: 0.78em;
     opacity: 0.72;
+}
+
+.update-banner {
+    background-color: alpha(@accent_bg_color, 0.10);
+    border-color: alpha(@accent_color, 0.38);
 }
 
 .connection-banner {

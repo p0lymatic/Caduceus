@@ -13,6 +13,7 @@ pub enum MdBlock {
     RichText(String),
     Code { lang: String, code: String },
     Table(Table),
+    Image { url: String, alt: String },
 }
 
 pub fn escape_pango(input: &str) -> String {
@@ -56,6 +57,7 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
     let mut code_buf = String::new();
     let mut list_stack: Vec<Option<u64>> = Vec::new();
     let mut link_url: Option<String> = None;
+    let mut image: Option<(String, String)> = None;
 
     let mut quote_depth = 0usize;
     let mut tables = table::Budget::default();
@@ -119,6 +121,10 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
                     link_url = Some(dest_url.to_string());
                     markup.push_str(&format!("<a href=\"{}\">", escape_attr(&dest_url)));
                 }
+                Tag::Image { dest_url, .. } => {
+                    flush_markup(&mut markup, &mut blocks, quote_depth, false);
+                    image = Some((dest_url.to_string(), String::new()));
+                }
                 _ => {}
             },
             Event::End(tag) => match tag {
@@ -159,17 +165,28 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
                 TagEnd::Link if link_url.take().is_some() => {
                     markup.push_str("</a>");
                 }
+                TagEnd::Image => {
+                    if let Some((url, alt)) = image.take() {
+                        if !url.trim().is_empty() {
+                            blocks.push(MdBlock::Image { url, alt });
+                        }
+                    }
+                }
                 _ => {}
             },
             Event::Text(text) => {
-                if in_code_block {
+                if let Some((_, alt)) = image.as_mut() {
+                    alt.push_str(&text);
+                } else if in_code_block {
                     code_buf.push_str(&text);
                 } else {
                     markup.push_str(&escape_pango(&text));
                 }
             }
             Event::Code(code) => {
-                if in_code_block {
+                if let Some((_, alt)) = image.as_mut() {
+                    alt.push_str(&code);
+                } else if in_code_block {
                     code_buf.push_str(&code);
                 } else {
                     markup.push_str("<tt>");
@@ -286,6 +303,7 @@ pub(crate) fn render_markdown_with_code(
     for block in blocks {
         match block {
             MdBlock::Table(table) => container.append(&table.widget(ui_lang)),
+            MdBlock::Image { url, alt } => container.append(&image_widget(&url, &alt, ui_lang)),
             MdBlock::RichText(pango) => {
                 let lbl = gtk4::Label::builder()
                     .wrap(true)
@@ -382,6 +400,21 @@ mod tests {
     }
 
     #[test]
+    fn markdown_images_become_image_blocks_with_alt_text() {
+        assert_eq!(
+            parse_markdown_blocks("Before\n\n![A chart](https://example.test/chart.png)\n\nAfter"),
+            [
+                MdBlock::RichText("Before".into()),
+                MdBlock::Image {
+                    url: "https://example.test/chart.png".into(),
+                    alt: "A chart".into()
+                },
+                MdBlock::RichText("After".into())
+            ]
+        );
+    }
+
+    #[test]
     fn streaming_fence_keeps_code_when_closed() {
         let open = concat!(
             "Код ниже.\n\n",
@@ -471,4 +504,147 @@ mod tests {
             _ => panic!("expected list"),
         }
     }
+}
+
+thread_local! {
+    static IMAGE_CACHE: std::cell::RefCell<std::collections::HashMap<String, gtk4::gdk::Texture>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+const IMAGE_MAX: u32 = 720;
+
+fn decode_image(bytes: &[u8]) -> Option<gtk4::gdk::Texture> {
+    let bytes = match image::load_from_memory(bytes) {
+        Ok(image) if image.width() > IMAGE_MAX || image.height() > IMAGE_MAX => {
+            let thumb = image.thumbnail(IMAGE_MAX, IMAGE_MAX);
+            let mut png = std::io::Cursor::new(Vec::new());
+            thumb.write_to(&mut png, image::ImageFormat::Png).ok()?;
+            png.into_inner()
+        }
+        _ => bytes.to_vec(),
+    };
+    gtk4::gdk::Texture::from_bytes(&gtk4::glib::Bytes::from(&bytes)).ok()
+}
+
+fn local_image(url: &str) -> Option<Vec<u8>> {
+    if let Some(rest) = url.strip_prefix("data:") {
+        use base64::Engine as _;
+        let (_, payload) = rest.split_once(',')?;
+        return base64::engine::general_purpose::STANDARD
+            .decode(payload.trim())
+            .ok();
+    }
+    if url.starts_with("file://") {
+        let (bytes, _) = gtk4::gio::File::for_uri(url)
+            .load_contents(None::<&gtk4::gio::Cancellable>)
+            .ok()?;
+        return Some(bytes.to_vec());
+    }
+    None
+}
+
+fn fetch_image(url: &str) -> Result<Vec<u8>, String> {
+    if let Some(bytes) = local_image(url) {
+        return Ok(bytes);
+    }
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("unsupported image address".into());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(format!("Caduceus/{}", crate::version::VERSION))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client.get(url).send().map_err(|e| e.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("Image returned {}", response.status()));
+    }
+    let bytes = response.bytes().map_err(|e| e.to_string())?;
+    if bytes.len() > 32 * 1024 * 1024 {
+        return Err("Image is too large".into());
+    }
+    Ok(bytes.to_vec())
+}
+
+fn show_texture(holder: &gtk4::Box, texture: &gtk4::gdk::Texture, alt: &str) {
+    while let Some(child) = holder.first_child() {
+        holder.remove(&child);
+    }
+    let picture = gtk4::Picture::for_paintable(texture);
+    picture.set_content_fit(gtk4::ContentFit::Contain);
+    picture.set_can_shrink(true);
+    picture.set_halign(gtk4::Align::Fill);
+    if !alt.is_empty() {
+        picture.set_tooltip_text(Some(alt));
+    }
+    holder.append(&picture);
+}
+
+fn image_failed(holder: &gtk4::Box, url: &str, lang: ResolvedLang) {
+    while let Some(child) = holder.first_child() {
+        holder.remove(&child);
+    }
+    let link = gtk4::LinkButton::with_label(url, tr(lang, "image_open"));
+    link.set_halign(gtk4::Align::Start);
+    link.set_tooltip_text(Some(url));
+    holder.append(&link);
+}
+
+fn image_widget(url: &str, alt: &str, lang: ResolvedLang) -> gtk4::Widget {
+    let holder = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .halign(gtk4::Align::Fill)
+        .css_classes(["markdown-image"])
+        .build();
+    if let Some(texture) = IMAGE_CACHE.with(|c| c.borrow().get(url).cloned()) {
+        show_texture(&holder, &texture, alt);
+        return holder.upcast();
+    }
+    if let Some(bytes) = local_image(url) {
+        if let Some(texture) = decode_image(&bytes) {
+            IMAGE_CACHE.with(|c| c.borrow_mut().insert(url.to_string(), texture.clone()));
+            show_texture(&holder, &texture, alt);
+            return holder.upcast();
+        }
+        image_failed(&holder, url, lang);
+        return holder.upcast();
+    }
+
+    let loading = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+    loading.append(&gtk4::Spinner::new());
+    loading.append(
+        &gtk4::Label::builder()
+            .label(tr(lang, "image_loading"))
+            .css_classes(["dim-label"])
+            .build(),
+    );
+    holder.append(&loading);
+
+    let weak = holder.downgrade();
+    let url_owned = url.to_string();
+    let url_key = url.to_string();
+    let alt = alt.to_string();
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = tx.send_blocking(fetch_image(&url_owned));
+    });
+    gtk4::glib::spawn_future_local(async move {
+        let result = rx.recv().await.unwrap_or_else(|_| Err("cancelled".into()));
+        let Some(holder) = weak.upgrade() else {
+            return;
+        };
+        match result.and_then(|bytes| {
+            decode_image(&bytes).ok_or_else(|| "Unsupported image format".to_string())
+        }) {
+            Ok(texture) => {
+                IMAGE_CACHE.with(|c| c.borrow_mut().insert(url_key, texture.clone()));
+                show_texture(&holder, &texture, &alt);
+            }
+            Err(err) => {
+                tracing::warn!("Chat image failed: {err}");
+                image_failed(&holder, &url_key, lang);
+            }
+        }
+    });
+    holder.upcast()
 }
