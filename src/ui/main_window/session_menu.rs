@@ -175,6 +175,12 @@ impl MainWindow {
                 one.map(|c| c.live_id.clone())
             }
         };
+        let switches_cached = cached
+            .as_ref()
+            .is_some_and(|id| self.active_id().as_ref() != Some(id));
+        if switches_cached {
+            self.remember_cached_reading();
+        }
         if scoped.is_none() {
             self.return_to_chat();
         }
@@ -184,6 +190,9 @@ impl MainWindow {
             }
             self.cancel_opening();
             self.state().borrow_mut().main_session_id = Some(lid);
+            if switches_cached {
+                self.prepare_cached_reading();
+            }
             self.refresh_chat();
             self.refresh_model_selector();
             true

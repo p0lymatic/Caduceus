@@ -511,3 +511,363 @@ impl MainWindow {
         self.retranslate();
     }
 }
+
+async fn cached_visit_flow(app: &adw::Application, style: &str, locale: &str, width: i32) {
+    use crate::{
+        config::Config,
+        desktop_api::Api,
+        state::{SavedIdentity, SessionSummary},
+    };
+    const A: &str = "cached-synthetic-a";
+    const B: &str = "cached-synthetic-b";
+    const DRAFT: &str = "Unsent only: черновик 🦊";
+    let kept = format!("{A}-row-7");
+    let other = format!("{B}-row-4");
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // Only the route/proof is in process. There is deliberately no real
+    // gateway, and this receiver records any unexpected RPC.
+    let link = |port: u32, config: &Config| {
+        let _entered = runtime.enter();
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        let api = Api::new(
+            &format!("ws://127.0.0.1:{port}/api/ws"),
+            false,
+            None,
+            "default",
+            tx,
+        )
+        .unwrap()
+        .pin_first_route(config);
+        (api, rx)
+    };
+    let mut config = Config {
+        onboarding_completed: true,
+        language: locale.into(),
+        ..Default::default()
+    };
+    config.appearance.ui_style = style.into();
+    let (api, mut socket) = link(39501, &config);
+    let stamp = |session: &mut SessionState, api: &Api, config: &Config| {
+        session.saved_identity = api.saved_history_owner().map(|owner| SavedIdentity {
+            instance: config.hermes.active_instance_id.clone(),
+            owner,
+        });
+        session.model_connection = Some(api.model_connection_proof());
+    };
+    let mut st = AppState::new(config);
+    st.connection = ConnectionStatus::Connected;
+    st.desktop_api = Some(api.clone());
+    st.main_session_id = Some(A.into());
+    for id in [A, B] {
+        let mut session = chat(id, 28, id == A);
+        stamp(&mut session, &api, &st.config);
+        st.live_sessions.insert(id.into(), session);
+        st.sessions.push(SessionSummary {
+            stored_id: id.into(),
+            title: id.into(),
+            message_count: 28,
+            ..Default::default()
+        });
+    }
+    let (tx, rx) = async_channel::unbounded();
+    let mw = MainWindow::new(app, Rc::new(RefCell::new(st)), tx);
+    mw.inner.shell.set_show_sidebar(false);
+    mw.inner.chat_split.set_show_sidebar(false);
+    mw.window.set_default_size(width, 673);
+    mw.present();
+    mw.refresh_sessions();
+
+    let s = &mw.inner.latest_scroll;
+    let adjust = mw.inner.messages_scroll.vadjustment();
+    let end = || Geometry::read(&adjust).is_some_and(|g| g.gap() <= END_EPS && g.end() > 200.);
+    let row_top = |id: &str| {
+        let rows = s.mounted.borrow();
+        rows.unique(id)
+            .and_then(|at| rows.bounds(at, &mw.inner.messages_clamp, &mw.inner.messages_box))
+            .map(|(top, _)| top)
+    };
+    let at = |id: &str, inset: f64| {
+        row_top(id).is_some_and(|top| (adjust.value() - top - inset).abs() < 2.)
+    };
+    let open = |id: &str| {
+        if width == 410 {
+            assert!(mw.inner.shell.is_collapsed());
+            mw.inner.shell.set_show_sidebar(true);
+        }
+        let list = &mw.inner.session_list;
+        let row = (0..256)
+            .map_while(|i| list.row_at_index(i))
+            .find(|row| row.has_css_class("session-row") && row.widget_name() == id)
+            .expect("an already loaded cached sidebar row");
+        list.emit_by_name::<()>("row-activated", &[&row]);
+        assert_eq!(mw.active_id().as_deref(), Some(id));
+        if width == 410 {
+            assert!(!mw.inner.shell.shows_sidebar());
+        }
+    };
+    let wheels = mw.inner.messages_scroll.observe_controllers();
+    let wheel = (0..wheels.n_items())
+        .filter_map(|i| wheels.item(i).and_downcast::<gtk4::EventControllerScroll>())
+        .find(|w| w.propagation_phase() == gtk4::PropagationPhase::Capture)
+        .unwrap();
+    let nudge = || assert!(!wheel.emit_by_name::<bool>("scroll", &[&0_f64, &-1_f64]));
+    let read = |id: &str, inset: f64| {
+        nudge();
+        adjust.set_value(row_top(id).unwrap() + inset);
+        assert!(s.manual_read.get() && !s.follow.get());
+    };
+    wait_for("initial latest is physically visible", || {
+        mw.window.width() == width && end()
+    })
+    .await;
+
+    let buf = mw.inner.input_view.buffer();
+    buf.set_text(DRAFT);
+    buf.place_cursor(&buf.iter_at_offset(8));
+    mw.add_attachment(Attachment {
+        id: "local-readable-file".into(),
+        name: "fixture.txt".into(),
+        is_image: false,
+        mime: "text/plain".into(),
+        base64_data: String::new(),
+        raw_bytes: Vec::new(),
+    });
+    read(&kept, 8.);
+    let first_y = adjust.value();
+    if width == 410 {
+        open(B);
+    } else {
+        // The real Quick Switch acceptance keeps its modal visible until
+        // select_history_with returns. It may remember the old viewport,
+        // but the new one can move only after that modal has dismissed.
+        fn list_in(root: &impl IsA<gtk4::Widget>) -> Option<gtk4::ListBox> {
+            let mut child = root.first_child();
+            while let Some(w) = child {
+                if let Ok(list) = w.clone().downcast::<gtk4::ListBox>() {
+                    return Some(list);
+                }
+                if let Some(list) = list_in(&w) {
+                    return Some(list);
+                }
+                child = w.next_sibling();
+            }
+            None
+        }
+        mw.refresh_quick_switch();
+        let lease =
+            crate::desktop_api::sessions::ChatRoute::capture(&api, &mw.state().borrow().config);
+        assert!(lease.is_some());
+        mw.commit_quick_inventory(lease);
+        assert!(mw.open_quick_switch(None));
+        wait_for("the existing Quick Switch modal is on screen", || {
+            mw.window.visible_dialog().is_some_and(|d| d.is_mapped())
+        })
+        .await;
+        let quick = mw.window.visible_dialog().unwrap();
+        let list = list_in(&quick).unwrap();
+        let row = (0..2)
+            .filter_map(|n| list.row_at_index(n))
+            .find(|row| {
+                row.child()
+                    .and_then(|col| col.first_child())
+                    .and_downcast::<gtk4::Label>()
+                    .is_some_and(|label| label.text() == B)
+            })
+            .expect("our second cached chat in the real switcher");
+        list.emit_by_name::<()>("row-activated", &[&row]);
+        drop(quick);
+        wait_for("cached choice dismissed only its Quick Switch", || {
+            mw.window.visible_dialog().is_none()
+        })
+        .await;
+        assert_eq!(mw.active_id().as_deref(), Some(B));
+        settle().await;
+    }
+    wait_for("a first cached selection still follows latest", end).await;
+    adjust.set_value(row_top(&other).unwrap() + 5.); // focus-driven motion, not reader input
+    assert!(!s.manual_read.get());
+    buf.set_text("Different draft for B");
+    open(A);
+    wait_for("same cached row and inset", || at(&kept, 8.)).await;
+    assert!(!s.follow.get() && s.manual_read.get());
+    open(B);
+    wait_for("a passive adjustment did not become a bookmark", end).await;
+    read(&other, 5.);
+    open(A);
+    wait_for(
+        "the first confirmed position survives multiple visits",
+        || at(&kept, 8.),
+    )
+    .await;
+    open(B);
+    wait_for("the second chat keeps its own location", || at(&other, 5.)).await;
+    assert_eq!(
+        buf.text(&buf.start_iter(), &buf.end_iter(), false),
+        "Different draft for B"
+    );
+
+    // While A isn't shown, its anchor moves later in the mounted order
+    // and its former numeric Y no longer leads to the right message.
+    {
+        let mut st = mw.state().borrow_mut();
+        let a = st.live_sessions.get_mut(A).unwrap();
+        a.messages.insert(
+            0,
+            ChatMessage::plain(
+                "inserted synthetic row".into(),
+                MessageRole::Assistant,
+                "This grows earlier rows. ".repeat(100),
+            ),
+        );
+    }
+    open(A);
+    wait_for("same stable row at its new position", || {
+        at(&kept, 8.) && adjust.value() > first_y + 50.
+    })
+    .await;
+    assert_eq!(buf.text(&buf.start_iter(), &buf.end_iter(), false), DRAFT);
+    assert_eq!(buf.cursor_position(), 8);
+    assert_eq!(
+        mw.inner.pending_attachments.borrow()[0].id,
+        "local-readable-file"
+    );
+
+    let old = adjust.upper();
+    mw.state()
+        .borrow_mut()
+        .live_sessions
+        .get_mut(A)
+        .unwrap()
+        .messages
+        .last_mut()
+        .unwrap()
+        .text
+        .push_str(&format!("\n\n{}", "Synthetic streamed text. ".repeat(170)));
+    mw.update_streaming_delta();
+    wait_for(
+        "streaming changes size without moving the visible bookmark",
+        || adjust.upper() > old + 50. && at(&kept, 8.),
+    )
+    .await;
+    let resized = if width == 410 { 550 } else { 970 };
+    mw.window.set_default_size(resized, 680);
+    wait_for("same cached reading location across a resize", || {
+        mw.window.width() == resized && at(&kept, 8.)
+    })
+    .await;
+    mw.window.set_default_size(width, 673);
+    wait_for("initial geometry restored", || {
+        mw.window.width() == width && at(&kept, 8.)
+    })
+    .await;
+
+    // A real captured first wheel action must beat the scheduled restoration,
+    // even if the intermediate cached chat hasn't reached a new GTK allocation.
+    open(B);
+    open(A);
+    assert!(s.bookmarks.borrow().prepared().is_some());
+    nudge();
+    let manual = adjust.lower() + 144.;
+    adjust.set_value(manual);
+    settle().await;
+    assert!((adjust.value() - manual).abs() < 2. && !s.follow.get());
+    assert!(s.bookmarks.borrow().prepared().is_none());
+
+    open(B);
+    wait_for("B's independent location", || at(&other, 5.)).await;
+    open(A);
+    assert!(s.bookmarks.borrow().prepared().is_some());
+    assert!(mw.open_chat_find());
+    assert!(s.bookmarks.borrow().prepared().is_none());
+    settle().await;
+    let found = row_top(&kept).unwrap() + 18.;
+    mw.latest_find_scroll(found);
+    settle().await;
+    assert!(mw.inner.chat_find.active() && (adjust.value() - found).abs() < 2.);
+    assert!(mw.close_focused_chat_find());
+
+    read(&kept, 7.);
+    s.button.emit_clicked(); // too early to lay out; intent belongs only to A.
+    open(B);
+    open(A);
+    wait_for("explicit Jump forgot the old remembered position", end).await;
+    assert!(s.follow.get());
+
+    read(&kept, 9.);
+    open(B);
+    // A missing anchor must fall back to the new end, never to its old Y.
+    mw.state()
+        .borrow_mut()
+        .live_sessions
+        .get_mut(A)
+        .unwrap()
+        .messages
+        .retain(|m| m.id != kept);
+    open(A);
+    wait_for("missing anchor uses normal latest", end).await;
+    assert!(s.bookmarks.borrow().prepared().is_none());
+
+    read(&format!("{A}-row-5"), 8.);
+    open(B);
+    // Replacing the backend proof on an otherwise identical session/profile
+    // cannot inherit the old reading visit.
+    let config = mw.state().borrow().config.clone();
+    let (other_socket_api, mut other_socket) = link(39501, &config);
+    {
+        let mut st = mw.state().borrow_mut();
+        st.desktop_api = Some(other_socket_api.clone());
+        for session in st.live_sessions.values_mut() {
+            stamp(session, &other_socket_api, &config);
+        }
+    }
+    mw.refresh_chat();
+    open(A);
+    wait_for("same textual IDs on a new socket use latest", end).await;
+
+    read(&format!("{A}-row-5"), 6.);
+    open(B);
+    mw.inner
+        .opening_serial
+        .set(mw.inner.opening_serial.get() + 1);
+    mw.refresh_chat();
+    open(A);
+    wait_for("a new history load fence forgets cached reading", end).await;
+    assert_eq!(buf.text(&buf.start_iter(), &buf.end_iter(), false), DRAFT);
+    assert_eq!(
+        mw.inner.pending_attachments.borrow()[0].id,
+        "local-readable-file"
+    );
+    assert!(
+        rx.try_recv().is_err() && socket.try_recv().is_err() && other_socket.try_recv().is_err()
+    );
+    mw.window.destroy();
+}
+
+#[test]
+#[ignore = "runs on a private Wayland display using scripts/test-desktop.sh"]
+fn cached_reading_workflows() {
+    assert!(std::env::var("WAYLAND_DISPLAY")
+        .unwrap()
+        .starts_with("caduceus-qa-"));
+    adw::init().unwrap();
+    let app = adw::Application::builder()
+        .application_id("poly.caduceus.private-cached-reading")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(gio::Cancellable::NONE).unwrap();
+    crate::load_css(&crate::config::Config::default().appearance);
+    glib::MainContext::default().block_on(async {
+        for (style, locale, width) in [
+            ("desktop", "ru", 410),
+            ("classic", "de", 1100),
+            ("classic", "en", 410),
+            ("desktop", "en", 1100),
+        ] {
+            cached_visit_flow(&app, style, locale, width).await;
+        }
+    });
+}

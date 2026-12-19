@@ -10,6 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod bookmarks;
+
 const SHOW_GAP: f64 = 20.;
 const END_EPS: f64 = 1.;
 // GTK may animate an explicit wheel/key movement over frames.
@@ -100,11 +102,11 @@ impl Mounted {
         if self.rows.get(key.at).is_some_and(|row| row.id == key.id) {
             return Some(key.at);
         }
-        let mut found = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| row.id == key.id);
+        self.unique(&key.id)
+    }
+
+    fn unique(&self, id: &str) -> Option<usize> {
+        let mut found = self.rows.iter().enumerate().filter(|(_, row)| row.id == id);
         let at = found.next()?.0;
         found.next().is_none().then_some(at)
     }
@@ -135,6 +137,8 @@ pub(super) struct Scroll {
     reflow: Cell<bool>,
     geometry: Cell<Option<Geometry>>,
     reading: RefCell<Option<Reading>>,
+    bookmarks: RefCell<bookmarks::Bookmarks>,
+    manual_read: Cell<bool>,
     pending: RefCell<Option<gtk4::TickCallbackId>>,
     idle: Cell<Option<u64>>,
 }
@@ -169,6 +173,8 @@ impl Scroll {
             reflow: Default::default(),
             geometry: Default::default(),
             reading: Default::default(),
+            bookmarks: Default::default(),
+            manual_read: Default::default(),
             pending: Default::default(),
             idle: Default::default(),
         };
@@ -217,6 +223,7 @@ impl Scroll {
             if let Some(mw) = modal() {
                 let s = &mw.inner.latest_scroll;
                 if window.visible_dialog().is_some() {
+                    s.bookmarks.borrow_mut().consume();
                     s.invalidate();
                     s.explicit.set(false);
                     s.manual.set(None);
@@ -338,6 +345,7 @@ impl MainWindow {
     }
 
     pub(super) fn sync_latest_scroll(&self) {
+        self.sync_reading_bookmarks();
         let s = &self.inner.latest_scroll;
         let owner = TranscriptScope::from_state(&self.state().borrow());
         let shown = self.transcript_view_context();
@@ -356,6 +364,7 @@ impl MainWindow {
             if !same_owner {
                 s.owner.replace(owner);
                 s.follow.set(true); // initial view of a different chat
+                s.manual_read.set(false);
                 s.reading.take();
                 s.reflow.set(false);
                 s.geometry.take();
@@ -434,6 +443,8 @@ impl MainWindow {
 
     pub(super) fn pause_latest_for_transcript_navigation(&self) {
         let s = &self.inner.latest_scroll;
+        s.bookmarks.borrow_mut().consume();
+        s.manual_read.set(false);
         s.invalidate();
         s.follow.set(false);
         s.explicit.set(false);
@@ -478,6 +489,10 @@ impl MainWindow {
             return;
         }
         self.invalidate_outline_jump();
+        if s.bookmarks.borrow_mut().consume() {
+            s.follow.set(false);
+        }
+        s.manual_read.set(true);
         // A fast A → B → A can remount with an identical physical
         // extent, so GTK need not send another 'changed'. Use current
         // bounds before native keyboard/wheel/thumb motion moves them.
@@ -501,6 +516,7 @@ impl MainWindow {
                     // GTK doesn't signal when End or a wheel-down action
                     // lands where we already are after a layout clamp.
                     s.follow.set(true);
+                    s.manual_read.set(false);
                 }
             }
             Motion::Scrollbar => {
@@ -537,6 +553,7 @@ impl MainWindow {
                             && (s.follow.get() || user),
                     );
                     if s.follow.get() {
+                        s.manual_read.set(false);
                         s.manual.set(None);
                     }
                     self.remember_latest_reading();
@@ -553,6 +570,8 @@ impl MainWindow {
             return;
         }
         self.invalidate_outline_jump();
+        s.bookmarks.borrow_mut().consume();
+        s.manual_read.set(false);
         s.invalidate();
         s.follow.set(true);
         s.explicit.set(true);
@@ -565,7 +584,7 @@ impl MainWindow {
     pub(super) fn request_latest_motion(&self) {
         let s = &self.inner.latest_scroll;
         if self.latest_interactive()
-            && (s.follow.get() || s.reflow.get())
+            && (s.follow.get() || s.reflow.get() || s.bookmarks.borrow().prepared().is_some())
             && s.pending.borrow().is_none()
             && s.idle.get().is_none()
         {
@@ -613,12 +632,42 @@ impl MainWindow {
         let adj = self.inner.messages_scroll.vadjustment();
         let Some(g) = Geometry::read(&adj) else {
             if !retry() {
+                if s.bookmarks.borrow_mut().consume() {
+                    s.follow.set(true);
+                }
                 s.reflow.set(false);
                 s.explicit.set(false);
             }
             return;
         };
-        if s.scrollbar_held.get() {
+        let bookmark = s.bookmarks.borrow().prepared().cloned();
+        let restored = if let Some(bookmark) = bookmark {
+            let at = s.mounted.borrow().unique(&bookmark.id);
+            let target = at.and_then(|at| {
+                s.mounted
+                    .borrow()
+                    .bounds(at, &self.inner.messages_clamp, &self.inner.messages_box)
+            });
+            let ready = target.filter(|(top, height)| {
+                self.inner.messages_scroll.is_mapped() && top + height <= g.upper + 1.
+            });
+            if at.is_some() && ready.is_none() && retry() {
+                return;
+            }
+            s.bookmarks.borrow_mut().consume();
+            s.follow.set(true);
+            ready
+                .map(|(top, height)| g.bound(top + bookmark.inset.min((height - 1.).max(0.))))
+                .filter(|y| g.end() - y > END_EPS)
+        } else {
+            None
+        };
+        if let Some(value) = restored {
+            s.follow.set(false);
+            s.manual_read.set(true);
+            self.write_latest_value(value);
+            self.remember_latest_reading();
+        } else if s.scrollbar_held.get() {
             self.remember_latest_reading();
         } else if s.follow.get() {
             if !s.explicit.get() && self.transcript_selection_active() {

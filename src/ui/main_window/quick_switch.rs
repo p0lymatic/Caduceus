@@ -399,6 +399,17 @@ impl MainWindow {
         !v.accepted.get() && self.window.visible_dialog().as_ref() == Some(&v.dialog)
     }
 
+    pub(super) fn accepting_quick_chat(&self) -> bool {
+        self.inner
+            .quick_switch
+            .view
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| {
+                v.accepted.get() && self.window.visible_dialog().as_ref() == Some(&v.dialog)
+            })
+    }
+
     pub(in crate::ui) fn refresh_quick_switch(&self) {
         let q = &self.inner.quick_switch;
         let now = self.current_quick_route();
