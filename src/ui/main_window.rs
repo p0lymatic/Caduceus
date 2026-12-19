@@ -1,3 +1,4 @@
+mod attachment_ingress;
 mod chat_find;
 #[cfg(test)]
 mod composer_tests;
@@ -64,6 +65,15 @@ use crate::desktop_api::first_submit::DraftOwner;
 
 type DraftKey = (DraftOwner, Option<String>);
 
+fn draft_key_for(st: &AppState) -> DraftKey {
+    let stored = st
+        .main_session_id
+        .as_ref()
+        .and_then(|id| st.live_sessions.get(id))
+        .map(|session| session.stored_id.clone());
+    (DraftOwner::from_config(&st.config), stored)
+}
+
 struct MainWindowInner {
     history_serial: std::cell::Cell<u64>,
     opening_serial: std::cell::Cell<u64>,
@@ -76,6 +86,8 @@ struct MainWindowInner {
     model_picker: model_picker::Picker,
     chat_find: chat_find::Find,
     draft_key: RefCell<Option<DraftKey>>,
+    draft_serial: std::cell::Cell<u64>,
+    attachment_feedback: glib::WeakRef<adw::Toast>,
     draft_reuse: message_actions::DraftReuse,
     drafts: RefCell<HashMap<DraftKey, Draft>>,
     state: Rc<RefCell<AppState>>,
@@ -801,6 +813,8 @@ impl MainWindow {
             model_picker: Default::default(),
             chat_find,
             draft_key: RefCell::new(None),
+            draft_serial: Default::default(),
+            attachment_feedback: Default::default(),
             draft_reuse: Default::default(),
             drafts: RefCell::new(HashMap::new()),
             state: state.clone(),
@@ -1743,15 +1757,7 @@ impl MainWindow {
         // Drag and Drop support on composer
         let drop_target = gtk4::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
         let mw_drop = self.clone();
-        drop_target.connect_drop(move |_, val, _, _| {
-            if let Ok(file) = val.get::<gio::File>() {
-                if let Some(path) = file.path() {
-                    mw_drop.attach_path(&path);
-                    return true;
-                }
-            }
-            false
-        });
+        drop_target.connect_drop(move |_, val, _, _| mw_drop.single_file_drop(val));
         self.inner.input_view.add_controller(drop_target);
 
         // Send/Stop button
@@ -1846,60 +1852,13 @@ impl MainWindow {
             let mw_attach = mw_menu.clone();
             file_btn.connect_clicked(move |_| {
                 pop_f.popdown();
-                let dialog = gtk4::FileDialog::builder()
-                    .title(tr(lang, "attach_file"))
-                    .build();
-                let mw_cb = mw_attach.clone();
-                dialog.open(
-                    Some(&mw_attach.window),
-                    None::<&gio::Cancellable>,
-                    move |res| {
-                        if let Ok(file) = res {
-                            if let Some(path) = file.path() {
-                                mw_cb.attach_path(&path);
-                            }
-                        }
-                    },
-                );
+                mw_attach.pick_local_attachment();
             });
 
             menu_box.append(&shot_btn);
             menu_box.append(&file_btn);
             pop.set_child(Some(&menu_box));
             pop.popup();
-        });
-    }
-
-    fn attach_path(&self, path: &std::path::Path) {
-        let Ok(bytes) = std::fs::read(path) else {
-            return;
-        };
-        let name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("file")
-            .to_string();
-        let ext = path
-            .extension()
-            .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-        let (is_image, mime) = match ext.as_str() {
-            "png" => (true, "image/png"),
-            "jpg" | "jpeg" => (true, "image/jpeg"),
-            "webp" => (true, "image/webp"),
-            "pdf" => (false, "application/pdf"),
-            "txt" | "md" | "rs" | "py" | "json" | "toml" => (false, "text/plain"),
-            _ => (false, "application/octet-stream"),
-        };
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        self.add_attachment(Attachment {
-            id: uuid::Uuid::new_v4().to_string(),
-            name,
-            is_image,
-            mime: mime.to_string(),
-            base64_data: b64,
-            raw_bytes: bytes,
         });
     }
 
@@ -3065,20 +3024,16 @@ impl MainWindow {
     }
 
     fn sync_draft(&self) {
-        let key = {
-            let st = self.inner.state.borrow();
-            let id = st
-                .main_session_id
-                .as_ref()
-                .and_then(|id| st.live_sessions.get(id))
-                .map(|session| session.stored_id.clone());
-            (DraftOwner::from_config(&st.config), id)
-        };
+        let key = draft_key_for(&self.inner.state.borrow());
         let previous = self.inner.draft_key.replace(Some(key.clone()));
         let Some(old) = previous else { return };
         if old == key {
             return;
         }
+        self.inner
+            .draft_serial
+            .set(self.inner.draft_serial.get().wrapping_add(1));
+        self.dismiss_attachment_feedback();
         let buf = self.inner.input_view.buffer();
         let draft = Draft {
             text: buf

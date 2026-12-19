@@ -180,6 +180,20 @@ subscription-loss event. Leaving the view, switching chat/owner, or closing
 the preview prevents a delayed response from opening or replacing a view,
 even when the user has since returned to the original chat.
 
+## Attaching a file to a draft
+
+Dropping one local file into the composer or selecting one with the file
+chooser adds a chip and confirms it locally. If the file cannot be read,
+Caduceus says so without changing the existing text or attachments, or putting
+the dropped path into the editor. Cancelling the picker is silent. Neither path
+uploads a file or sends a message.
+
+The synthetic file and chooser check runs separately on the private display:
+
+```sh
+bash scripts/test-desktop.sh cargo test --locked attachment_feedback_workflows -- --ignored --test-threads=1
+```
+
 ## First message in a new Hermes chat
 
 New Chat opens a local draft. Send creates the chat on the selected Hermes
