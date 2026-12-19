@@ -717,11 +717,14 @@ impl MainWindow {
             s.config.hermes.instances.push(active);
         }
         self.refresh_chat();
-        assert!(!pending() && editor().is_empty() && labels().is_empty() && plan().is_none());
+        assert!(!pending() && plan().is_none());
+        assert_eq!(editor(), "other configured draft");
+        assert_eq!(labels(), ["other-config-file"]);
         self.state().borrow_mut().config.hermes = original;
         self.refresh_chat();
         assert_eq!(plan().as_deref(), Some("p-two"));
         assert_eq!(editor(), "planned first text");
+        assert_eq!(labels(), ["planned-file"]);
         held.notify_one();
         settle().await;
         assert_eq!(
