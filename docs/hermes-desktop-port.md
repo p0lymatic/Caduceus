@@ -89,6 +89,8 @@ Unicode case-insensitive, limited to 512 loaded text messages and up to
 32 KiB of each, and marks partial counts. It does not fetch unloaded pages,
 change the transcript, or copy text. A new transcript scope discards the old
 query; live text can update the count without scrolling the reader away.
+Long messages scroll to the matching line, while horizontal scrolling inside
+a code block stays under the reader's control.
 
 ### Reading saved history after a lost live stream
 

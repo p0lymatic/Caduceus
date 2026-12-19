@@ -275,6 +275,7 @@ pub(super) struct Find {
     mounted: RefCell<Mounted>,
     pub serial: Cell<u64>,
     jump: Cell<u64>,
+    pending_jump: RefCell<Option<gtk4::TickCallbackId>>,
     pending: RefCell<Option<glib::SourceId>>,
     results: RefCell<Results>,
     dirty: Cell<bool>,
@@ -335,6 +336,7 @@ impl Find {
             mounted: Default::default(),
             serial: Default::default(),
             jump: Default::default(),
+            pending_jump: Default::default(),
             pending: Default::default(),
             results: Default::default(),
             dirty: Default::default(),
@@ -748,6 +750,9 @@ impl MainWindow {
         if let Some(timer) = f.pending.take() {
             timer.remove();
         }
+        if let Some(tick) = f.pending_jump.take() {
+            tick.remove();
+        }
         f.unmark();
         if gtk4::prelude::GtkWindowExt::focus(&self.window).is_some_and(|w| focus_in(&w, &f.root)) {
             let restored = restore
@@ -911,8 +916,12 @@ impl MainWindow {
         let serial = f.serial.get();
         let jump = f.jump.get().wrapping_add(1);
         f.jump.set(jump);
+        if let Some(tick) = f.pending_jump.take() {
+            tick.remove();
+        }
         let get = weak_window(self);
-        glib::idle_add_local_once(move || {
+        let window_for_tick = get.clone();
+        let scroll = RefCell::new(Some(move || {
             let Some(mw) = get() else {
                 return;
             };
@@ -925,18 +934,47 @@ impl MainWindow {
             {
                 return;
             }
-            let Some(w) = hit
+            // A live/saved remount can replace the selected label while the
+            // requested jump waits for layout. Resolve only that same hit
+            // in the current bounded index, never a new or unrelated row.
+            if f.dirty.get() {
+                mw.change_chat_find(Change::Live);
+            }
+            let target = {
+                let results = f.results.borrow();
+                results
+                    .hits
+                    .get(results.at)
+                    .filter(|now| {
+                        now.key == hit.key
+                            || (now.key.id == hit.key.id
+                                && results
+                                    .hits
+                                    .iter()
+                                    .filter(|h| h.key.id == hit.key.id)
+                                    .count()
+                                    == 1)
+                    })
+                    .cloned()
+            };
+            let Some(target) = target else {
+                return;
+            };
+            let Some(w) = target
                 .label
                 .upgrade()
                 .filter(|w| w.is_ancestor(&mw.inner.messages_box))
             else {
                 return;
             };
-            let Some(bounds) = w.compute_bounds(&mw.inner.messages_clamp) else {
+            let Some(bounds) = w
+                .compute_bounds(&mw.inner.messages_clamp)
+                .filter(|bounds| bounds.height() > 0. && bounds.width() > 0.)
+            else {
                 return;
             };
             let adj = mw.inner.messages_scroll.vadjustment();
-            let (line_y, height) = matching_line(&w, &query, hit.visible_bytes)
+            let (line_y, height) = matching_line(&w, &query, target.visible_bytes)
                 .unwrap_or((0., f64::from(bounds.height())));
             let top = f64::from(bounds.y()) + line_y;
             let viewport = adj.page_size();
@@ -946,7 +984,19 @@ impl MainWindow {
                     (top - 12.).clamp(adj.lower(), (adj.upper() - viewport).max(adj.lower())),
                 );
             }
+        }));
+        let tick = self.inner.messages_scroll.add_tick_callback(move |_, _| {
+            if let Some(mw) = window_for_tick() {
+                mw.inner.chat_find.pending_jump.take();
+            }
+            if let Some(scroll) = scroll.take() {
+                // A just-mounted label may still have a one-line natural
+                // layout. Let the frame allocate its real wrapping width.
+                glib::idle_add_local_once(scroll);
+            }
+            glib::ControlFlow::Break
         });
+        f.pending_jump.replace(Some(tick));
     }
 }
 

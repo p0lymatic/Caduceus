@@ -427,8 +427,8 @@ impl MainWindow {
                 MessageRole::User,
                 &format!(
                     "bounded-start 😺 {} LATE-VISIBLE-STRASSE {} bounded-end",
-                    "много слов ".repeat(1100),
-                    "ж".repeat(ROW_BYTES)
+                    "много слов ".repeat(250),
+                    "ж ".repeat(ROW_BYTES / 3 + 5)
                 ),
             ));
         }
@@ -450,12 +450,20 @@ impl MainWindow {
         let target = f64::from(bounds.y())
             + f64::from(label.layout_offsets().1)
             + f64::from(line.y()) / f64::from(gtk4::pango::SCALE);
+        let located = matching_line(&label, "late-visible-straße", ROW_BYTES)
+            .unwrap()
+            .0;
         assert!(
-            target - adjustment.value() >= -1.
+            (f64::from(bounds.y()) + located - target).abs() < 36.,
+            "Pango locator landed on another line: located={located} target={target}"
+        );
+        assert!(
+            target - adjustment.value() >= -2.
                 && target - adjustment.value() < adjustment.page_size(),
-            "found line is outside the viewport: y={target} scroll={} page={}",
+            "found line is outside the viewport: y={target} scroll={} page={} upper={}",
             adjustment.value(),
-            adjustment.page_size()
+            adjustment.page_size(),
+            adjustment.upper(),
         );
         assert!(escape());
         assert!(
