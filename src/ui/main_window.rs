@@ -5,6 +5,7 @@ mod attachment_ingress;
 mod chat_find;
 mod close_drafts;
 mod code_wrap;
+mod composer_focus;
 #[cfg(test)]
 mod composer_tests;
 mod copy_feedback;
@@ -651,6 +652,9 @@ impl MainWindow {
             .left_margin(8)
             .right_margin(8)
             .build();
+        input_view.update_property(&[gtk4::accessible::Property::Label(composer_focus::label(
+            lang,
+        ))]);
         // Placeholder is centered in the same 32px input area as the
         // TextView: the 18px line plus symmetric 7px top/bottom margins
         // fills the area, so the label's centered baseline lines up with
@@ -1368,6 +1372,11 @@ impl MainWindow {
         self.inner
             .input_placeholder
             .set_label(tr(lang, "message_placeholder"));
+        self.inner
+            .input_view
+            .update_property(&[gtk4::accessible::Property::Label(composer_focus::label(
+                lang,
+            ))]);
         self.inner
             .model_btn
             .set_tooltip_text(Some(tr(lang, "select_model")));
@@ -2584,6 +2593,9 @@ impl MainWindow {
         if self.window.visible_dialog().is_some() {
             return;
         }
+        // Opening the existing palette must not make a covered composer
+        // eligible by changing the focus or leaving another chat surface.
+        let editor_scope = self.composer_focus_scope(None);
         self.retire_chat_outline(true);
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let previous = gtk4::prelude::GtkWindowExt::focus(&self.window).map(|w| w.downgrade());
@@ -2649,6 +2661,13 @@ impl MainWindow {
         type PendingQuick = Option<(glib::WeakRef<gtk4::Button>, glib::GString)>;
         let held = Rc::new(RefCell::new(quick_switch::KeyHold::default()));
         let pending: Rc<RefCell<PendingQuick>> = Rc::new(RefCell::new(None));
+        enum Action {
+            Button(gtk4::Button),
+            Composer {
+                main: MainWindow,
+                scope: attachment_ingress::Scope,
+            },
+        }
         let mut rows = Vec::new();
         let routes = desktop::ROUTES.iter().map(|&route| {
             let target = gtk4::Button::new();
@@ -2665,7 +2684,17 @@ impl MainWindow {
             ])
             .chain(outline)
             .chain([(shortcuts::title(lang), help)])
-            .chain(routes)
+            .map(|(title, button)| (title, Action::Button(button)))
+            .chain(editor_scope.map(|scope| {
+                (
+                    composer_focus::title(lang),
+                    Action::Composer {
+                        main: self.clone(),
+                        scope,
+                    },
+                )
+            }))
+            .chain(routes.map(|(title, button)| (title, Action::Button(button))))
         {
             let button = gtk4::Button::builder()
                 .label(text)
@@ -2684,10 +2713,23 @@ impl MainWindow {
                     }
                     return;
                 }
-                if let Some(dialog) = weak_dialog.upgrade() {
-                    dialog.close();
+                match &target {
+                    Action::Button(target) => {
+                        if let Some(dialog) = weak_dialog.upgrade() {
+                            dialog.close();
+                        }
+                        target.emit_clicked();
+                    }
+                    Action::Composer { main, scope } => {
+                        if b.is_mapped() && b.is_sensitive() {
+                            if let Some(dialog) = weak_dialog.upgrade() {
+                                if !main.focus_composer_from_palette(&dialog, scope) {
+                                    b.set_sensitive(false);
+                                }
+                            }
+                        }
+                    }
                 }
-                target.emit_clicked();
             });
             let row = gtk4::ListBoxRow::builder().child(&button).build();
             list.append(&row);

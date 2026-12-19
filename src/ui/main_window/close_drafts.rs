@@ -65,6 +65,10 @@ fn weak_window(mw: &MainWindow) -> impl Fn() -> Option<MainWindow> + Clone + 'st
 }
 
 impl Guard {
+    pub(super) fn pending(&self) -> bool {
+        self.plan.borrow().is_some()
+    }
+
     pub fn bind(&self, mw: &MainWindow) {
         let get = weak_window(mw);
         mw.window.connect_close_request(move |_| {

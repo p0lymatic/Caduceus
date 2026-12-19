@@ -679,7 +679,7 @@ fn focus_in(focus: &gtk4::Widget, ancestor: &impl IsA<gtk4::Widget>) -> bool {
 }
 
 impl MainWindow {
-    fn chat_obscured_by_drawer(&self) -> bool {
+    pub(super) fn chat_obscured_by_drawer(&self) -> bool {
         [&self.inner.shell, &self.inner.chat_split]
             .iter()
             .any(|d| d.is_collapsed() && d.shows_sidebar())
