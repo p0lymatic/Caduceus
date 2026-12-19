@@ -5,6 +5,8 @@ use crate::desktop_api::artifacts::{
 use gtk4::{gdk, gio};
 use std::io::Cursor;
 
+mod preview_find;
+
 pub(super) fn show(p: &Page) {
     let offset = Rc::new(Cell::new(0));
     let fetch_offset = offset.clone();
@@ -236,6 +238,11 @@ pub(super) fn preview_for_backend(parent: &Page, file: &Artifact, backend: Optio
     let export_backend = backend.clone();
     p.action(&export, move |p| save(p, f.clone(), export_backend.clone()));
     p.header(&export);
+    let find = if backend.is_some() && parent.workspace_scope.is_some() && file.kind == Kind::File {
+        preview_find::PreviewFind::bind(&p)
+    } else {
+        None
+    };
     let f = file.clone();
     let info = file.clone();
     let access = p.clone();
@@ -302,6 +309,9 @@ pub(super) fn preview_for_backend(parent: &Page, file: &Artifact, backend: Optio
                         .bottom_margin(12)
                         .build();
                     text.buffer().set_text(&v.text);
+                    if let Some(find) = &find {
+                        find.attach(p, &text, v.truncated);
+                    }
                     p.append(
                         &gtk4::ScrolledWindow::builder()
                             .min_content_height(230)
