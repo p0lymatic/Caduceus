@@ -1,4 +1,4 @@
-//! Per-test sink for the two existing transcript clipboard writes.
+//! Per-test sink for explicit local clipboard writes.
 use std::cell::RefCell;
 
 type Probe = Box<dyn Fn() -> bool>;

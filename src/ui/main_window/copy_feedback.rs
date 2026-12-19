@@ -7,7 +7,7 @@ pub(super) fn code_copy_name(l: Lang) -> &'static str {
 }
 
 impl MainWindow {
-    pub(super) fn write_message_copy(&self, text: &str) {
+    pub(in crate::ui) fn write_main_copy(&self, text: &str) {
         #[cfg(test)]
         if crate::ui::copy_test::record(text) {
             return;

@@ -174,7 +174,7 @@ impl MainWindow {
                 .get(&live)
                 .and_then(|s| s.messages.iter().find(|m| m.id == key && eligible(m)))
             {
-                mw.write_message_copy(&m.text);
+                mw.write_main_copy(&m.text);
                 drop(state);
                 mw.show_copy_feedback();
             }

@@ -317,6 +317,13 @@ impl MainWindow {
         self.inner.chat_split.set_show_sidebar(true);
     }
 
+    pub(in crate::ui) fn workspace_pane_is_visible(&self, widget: &impl IsA<gtk4::Widget>) -> bool {
+        self.uses_desktop_shell()
+            && self.inner.chat_split.shows_sidebar()
+            && self.inner.inspector.is_pane(widget)
+            && widget.is_mapped()
+    }
+
     pub(in crate::ui) fn back_to_inspector(&self, widget: &impl IsA<gtk4::Widget>) {
         if self.inner.inspector.is_pane(widget) {
             self.inner.inspector.show_overview();

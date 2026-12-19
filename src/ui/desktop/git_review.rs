@@ -2,7 +2,9 @@
 //! Porcelain flags come from /status; /review/list only confirms exact review
 //! support and names. Its single staged bit cannot identify a mixed file.
 use super::*;
+use crate::desktop_api::sessions::ChatRoute;
 use crate::ui::main_window::workspace::GitSummary;
+use glib::Unichar;
 use std::collections::BTreeMap;
 
 const MAX_FILES: usize = 200;
@@ -121,6 +123,7 @@ struct File {
     path: String,
     side: Side,
     renamed: bool,
+    nonconflict: bool,
 }
 #[derive(Debug)]
 struct Files {
@@ -174,11 +177,12 @@ fn files(status: &Value, review: Option<&Value>) -> Result<Files> {
             incomplete: limited,
             combined: true,
             rows: flags
-                .keys()
-                .map(|p| File {
-                    path: (*p).into(),
+                .iter()
+                .map(|(&path, flags)| File {
+                    path: path.into(),
                     side: Side::Combined,
                     renamed: false,
+                    nonconflict: flags.conflict == Some(false),
                 })
                 .collect(),
         });
@@ -219,6 +223,7 @@ fn files(status: &Value, review: Option<&Value>) -> Result<Files> {
             path: path.into(),
             side,
             renamed,
+            nonconflict: f.conflict == Some(false),
         };
         let before = rows.len();
         if f.has(Side::Conflict) && kind == "U" && !staged {
@@ -383,6 +388,125 @@ fn display_path(path: &str) -> String {
         .collect()
 }
 
+fn copyable_path(path: &str, displayed: &str) -> bool {
+    // Don't put hidden formatting or a display substitute on the clipboard.
+    // Normal spaces inside the path (unlike edge padding) remain literal.
+    verified_path(path)
+        && path == displayed
+        && path.trim() == path
+        && path.chars().all(|c| {
+            c == ' '
+                || (c.is_graphical()
+                    && !c.is_whitespace()
+                    && !c.is_zero_width()
+                    && !matches!(
+                        c.unicode_type(),
+                        glib::UnicodeType::Control
+                            | glib::UnicodeType::Format
+                            | glib::UnicodeType::PrivateUse
+                            | glib::UnicodeType::Unassigned
+                    )
+                    && !matches!(
+                        c,
+                        '\u{115f}'..='\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}' | '\u{fffd}'
+                    ))
+        })
+}
+
+fn copy_hint(l: Lang) -> &'static str {
+    l.t(
+        "Ctrl+C: копировать относительный путь",
+        "Ctrl+C: copy relative path",
+        "Strg+C: relativen Pfad kopieren",
+    )
+}
+
+struct PathCopy {
+    read: Read,
+    route: ChatRoute,
+    filter: glib::WeakRef<gtk4::SearchEntry>,
+}
+
+impl PathCopy {
+    fn install(
+        self: &Rc<Self>,
+        button: &gtk4::Button,
+        title: &gtk4::Label,
+        path: Rc<str>,
+        tip: &str,
+    ) {
+        let hint = copy_hint(self.read.page.l);
+        button.set_tooltip_text(Some(&format!("{tip}\n{hint}")));
+        button.update_property(&[
+            gtk4::accessible::Property::Description(hint),
+            gtk4::accessible::Property::KeyShortcuts("Control+C"),
+        ]);
+        let keys = gtk4::ShortcutController::new();
+        keys.set_name(Some("git-review-copy-path"));
+        keys.set_scope(gtk4::ShortcutScope::Local);
+        let source = self.clone();
+        let title = title.downgrade();
+        let action = gtk4::CallbackAction::new(move |widget, _| {
+            title
+                .upgrade()
+                .is_some_and(|title| source.copy(widget, &title, &path))
+                .into()
+        });
+        keys.add_shortcut(gtk4::Shortcut::new(
+            gtk4::ShortcutTrigger::parse_string("<Control>c"),
+            Some(action),
+        ));
+        button.add_controller(keys);
+    }
+
+    fn copy(&self, row: &gtk4::Widget, title: &gtk4::Label, path: &str) -> bool {
+        let p = &self.read.page;
+        let (Some(body), Some(pane), Some(filter)) =
+            (p.body.upgrade(), p.overlay.upgrade(), self.filter.upgrade())
+        else {
+            return false;
+        };
+        if !row.has_focus()
+            || !row.is_sensitive()
+            || !row.is_mapped()
+            || !row.is_ancestor(&body)
+            || !title.is_ancestor(row)
+            || !title.is_mapped()
+            || p.mw.window().visible_dialog().is_some()
+            || !p.mw.workspace_pane_is_visible(&pane)
+            || self.read.ensure().is_err()
+            || !self.route.matches(&p.api, &p.mw.state().borrow().config)
+        {
+            return false;
+        }
+
+        // Focus may remain on a row while the user scrolls the viewport
+        // away from it. Also check the current (possibly debounced) filter.
+        let in_view = title
+            .ancestor(gtk4::Viewport::static_type())
+            .is_some_and(|viewport| {
+                title.compute_bounds(&viewport).is_some_and(|r| {
+                    r.width() > 0.
+                        && r.height() > 0.
+                        && r.x() + r.width() > 0.
+                        && r.y() + r.height() > 0.
+                        && r.x() < viewport.width() as f32
+                        && r.y() < viewport.height() as f32
+                })
+            });
+        let shown = title.text();
+        if !in_view || shown != path || !shown.to_lowercase().contains(&filter_query(&filter)) {
+            return false;
+        }
+        p.mw.write_main_copy(&shown);
+        true
+    }
+}
+
+fn filter_query(entry: &gtk4::SearchEntry) -> String {
+    entry.text().trim().to_lowercase()
+}
+
 fn filter_text(l: Lang, inspector: bool) -> (&'static str, &'static str) {
     if inspector {
         (
@@ -510,6 +634,17 @@ fn draw(p: &Page, snapshot: &Snapshot, preview: &Rc<Preview>) {
     if inspector {
         filter.update_property(&[gtk4::accessible::Property::Label(filter_label)]);
     }
+    let copy_source = if inspector {
+        ChatRoute::capture(&p.api, &p.mw.state().borrow().config).map(|route| {
+            Rc::new(PathCopy {
+                read: read.as_ref().clone(),
+                route,
+                filter: filter.downgrade(),
+            })
+        })
+    } else {
+        None
+    };
     p.append(&filter);
     let mut groups = Vec::new();
     for side in [
@@ -537,7 +672,7 @@ fn draw(p: &Page, snapshot: &Snapshot, preview: &Rc<Preview>) {
             } else {
                 ""
             };
-            let row = item("text-x-generic-symbolic", &name, detail);
+            let (row, title) = item_with_title("text-x-generic-symbolic", &name, detail);
             if side != Side::Conflict {
                 row.add_css_class("review-file");
                 let arrow = gtk4::Image::from_icon_name("go-next-symbolic");
@@ -550,12 +685,14 @@ fn draw(p: &Page, snapshot: &Snapshot, preview: &Rc<Preview>) {
                     .tooltip_text(&tip)
                     .build();
                 button.update_property(&[gtk4::accessible::Property::Label(&tip)]);
-                let (read, root, path, preview) = (
-                    read.as_ref().clone(),
-                    root.clone(),
-                    file.path.clone(),
-                    preview.clone(),
-                );
+                let path: Rc<str> = Rc::from(file.path.as_str());
+                if let Some(copy) = copy_source
+                    .as_ref()
+                    .filter(|_| file.nonconflict && copyable_path(&path, &name))
+                {
+                    copy.install(&button, &title, path.clone(), &tip);
+                }
+                let (read, root, preview) = (read.as_ref().clone(), root.clone(), preview.clone());
                 button.connect_clicked(move |_| open_diff(&read, &root, &path, side, &preview));
                 matches.push((
                     name.to_lowercase(),
@@ -579,7 +716,7 @@ fn draw(p: &Page, snapshot: &Snapshot, preview: &Rc<Preview>) {
     no_matches.set_visible(false);
     p.append(&no_matches);
     filter.connect_search_changed(move |entry| {
-        let query = entry.text().trim().to_lowercase();
+        let query = filter_query(entry);
         let mut any = false;
         for (section, entries) in &groups {
             let mut shown = false;
@@ -822,6 +959,41 @@ mod tests {
         assert!(parsed.incomplete);
         let clean = files(&status(0), Some(&json!({"files":[],"base":null}))).unwrap();
         assert!(clean.rows.is_empty() && !clean.incomplete);
+    }
+
+    #[test]
+    fn relative_copy_requires_the_unmodified_visible_name() {
+        for visible in [
+            "Notes/План 100%23 #.txt",
+            "résumé/Straße <notes>.md",
+            "models/🦊_alpha.txt",
+        ] {
+            assert!(
+                copyable_path(visible, &display_path(visible)),
+                "{visible:?}"
+            );
+        }
+        for hidden in [
+            "/absolute",
+            "../parent",
+            "notes/../hidden",
+            "notes\tcontrol",
+            "notes\nstill-a-control",
+            "notes\u{85}line",
+            "notes\u{2028}separator",
+            "notes\u{202e}direction",
+            "notes\u{200b}width",
+            "notes\u{ad}soft-hyphen",
+            "notes\u{fe0f}variation",
+            "notes\u{2800}blank",
+            "notes\u{fffd}untrusted",
+            " leading-space",
+            "trailing-space ",
+        ] {
+            assert!(!copyable_path(hidden, &display_path(hidden)), "{hidden:?}");
+        }
+        assert!(!copyable_path("notes/a%20b", "notes/a b"));
+        assert!(!copyable_path("unshown/name", "shown/name"));
     }
 
     #[test]

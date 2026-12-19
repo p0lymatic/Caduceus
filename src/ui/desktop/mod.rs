@@ -253,6 +253,9 @@ fn button(text: &str) -> gtk4::Button {
         .build()
 }
 fn item(symbol: &str, title: &str, subtitle: &str) -> gtk4::Box {
+    item_with_title(symbol, title, subtitle).0
+}
+fn item_with_title(symbol: &str, title: &str, subtitle: &str) -> (gtk4::Box, gtk4::Label) {
     let row = line(10);
     row.add_css_class("desktop-item");
     if !symbol.is_empty() {
@@ -272,7 +275,7 @@ fn item(symbol: &str, title: &str, subtitle: &str) -> gtk4::Box {
         body.append(&sub);
     }
     row.append(&body);
-    row
+    (row, name)
 }
 fn timestamp(v: &Value) -> String {
     let dt = v
