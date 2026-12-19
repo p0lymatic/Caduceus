@@ -198,6 +198,7 @@ pub fn handle_backend_event(
                     }
                 }
             }
+            preferences::connection_changed(state);
             if !connected {
                 main_win.cancel_opening();
             }
@@ -707,15 +708,6 @@ pub fn handle_backend_event(
         BackendEvent::SkillInstalled { name: _, ok: _ } => {
             skills::notify_skills_updated();
         }
-        BackendEvent::HermesConfigLoaded(cfg) => {
-            state.borrow_mut().hermes_remote_config = cfg;
-            preferences::notify_hermes_config_loaded();
-        }
-        BackendEvent::HermesConfigSaved {
-            key: _,
-            ok: _,
-            message: _,
-        } => {}
         BackendEvent::BrandIconsReady => {
             main_win.refresh_connection();
             main_win.refresh_welcome_icons();

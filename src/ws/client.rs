@@ -1,17 +1,17 @@
 use crate::config::{normalize_ws_url, redact_url, AgentKind, Config, HermesInstance};
 use crate::protocol::{
-    apply_mcp_servers_status, build_client_capabilities, build_commands_catalog, build_config_get,
-    build_config_set, build_file_attach, build_image_attach_bytes, build_mcp_servers_add,
-    build_mcp_servers_list, build_mcp_servers_remove, build_mcp_servers_status,
-    build_mcp_servers_test, build_model_options, build_ping, build_plugins_list,
-    build_plugins_manage_toggle, build_prompt_submit, build_prompt_submit_with_attachments,
-    build_reload_mcp, build_session_active_list, build_session_close, build_session_compress,
-    build_session_create, build_session_delete, build_session_interrupt, build_session_list,
-    build_session_resume, build_session_steer, build_session_title, build_skills_manage,
-    build_skills_reload, build_slash_exec, parse_commands_catalog, parse_connection_frames,
-    parse_context_usage, parse_mcp_servers_list, parse_plugins_list, parse_session_list,
-    parse_skills_list, parse_skills_search, parse_tools_map, parse_transcript_messages,
-    GatewayEvent, IncomingFrame, JsonRpcRequest, ServerRequest,
+    apply_mcp_servers_status, build_client_capabilities, build_commands_catalog, build_file_attach,
+    build_image_attach_bytes, build_mcp_servers_add, build_mcp_servers_list,
+    build_mcp_servers_remove, build_mcp_servers_status, build_mcp_servers_test,
+    build_model_options, build_ping, build_plugins_list, build_plugins_manage_toggle,
+    build_prompt_submit, build_prompt_submit_with_attachments, build_reload_mcp,
+    build_session_active_list, build_session_close, build_session_compress, build_session_create,
+    build_session_delete, build_session_interrupt, build_session_list, build_session_resume,
+    build_session_steer, build_session_title, build_skills_manage, build_skills_reload,
+    build_slash_exec, parse_commands_catalog, parse_connection_frames, parse_context_usage,
+    parse_mcp_servers_list, parse_plugins_list, parse_session_list, parse_skills_list,
+    parse_skills_search, parse_tools_map, parse_transcript_messages, GatewayEvent, IncomingFrame,
+    JsonRpcRequest, ServerRequest,
 };
 use crate::screenshot;
 use crate::state::{Attachment, BackendEvent, ConnectionStatus, UiCommand};
@@ -82,10 +82,6 @@ enum PendingRpc {
         name: String,
     },
     SkillsReload,
-    HermesConfigGet,
-    HermesConfigSet {
-        key: String,
-    },
     ModelOptions {
         owner: Option<crate::desktop_api::Api>,
     },
@@ -893,22 +889,6 @@ where
                                     tokio::time::Instant::now() + Duration::from_secs(15)
                                 );
                             }
-                            UiCommand::FetchHermesConfig => {
-                                send_rpc(
-                                    build_config_get(&next_id("cfgget"), "full"),
-                                    PendingRpc::HermesConfigGet,
-                                    &mut pending,
-                                    &out_tx,
-                                );
-                            }
-                            UiCommand::SetHermesConfig { key, value } => {
-                                send_rpc(
-                                    build_config_set(&next_id("cfgset"), &key, value),
-                                    PendingRpc::HermesConfigSet { key },
-                                    &mut pending,
-                                    &out_tx,
-                                );
-                            }
                             UiCommand::CompressSession { live_session_id } => {
                                 send_rpc(
                                     build_session_compress(&next_id("compress"), &live_session_id),
@@ -1289,15 +1269,6 @@ async fn handle_incoming_frame(
                             let _ = out_tx.send(line);
                         }
                     }
-                    PendingRpc::HermesConfigSet { key } => {
-                        let _ = ev_tx
-                            .send(BackendEvent::HermesConfigSaved {
-                                key,
-                                ok: false,
-                                message: err.message,
-                            })
-                            .await;
-                    }
                     PendingRpc::PromptSubmit { session_id } => {
                         let _ = ev_tx
                             .send(BackendEvent::PromptRejected {
@@ -1584,19 +1555,6 @@ async fn handle_incoming_frame(
                     let line = list_req.to_json_line();
                     pending.insert(list_req.id, PendingRpc::SkillsList);
                     let _ = out_tx.send(line);
-                }
-                PendingRpc::HermesConfigGet => {
-                    let cfg = val.get("config").cloned().unwrap_or(val);
-                    let _ = ev_tx.send(BackendEvent::HermesConfigLoaded(cfg)).await;
-                }
-                PendingRpc::HermesConfigSet { key } => {
-                    let _ = ev_tx
-                        .send(BackendEvent::HermesConfigSaved {
-                            key,
-                            ok: true,
-                            message: String::new(),
-                        })
-                        .await;
                 }
                 PendingRpc::ModelOptions { owner } => {
                     let scoped = owner.as_ref().is_none_or(|api| {

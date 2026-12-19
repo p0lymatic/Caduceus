@@ -5,6 +5,7 @@ pub(crate) mod first_submit;
 pub(crate) mod model_picker;
 pub(crate) mod saved_history;
 pub(crate) mod sessions;
+pub(crate) mod settings;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use reqwest::{redirect::Policy, Client, Method, Url};
 use serde_json::{json, Value};

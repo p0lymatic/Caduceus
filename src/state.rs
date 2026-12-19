@@ -216,11 +216,6 @@ pub enum UiCommand {
     InstallSkill(String),
     ReloadSkills,
     FetchModels,
-    FetchHermesConfig,
-    SetHermesConfig {
-        key: String,
-        value: serde_json::Value,
-    },
     CompressSession {
         live_session_id: String,
     },
@@ -392,12 +387,6 @@ pub enum BackendEvent {
         name: String,
         ok: bool,
     },
-    HermesConfigLoaded(serde_json::Value),
-    HermesConfigSaved {
-        key: String,
-        ok: bool,
-        message: String,
-    },
     ModelCatalogue {
         owner: Option<crate::desktop_api::Api>,
         state: ModelCatalogue,
@@ -473,7 +462,7 @@ pub struct AppState {
     pub spotlight_session_id: Option<String>,
     pub skills: Vec<SkillCategory>,
     pub skill_search_results: Vec<SkillSearchHit>,
-    pub hermes_remote_config: serde_json::Value,
+    pub(crate) hermes_settings: crate::desktop_api::settings::Settings,
     pub current_model: String,
     pub model_catalogue: ModelCatalogue,
     pub current_provider: String,
@@ -522,7 +511,7 @@ impl AppState {
             spotlight_session_id: None,
             skills: Vec::new(),
             skill_search_results: Vec::new(),
-            hermes_remote_config: serde_json::Value::Null,
+            hermes_settings: Default::default(),
             current_model: String::new(),
             model_catalogue: ModelCatalogue::Loading,
             current_provider: String::new(),

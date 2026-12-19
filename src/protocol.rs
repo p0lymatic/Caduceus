@@ -1268,14 +1268,6 @@ pub fn build_skills_reload(id: &str) -> JsonRpcRequest {
     JsonRpcRequest::new(id, "skills.reload", json!({}))
 }
 
-pub fn build_config_get(id: &str, key: &str) -> JsonRpcRequest {
-    JsonRpcRequest::new(id, "config.get", json!({ "key": key }))
-}
-
-pub fn build_config_set(id: &str, key: &str, value: Value) -> JsonRpcRequest {
-    JsonRpcRequest::new(id, "config.set", json!({ "key": key, "value": value }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
