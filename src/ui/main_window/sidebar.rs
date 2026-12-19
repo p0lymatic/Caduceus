@@ -507,19 +507,13 @@ impl MainWindow {
 }
 /// Fit the display lettering to the chat column without giving a narrow window
 /// a minimum width equal to the heading's unscaled text.
-pub(super) fn welcome(l: Lang) -> adw::Clamp {
+pub(super) fn welcome(_l: Lang) -> adw::Clamp {
     let col = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(8)
         .valign(gtk4::Align::Center)
         .vexpand(true)
         .build();
     col.append(&crate::ui::wordmark::lettering());
-    col.append(&gtk4::Label::builder().label(l.t(
-        "Опишите задачу своими словами. Я подберу инструменты, объясню план и уточню детали перед важными шагами.",
-        "Describe the task in your own words. I’ll pick the right tools, explain my plan, and check in before risky steps.",
-        "Beschreibe deine Aufgabe. Ich wähle passende Werkzeuge, erkläre meinen Plan und frage vor kritischen Schritten nach.",
-    )).wrap(true).justify(gtk4::Justification::Center).css_classes(["hermes-intro"]).build());
     adw::Clamp::builder()
         .maximum_size(560)
         .tightening_threshold(380)
