@@ -209,6 +209,7 @@ pub fn handle_backend_event(
                     st.desktop_api = None;
                     st.model_catalogue = ModelCatalogue::Loading;
                     st.rosters.clear();
+                    st.unread_finished.clear();
                     for session in st.live_sessions.values_mut() {
                         if lost_link && session.saved_identity.is_some() {
                             session.stream_loss = Some(StreamLoss::Connection);
@@ -229,6 +230,7 @@ pub fn handle_backend_event(
             spotlight.refresh_connection();
             if !connected {
                 main_win.refresh_chat();
+                main_win.refresh_sessions();
                 spotlight.refresh_response();
             }
             if connected {
@@ -417,6 +419,9 @@ pub fn handle_backend_event(
                     ..Default::default()
                 };
                 session.restore_turn(running);
+                if !for_spotlight {
+                    st.unread_finished.remove(&session.stored_id);
+                }
                 st.live_sessions.insert(live_id.clone(), session);
                 if for_spotlight {
                     st.spotlight_session_id = Some(live_id);
@@ -474,6 +479,7 @@ pub fn handle_backend_event(
                 if color_removed {
                     let _ = st.config.save();
                 }
+                st.unread_finished.remove(&stored_id);
                 let removed_live: Vec<String> = st
                     .live_sessions
                     .iter()
@@ -504,6 +510,7 @@ pub fn handle_backend_event(
             change_turn(&session_id, state, main_win, spotlight, |sess| {
                 sess.start_turn(turn, notice)
             });
+            main_win.refresh_sessions();
         }
         BackendEvent::MessageDelta {
             session_id,
@@ -741,10 +748,12 @@ pub fn handle_backend_event(
                 inserted
             });
             if inserted {
+                main_win.refresh_sessions();
                 notifications::notify(main_win.window(), &state.borrow(), kind, &session_id);
             }
         }
         BackendEvent::AnswerResult { key, error } => {
+            let mut changed = false;
             change_requests(&key.session, state, main_win, spotlight, |sess| {
                 let Some(i) = sess.prompts.iter().position(|p| p.key == key) else {
                     return false;
@@ -755,14 +764,19 @@ pub fn handle_backend_event(
                 } else {
                     sess.prompts.remove(i);
                 }
+                changed = true;
                 true
             });
+            if changed {
+                main_win.refresh_sessions();
+            }
         }
         BackendEvent::RequestCancelled {
             session_id,
             generation,
             request_id,
         } => {
+            let mut changed = false;
             change_requests(&session_id, state, main_win, spotlight, |sess| {
                 if generation.is_some_and(|n| n != sess.execution_generation) {
                     return false;
@@ -773,8 +787,12 @@ pub fn handle_backend_event(
                         && p.key.rpc.as_ref().and_then(|id| id.as_str())
                             != Some(request_id.as_str())
                 });
-                sess.prompts.len() != before
+                changed = sess.prompts.len() != before;
+                changed
             });
+            if changed {
+                main_win.refresh_sessions();
+            }
         }
         BackendEvent::MessageComplete {
             session_id,
@@ -796,6 +814,24 @@ pub fn handle_backend_event(
                 finished
             });
             if did_finish {
+                {
+                    let mut st = state.borrow_mut();
+                    if st.main_session_id.as_deref() != Some(session_id.as_str()) {
+                        let unread_key = st
+                            .live_sessions
+                            .get(&session_id)
+                            .map(|s| {
+                                if s.stored_id.is_empty() {
+                                    s.live_id.clone()
+                                } else {
+                                    s.stored_id.clone()
+                                }
+                            })
+                            .unwrap_or_else(|| session_id.clone());
+                        st.unread_finished.insert(unread_key);
+                    }
+                }
+                main_win.refresh_sessions();
                 let kind = if had_error {
                     notifications::Kind::TurnError
                 } else {

@@ -756,6 +756,11 @@ impl SpotlightWindow {
         {
             let mut st = self.inner.state.borrow_mut();
             if let Some(sid) = st.spotlight_session_id.clone() {
+                let stored = st.live_sessions.get(&sid).map(|s| s.stored_id.clone());
+                st.unread_finished.remove(&sid);
+                if let Some(stored) = stored {
+                    st.unread_finished.remove(&stored);
+                }
                 st.main_session_id = Some(sid);
             }
         }

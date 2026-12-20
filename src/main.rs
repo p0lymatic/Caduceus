@@ -739,6 +739,7 @@ button.model-picker-provider:hover { opacity: 1.0; }
 .session-marker.session-color-rose, row:selected .session-marker.session-color-rose { background-color: #f43f5e; }
 .session-marker.session-color-teal, row:selected .session-marker.session-color-teal { background-color: #14b8a6; }
 .session-marker.running { background-color: @success_color; }
+.session-marker.needs-input, row:selected .session-marker.needs-input { background-color: @warning_color; }
 .session-color-swatch { min-width: 14px; min-height: 14px; border-radius: 999px; border: 1px solid alpha(@window_fg_color, 0.25); }
 .session-color-swatch.session-color-amber { background-color: #f59e0b; }
 .session-color-swatch.session-color-blue { background-color: #3b82f6; }

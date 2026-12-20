@@ -189,10 +189,15 @@ impl MainWindow {
                 self.return_to_chat();
             }
             self.cancel_opening();
-            self.state().borrow_mut().main_session_id = Some(lid);
+            {
+                let mut st = self.state().borrow_mut();
+                st.main_session_id = Some(lid);
+                st.unread_finished.remove(stored);
+            }
             if switches_cached {
                 self.prepare_cached_reading();
             }
+            self.refresh_sessions();
             self.refresh_chat();
             self.refresh_model_selector();
             true
@@ -547,6 +552,9 @@ impl MainWindow {
                     }
                     if op == "pin" || (op == "archive" && params["archived"] == true) {
                         mw.local_pin(&sid, false);
+                    }
+                    if params["unread"].as_bool() == Some(false) {
+                        mw.state().borrow_mut().unread_finished.remove(&sid);
                     }
                     if let Some(row) = mw
                         .state()

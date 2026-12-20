@@ -36,7 +36,56 @@ pub(in crate::ui) fn sort_label(sort: SidebarSort, l: Lang) -> &'static str {
     }
 }
 
-fn sort_sessions(rows: &mut [&SessionSummary], sort: SidebarSort) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum SessionDotState {
+    NeedsInput,
+    Working,
+    Unread,
+    Idle,
+}
+
+pub(super) fn resolve_session_dot_states(
+    sessions: &[SessionSummary],
+    live: &HashMap<String, crate::state::SessionState>,
+    unread_finished: &HashSet<String>,
+    active_stored: Option<&str>,
+) -> BTreeMap<String, SessionDotState> {
+    let mut live_by_stored: HashMap<&str, (bool, bool)> = HashMap::new();
+    for sess in live.values() {
+        let key = if sess.stored_id.is_empty() {
+            sess.live_id.as_str()
+        } else {
+            sess.stored_id.as_str()
+        };
+        let entry = live_by_stored.entry(key).or_insert((false, false));
+        entry.0 |= !sess.prompts.is_empty();
+        entry.1 |= sess.is_generating;
+    }
+    let mut out = BTreeMap::new();
+    for s in sessions {
+        let live_entry = live_by_stored.get(s.stored_id.as_str()).copied();
+        let state = if live_entry.is_some_and(|(prompts, _)| prompts) {
+            SessionDotState::NeedsInput
+        } else if live_entry.map(|(_, gen)| gen).unwrap_or(s.running) {
+            SessionDotState::Working
+        } else if s.unread
+            || (active_stored != Some(s.stored_id.as_str())
+                && unread_finished.contains(&s.stored_id))
+        {
+            SessionDotState::Unread
+        } else {
+            SessionDotState::Idle
+        };
+        out.insert(s.stored_id.clone(), state);
+    }
+    out
+}
+
+fn sort_sessions(
+    rows: &mut [&SessionSummary],
+    sort: SidebarSort,
+    dot_states: &BTreeMap<String, SessionDotState>,
+) {
     match sort {
         SidebarSort::Recent => {}
         SidebarSort::Created => {
@@ -49,13 +98,15 @@ fn sort_sessions(rows: &mut [&SessionSummary], sort: SidebarSort) {
         }
         SidebarSort::Status => {
             let rank = |s: &SessionSummary| {
-                if s.running {
-                    0u8
-                } else if s.unread {
-                    1u8
-                } else {
-                    2u8
-                }
+                dot_states.get(&s.stored_id).copied().unwrap_or({
+                    if s.running {
+                        SessionDotState::Working
+                    } else if s.unread {
+                        SessionDotState::Unread
+                    } else {
+                        SessionDotState::Idle
+                    }
+                })
             };
             rows.sort_by(|a, b| {
                 rank(a)
@@ -118,10 +169,12 @@ struct RowView<'a> {
     density: SidebarDensity,
     color: Option<&'a str>,
     todo_badge: Option<&'a str>,
+    dot_state: SessionDotState,
 }
 
 /// Project the ordinary sidebar from its already loaded session rows.
 /// The caller uses the same normalized query for the render key and fold state.
+#[allow(clippy::too_many_arguments)]
 fn session_groups<'a>(
     sessions: &'a [SessionSummary],
     desktop: bool,
@@ -130,6 +183,7 @@ fn session_groups<'a>(
     active: Option<&str>,
     query: &str,
     sort: SidebarSort,
+    dot_states: &BTreeMap<String, SessionDotState>,
 ) -> SessionGroups<'a> {
     let mut groups = SessionGroups::new();
     for sess in sessions {
@@ -164,7 +218,7 @@ fn session_groups<'a>(
         groups.entry((4, String::new())).or_default();
     }
     for rows in groups.values_mut() {
-        sort_sessions(rows, sort);
+        sort_sessions(rows, sort, dot_states);
     }
     groups
 }
@@ -205,8 +259,14 @@ impl MainWindow {
             .as_ref()
             .and_then(|id| st.live_sessions.get(id))
             .map(|s| &s.stored_id);
+        let dot_states = resolve_session_dot_states(
+            &st.sessions,
+            &st.live_sessions,
+            &st.unread_finished,
+            active.map(String::as_str),
+        );
         let sig = format!(
-            "{l:?}{desktop}{density:?}{sort:?}{:?}{:?}{pins:?}{colors:?}{todo_progress:?}{collapsed:?}{active:?}{query}{:?}",
+            "{l:?}{desktop}{density:?}{sort:?}{:?}{:?}{pins:?}{colors:?}{todo_progress:?}{dot_states:?}{collapsed:?}{active:?}{query}{:?}",
             backend.active_instance_id, backend.group_projects, st.sessions
         );
         if self.inner.last_sessions_sig.borrow().as_str() == sig {
@@ -225,6 +285,7 @@ impl MainWindow {
             active.map(String::as_str),
             &query,
             sort,
+            &dot_states,
         );
         if !query.is_empty() && groups.is_empty() {
             let panel = gtk4::Box::builder()
@@ -394,6 +455,10 @@ impl MainWindow {
                         .map(String::as_str)
                         .filter(|c| crate::config::valid_session_color(c)),
                     todo_badge: todo_progress.get(&sess.stored_id).map(String::as_str),
+                    dot_state: dot_states
+                        .get(&sess.stored_id)
+                        .copied()
+                        .unwrap_or(SessionDotState::Idle),
                 };
                 let row = self.session_row(l, sess, view);
                 list.append(&row);
@@ -518,6 +583,7 @@ impl MainWindow {
             density,
             color,
             todo_badge,
+            dot_state,
         } = view;
         let row = gtk4::ListBoxRow::new();
         row.set_widget_name(&s.stored_id);
@@ -537,10 +603,11 @@ impl MainWindow {
             if let Some(c) = color {
                 dot.add_css_class(&format!("session-color-{c}"));
             }
-            if s.running {
-                dot.add_css_class("running")
-            } else if s.unread {
-                dot.add_css_class("unread")
+            match dot_state {
+                SessionDotState::NeedsInput => dot.add_css_class("needs-input"),
+                SessionDotState::Working => dot.add_css_class("running"),
+                SessionDotState::Unread => dot.add_css_class("unread"),
+                SessionDotState::Idle => {}
             }
             top.append(&dot);
         } else {
@@ -563,7 +630,7 @@ impl MainWindow {
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["session-title"])
             .build();
-        if s.unread {
+        if dot_state == SessionDotState::Unread || s.unread {
             label.add_css_class("unread")
         }
         if s.title.is_empty() {
@@ -715,11 +782,13 @@ impl MainWindow {
         if pinned {
             description.push(l.t("Закреплён", "Pinned", "Angeheftet"));
         }
-        if s.running {
-            description.push(l.t("Идёт ответ", "Running", "Läuft"));
-        }
-        if s.unread {
-            description.push(l.t("Не прочитан", "Unread", "Ungelesen"));
+        match dot_state {
+            SessionDotState::NeedsInput => {
+                description.push(l.t("Требует ответа", "Needs input", "Eingabe erforderlich"))
+            }
+            SessionDotState::Working => description.push(l.t("Идёт ответ", "Running", "Läuft")),
+            SessionDotState::Unread => description.push(l.t("Не прочитан", "Unread", "Ungelesen")),
+            SessionDotState::Idle => {}
         }
         row.update_property(&[
             gtk4::accessible::Property::Label(title),
@@ -944,6 +1013,7 @@ mod projection_tests {
             Some("empty-current"),
             "",
             SidebarSort::Recent,
+            &BTreeMap::new(),
         );
         assert_eq!(
             layout(&groups),
@@ -981,6 +1051,7 @@ mod projection_tests {
                 None,
                 "",
                 SidebarSort::Recent,
+                &BTreeMap::new(),
             );
             assert_eq!(
                 layout(&groups),
@@ -990,7 +1061,17 @@ mod projection_tests {
                 ]
             );
         }
-        assert!(session_groups(&[], false, true, None, None, "", SidebarSort::Recent).is_empty());
+        assert!(session_groups(
+            &[],
+            false,
+            true,
+            None,
+            None,
+            "",
+            SidebarSort::Recent,
+            &BTreeMap::new()
+        )
+        .is_empty());
         assert_eq!(
             layout(&session_groups(
                 &[],
@@ -999,7 +1080,8 @@ mod projection_tests {
                 None,
                 None,
                 "",
-                SidebarSort::Recent
+                SidebarSort::Recent,
+                &BTreeMap::new(),
             )),
             [(0, "", Vec::<&str>::new()), (4, "", Vec::<&str>::new())]
         );
@@ -1031,7 +1113,8 @@ mod projection_tests {
                 None,
                 None,
                 query,
-                SidebarSort::Recent
+                SidebarSort::Recent,
+                &BTreeMap::new(),
             )),
             [
                 (
@@ -1050,7 +1133,8 @@ mod projection_tests {
                 None,
                 None,
                 query,
-                SidebarSort::Recent
+                SidebarSort::Recent,
+                &BTreeMap::new(),
             )),
             [(4, "", vec!["title", "id-КЭШ [a].", "preview", "cwd"])]
         );
@@ -1061,7 +1145,8 @@ mod projection_tests {
             None,
             None,
             "кэш a",
-            SidebarSort::Recent
+            SidebarSort::Recent,
+            &BTreeMap::new(),
         )
         .is_empty());
         assert_eq!(
@@ -1072,7 +1157,8 @@ mod projection_tests {
                 None,
                 None,
                 "",
-                SidebarSort::Recent
+                SidebarSort::Recent,
+                &BTreeMap::new(),
             )),
             [
                 (0, "", vec![]),
@@ -1108,7 +1194,16 @@ mod projection_tests {
 
         let sessions = [a, b, c];
         let ids_for = |sort| {
-            let groups = session_groups(&sessions, true, false, None, None, "", sort);
+            let groups = session_groups(
+                &sessions,
+                true,
+                false,
+                None,
+                None,
+                "",
+                sort,
+                &BTreeMap::new(),
+            );
             groups
                 .get(&(4, String::new()))
                 .unwrap()
@@ -1187,5 +1282,112 @@ mod projection_tests {
         assert!(welcome_hints(Lang::En).contains("F1"));
         assert!(welcome_hints(Lang::De).contains("Strg+K"));
         assert!(welcome_hints(Lang::De).contains("F1"));
+    }
+
+    #[test]
+    fn resolve_session_dot_states_enforces_priority_and_status_sort() {
+        use crate::prompts::{Key, Kind, Prompt};
+        use crate::state::SessionState;
+
+        let mut needs_input = chat("needs", "gui", "");
+        needs_input.unread = true;
+        let working = chat("work", "gui", "");
+        let mut stale_running = chat("stale", "gui", "");
+        stale_running.running = true;
+        stale_running.unread = true;
+        let bg_unread = chat("bg", "gui", "");
+        let active_bg = chat("active-bg", "gui", "");
+        let mut active_server_unread = chat("active-unread", "gui", "");
+        active_server_unread.unread = true;
+
+        let sessions = [
+            needs_input,
+            working,
+            stale_running,
+            bg_unread,
+            active_bg,
+            active_server_unread,
+        ];
+        let mut live = HashMap::new();
+        live.insert(
+            "needs".into(),
+            SessionState {
+                live_id: "needs".into(),
+                stored_id: "needs".into(),
+                is_generating: true,
+                prompts: vec![Prompt {
+                    key: Key {
+                        session: "needs".into(),
+                        generation: Some(1),
+                        id: "p1".into(),
+                        rpc: None,
+                    },
+                    kind: Kind::Clarify {
+                        questions: vec![],
+                        locked: serde_json::Value::Null,
+                    },
+                    busy: false,
+                    error: None,
+                }],
+                ..Default::default()
+            },
+        );
+        live.insert(
+            "work".into(),
+            SessionState {
+                live_id: "work".into(),
+                stored_id: "work".into(),
+                is_generating: true,
+                ..Default::default()
+            },
+        );
+        live.insert(
+            "stale".into(),
+            SessionState {
+                live_id: "stale".into(),
+                stored_id: "stale".into(),
+                is_generating: false,
+                ..Default::default()
+            },
+        );
+
+        let mut unread_finished = HashSet::new();
+        unread_finished.insert("bg".into());
+        unread_finished.insert("active-bg".into());
+
+        let states =
+            resolve_session_dot_states(&sessions, &live, &unread_finished, Some("active-bg"));
+        assert_eq!(states.get("needs"), Some(&SessionDotState::NeedsInput));
+        assert_eq!(states.get("work"), Some(&SessionDotState::Working));
+        // Live idle overrides stale summary.running; unread still applies.
+        assert_eq!(states.get("stale"), Some(&SessionDotState::Unread));
+        assert_eq!(states.get("bg"), Some(&SessionDotState::Unread));
+        assert_eq!(states.get("active-bg"), Some(&SessionDotState::Idle));
+
+        let active_server =
+            resolve_session_dot_states(&sessions, &live, &unread_finished, Some("active-unread"));
+        assert_eq!(
+            active_server.get("active-unread"),
+            Some(&SessionDotState::Unread)
+        );
+
+        let groups = session_groups(
+            &sessions[..4],
+            true,
+            false,
+            None,
+            None,
+            "",
+            SidebarSort::Status,
+            &states,
+        );
+        let ordered: Vec<&str> = groups
+            .get(&(4, String::new()))
+            .unwrap()
+            .iter()
+            .map(|s| s.stored_id.as_str())
+            .collect();
+        assert_eq!(ordered[0], "needs");
+        assert_eq!(ordered[1], "work");
     }
 }
