@@ -8,7 +8,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 mod tool_details;
-#[allow(dead_code)]
 mod tool_format;
 mod tool_steps;
 #[cfg(test)]
@@ -134,6 +133,14 @@ pub fn tool_icon_name(name: &str) -> &'static str {
         || n.contains("window")
     {
         "input-mouse-symbolic"
+    } else if n.contains("a2a")
+        || n.contains("send_message")
+        || n.contains("message_agent")
+        || n.contains("delegate")
+        || n.contains("call_agent")
+        || n.contains("sessions_send")
+    {
+        "mail-send-symbolic"
     } else if n.contains("mcp") || n.contains("network") || n.contains("socket") {
         "network-server-symbolic"
     } else if n.contains("todo") || n.contains("memory") || n.contains("list") {
@@ -207,14 +214,16 @@ pub(super) fn build_tool_card(
         .css_classes(["tool-card", "tool-call-card"])
         .build();
     card.set_widget_name(&key);
-    let name = tool_details::header_name(&tool.name, lang);
+    let raw_mode = source.raw_tool_calls();
+    let head = tool_format::format_header(tool, lang, raw_mode);
     let (status, short_status, icon, style) = tool_label(tool, lang);
+    let tooltip = head.tooltip(status, raw_mode);
     let header = gtk4::Button::builder()
-        .tooltip_text(format!("{name} · {status}"))
+        .tooltip_text(&tooltip)
         .css_classes(["flat", "tool-card-header", "tool-disclosure"])
         .build();
     header.update_property(&[
-        gtk4::accessible::Property::Label(&name),
+        gtk4::accessible::Property::Label(&head.display_name),
         gtk4::accessible::Property::Description(status),
     ]);
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -230,19 +239,36 @@ pub(super) fn build_tool_card(
     row.append(&chevron);
     row.append(
         &gtk4::Image::builder()
-            .icon_name(tool_icon_name(&name))
+            .icon_name(tool_icon_name(&tool.name))
             .css_classes(["tool-icon"])
             .build(),
     );
     row.append(
         &gtk4::Label::builder()
-            .label(&name)
+            .label(&head.display_name)
+            .use_markup(false)
             .xalign(0.0)
-            .hexpand(true)
+            .hexpand(head.summary.is_none())
             .ellipsize(gtk4::pango::EllipsizeMode::End)
             .css_classes(["tool-name"])
             .build(),
     );
+    if let Some(summary) = &head.summary {
+        let mut classes = vec!["caption", "tool-summary"];
+        if head.summary_mono {
+            classes.push("tool-summary-mono");
+        }
+        row.append(
+            &gtk4::Label::builder()
+                .label(summary)
+                .use_markup(false)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .css_classes(classes)
+                .build(),
+        );
+    }
 
     if let Some(d) = tool.duration_s {
         row.append(

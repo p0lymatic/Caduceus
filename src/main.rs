@@ -552,6 +552,27 @@ const BASE_CSS: &str = r#"
 .tool-preview { background: alpha(@window_fg_color, 0.045); border-radius: 6px; }
 .tool-preview-text { padding: 5px 7px; }
 .tool-preview-note { color: alpha(@window_fg_color, 0.79); }
+.tool-summary { color: alpha(@window_fg_color, 0.72); }
+.tool-summary-mono { font-family: monospace; font-size: 0.88em; }
+.tool-fields { padding: 6px 8px; }
+.tool-field-key { font-weight: 600; color: alpha(@window_fg_color, 0.74); }
+.tool-field-val { padding: 0; }
+.tool-terminal-cmd { padding: 6px 8px; }
+.tool-exit-badge {
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-family: monospace;
+    font-size: 0.82em;
+    font-weight: 600;
+}
+.tool-exit-ok { background: alpha(@success_color, 0.16); color: @success_color; }
+.tool-exit-err { background: alpha(@error_color, 0.16); color: @error_color; }
+.tool-field-badge {
+    padding: 1px 6px;
+    border-radius: 6px;
+    background: alpha(@window_fg_color, 0.08);
+}
+.tool-badge-yes { background: alpha(@success_color, 0.14); color: @success_color; }
 
 .tool-chevron {
     transition: transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);

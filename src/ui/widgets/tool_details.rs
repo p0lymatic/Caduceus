@@ -138,7 +138,6 @@ impl ToolSource {
         self.with_current_message(|msg| f(&msg.tools[self.index]))
     }
 
-    #[allow(dead_code)]
     pub(super) fn raw_tool_calls(&self) -> bool {
         self.state
             .upgrade()
@@ -375,6 +374,81 @@ fn write_copy(button: &gtk4::Button, text: &str) {
     }
 }
 
+fn preview_scroll(child: &impl IsA<gtk4::Widget>, height: i32) -> gtk4::ScrolledWindow {
+    let view = gtk4::ScrolledWindow::builder()
+        .propagate_natural_height(true)
+        .max_content_height(height)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vscrollbar_policy(gtk4::PolicyType::Automatic)
+        .child(child)
+        .build();
+    view.add_css_class("tool-preview");
+    view
+}
+
+fn plain_label(text: &str, classes: &[&str]) -> gtk4::Label {
+    gtk4::Label::builder()
+        .label(text)
+        .use_markup(false)
+        .wrap(true)
+        .wrap_mode(gtk4::pango::WrapMode::WordChar)
+        .selectable(true)
+        .xalign(0.)
+        .css_classes(classes.to_vec())
+        .build()
+}
+
+fn render_fields_box(fields: &[tool_format::Field]) -> gtk4::Box {
+    let container = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(4)
+        .css_classes(["tool-fields"])
+        .build();
+    for field in fields {
+        let row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(6)
+            .css_classes(["tool-field-row"])
+            .build();
+        let key = gtk4::Label::builder()
+            .label(format!("{}:", field.label))
+            .use_markup(false)
+            .xalign(0.)
+            .yalign(0.)
+            .valign(gtk4::Align::Start)
+            .css_classes(["caption", "tool-field-key"])
+            .build();
+        row.append(&key);
+        match &field.value {
+            tool_format::FieldValue::Text(p) => {
+                let val = plain_label(&p.text, &["tool-preview-text", "tool-field-val"]);
+                val.set_hexpand(true);
+                row.append(&val);
+            }
+            tool_format::FieldValue::Mono(p) => {
+                let val = plain_label(
+                    &p.text,
+                    &["code-content", "tool-preview-text", "tool-field-val"],
+                );
+                val.set_hexpand(true);
+                row.append(&val);
+            }
+            tool_format::FieldValue::Badge { text, css } => {
+                let badge = gtk4::Label::builder()
+                    .label(text)
+                    .use_markup(false)
+                    .xalign(0.)
+                    .halign(gtk4::Align::Start)
+                    .css_classes(["caption", "tool-field-badge", *css])
+                    .build();
+                row.append(&badge);
+            }
+        }
+        container.append(&row);
+    }
+    container
+}
+
 pub(super) fn body(source: &Rc<ToolSource>, l: ResolvedLang, status: &ToolStatus) -> gtk4::Box {
     let body = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -382,6 +456,7 @@ pub(super) fn body(source: &Rc<ToolSource>, l: ResolvedLang, status: &ToolStatus
         .css_classes(["tool-card-body"])
         .build();
     let budget = source.surface.budget();
+    let raw_mode = source.raw_tool_calls();
     for side in [Side::Input, Side::Output] {
         let section = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
         section.add_css_class("tool-detail-section");
@@ -390,10 +465,86 @@ pub(super) fn body(source: &Rc<ToolSource>, l: ResolvedLang, status: &ToolStatus
         heading.set_hexpand(true);
         head.append(&heading);
         section.append(&head);
-        if let Some(data) = source
-            .with_current_tool(|t| side.text(t).map(|s| preview(s, budget)))
-            .flatten()
-        {
+        let formatted = source
+            .with_current_tool(|t| match side {
+                Side::Input => tool_format::format_input(t, budget, l, raw_mode),
+                Side::Output => tool_format::format_output(t, budget, l, raw_mode),
+            })
+            .flatten();
+        if let Some(formatted) = formatted {
+            let mut truncated = false;
+            let mut escaped = false;
+            let content: gtk4::Widget = match formatted {
+                tool_format::FormattedSection::Raw(data) => {
+                    truncated = data.truncated;
+                    escaped = data.escaped;
+                    plain_label(&data.text, &["code-content", "tool-preview-text"]).upcast()
+                }
+                tool_format::FormattedSection::TerminalInput { command, meta } => {
+                    truncated = command.truncated;
+                    escaped = command.escaped;
+                    let col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                    col.append(&plain_label(
+                        &format!("$ {}", command.text),
+                        &["code-content", "tool-preview-text", "tool-terminal-cmd"],
+                    ));
+                    if !meta.is_empty() {
+                        col.append(&render_fields_box(&meta));
+                    }
+                    col.upcast()
+                }
+                tool_format::FormattedSection::TerminalOutput {
+                    exit_code,
+                    stdout,
+                    stderr,
+                    meta,
+                } => {
+                    if let Some(code) = exit_code {
+                        let cls = if code == 0 {
+                            "tool-exit-ok"
+                        } else {
+                            "tool-exit-err"
+                        };
+                        let badge = gtk4::Label::builder()
+                            .label(format!("exit {code}"))
+                            .use_markup(false)
+                            .valign(gtk4::Align::Center)
+                            .css_classes(["caption", "tool-exit-badge", cls])
+                            .build();
+                        head.append(&badge);
+                    }
+                    let col = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+                    if let Some(out) = stdout {
+                        truncated |= out.truncated;
+                        escaped |= out.escaped;
+                        col.append(&plain_label(
+                            &out.text,
+                            &["code-content", "tool-preview-text"],
+                        ));
+                    }
+                    if let Some(err) = stderr {
+                        truncated |= err.truncated;
+                        escaped |= err.escaped;
+                        col.append(&plain_label(
+                            &err.text,
+                            &["code-content", "tool-preview-text", "tool-status-err"],
+                        ));
+                    }
+                    if !meta.is_empty() {
+                        col.append(&render_fields_box(&meta));
+                    }
+                    col.upcast()
+                }
+                tool_format::FormattedSection::Fields {
+                    fields,
+                    truncated: t,
+                    escaped: e,
+                } => {
+                    truncated = t;
+                    escaped = e;
+                    render_fields_box(&fields).upcast()
+                }
+            };
             let copy_label = side.copy_label(l);
             let copy = gtk4::Button::builder()
                 .icon_name("edit-copy-symbolic")
@@ -412,25 +563,8 @@ pub(super) fn body(source: &Rc<ToolSource>, l: ResolvedLang, status: &ToolStatus
                 }
             });
             head.append(&copy);
-            let lab = gtk4::Label::builder()
-                .label(&data.text)
-                .use_markup(false)
-                .wrap(true)
-                .wrap_mode(gtk4::pango::WrapMode::WordChar)
-                .selectable(true)
-                .xalign(0.)
-                .css_classes(["code-content", "tool-preview-text"])
-                .build();
-            let view = gtk4::ScrolledWindow::builder()
-                .propagate_natural_height(true)
-                .max_content_height(budget.height)
-                .hscrollbar_policy(gtk4::PolicyType::Never)
-                .vscrollbar_policy(gtk4::PolicyType::Automatic)
-                .child(&lab)
-                .build();
-            view.add_css_class("tool-preview");
-            section.append(&view);
-            if data.truncated {
+            section.append(&preview_scroll(&content, budget.height));
+            if truncated {
                 section.append(&caption(
                     l.t(
                         "Предпросмотр сокращён. Можно скопировать весь полученный текст.",
@@ -440,7 +574,7 @@ pub(super) fn body(source: &Rc<ToolSource>, l: ResolvedLang, status: &ToolStatus
                     "tool-preview-note",
                 ));
             }
-            if data.escaped {
+            if escaped {
                 section.append(&caption(l.t(
                     "Управляющие символы обозначены явно; при копировании сохраняется полученный текст.",
                     "Control characters are shown visibly; copying keeps the received text.",
