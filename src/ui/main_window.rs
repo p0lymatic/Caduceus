@@ -2726,7 +2726,10 @@ impl MainWindow {
             self.window.remove_css_class("hermes-desktop");
             self.return_to_chat();
         }
-        self.inner.status.root.set_visible(desktop);
+        self.inner
+            .status
+            .root
+            .set_visible(desktop && st.config.appearance.show_statusbar);
         self.inner.desktop_title.set_visible(desktop);
         self.inner.chat_title_lbl.set_visible(!desktop);
         self.inner.classic_status.set_visible(!desktop);
@@ -2788,6 +2791,18 @@ impl MainWindow {
         if !st.config.appearance.composer_show_timer {
             self.inner.turn_timer_lbl.set_visible(false);
         }
+    }
+
+    fn toggle_statusbar(&self) {
+        let save_err = {
+            let mut st = self.inner.state.borrow_mut();
+            st.config.appearance.show_statusbar = !st.config.appearance.show_statusbar;
+            st.config.save().err()
+        };
+        if let Some(err) = save_err {
+            self.show_error(&err);
+        }
+        self.refresh_appearance();
     }
 
     fn open_command_palette(&self) {
@@ -2857,6 +2872,31 @@ impl MainWindow {
         help.connect_clicked(move |_| {
             mw.open_keyboard_help(previous.clone());
         });
+        let statusbar_action = {
+            let st = self.inner.state.borrow();
+            (st.config.appearance.ui_style != "classic").then(|| {
+                let visible = st.config.appearance.show_statusbar;
+                let title = if visible {
+                    lang.t(
+                        "Скрыть строку состояния",
+                        "Hide status bar",
+                        "Statusleiste ausblenden",
+                    )
+                } else {
+                    lang.t(
+                        "Показать строку состояния",
+                        "Show status bar",
+                        "Statusleiste anzeigen",
+                    )
+                };
+                let button = gtk4::Button::new();
+                let mw = self.clone();
+                button.connect_clicked(move |_| {
+                    mw.toggle_statusbar();
+                });
+                (title, button)
+            })
+        };
         let text_scale_actions = [
             (text_scale::increase_title(lang), text_scale::Step::Increase),
             (text_scale::decrease_title(lang), text_scale::Step::Decrease),
@@ -2897,6 +2937,7 @@ impl MainWindow {
                 (chat_find::title(lang), self.inner.chat_find.button.clone()),
             ])
             .chain(outline)
+            .chain(statusbar_action)
             .chain(text_scale_actions)
             .chain([(shortcuts::title(lang), help)])
             .map(|(title, button)| (title, Action::Button(button)))

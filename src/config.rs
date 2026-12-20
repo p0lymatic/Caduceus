@@ -87,6 +87,7 @@ pub struct AppearanceConfig {
     pub sidebar_sort: SidebarSort,
     pub show_timestamps: bool,
     pub expand_thinking: bool,
+    pub show_statusbar: bool,
     pub chat_max_width: i32,
     pub bubble_style: String,
     pub accent_preset: String,
@@ -116,6 +117,7 @@ impl Default for AppearanceConfig {
             sidebar_sort: SidebarSort::default(),
             show_timestamps: false,
             expand_thinking: false,
+            show_statusbar: true,
             chat_max_width: 880,
             bubble_style: "filled".to_string(),
             accent_preset: "system".to_string(),
@@ -811,5 +813,19 @@ mod tests {
         let loaded: AppearanceConfig = toml::from_str(&encoded).expect("deserialize");
         assert!(loaded.show_timestamps);
         assert!(loaded.expand_thinking);
+    }
+
+    #[test]
+    fn test_show_statusbar_defaults_true_and_roundtrips() {
+        let missing: AppearanceConfig = toml::from_str("font_size = 15\n").expect("parse");
+        assert!(missing.show_statusbar);
+
+        let cfg = AppearanceConfig {
+            show_statusbar: false,
+            ..AppearanceConfig::default()
+        };
+        let encoded = toml::to_string_pretty(&cfg).expect("serialize");
+        let loaded: AppearanceConfig = toml::from_str(&encoded).expect("deserialize");
+        assert!(!loaded.show_statusbar);
     }
 }
