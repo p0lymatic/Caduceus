@@ -1,6 +1,89 @@
 use super::*;
-use crate::{i18n::ResolvedLang as Lang, state::SessionSummary};
+use crate::{
+    config::{SidebarDensity, SidebarSort},
+    i18n::ResolvedLang as Lang,
+    state::SessionSummary,
+};
 use std::collections::BTreeMap;
+
+pub(in crate::ui) const SIDEBAR_DENSITIES: [SidebarDensity; 3] = [
+    SidebarDensity::Compact,
+    SidebarDensity::Comfortable,
+    SidebarDensity::Detailed,
+];
+
+pub(in crate::ui) const SIDEBAR_SORTS: [SidebarSort; 4] = [
+    SidebarSort::Recent,
+    SidebarSort::Created,
+    SidebarSort::Status,
+    SidebarSort::Title,
+];
+
+pub(in crate::ui) fn density_label(density: SidebarDensity, l: Lang) -> &'static str {
+    match density {
+        SidebarDensity::Compact => l.t("Компактный", "Compact", "Kompakt"),
+        SidebarDensity::Comfortable => l.t("Обычный", "Comfortable", "Komfortabel"),
+        SidebarDensity::Detailed => l.t("Подробный", "Detailed", "Ausführlich"),
+    }
+}
+
+pub(in crate::ui) fn sort_label(sort: SidebarSort, l: Lang) -> &'static str {
+    match sort {
+        SidebarSort::Recent => l.t("Недавние", "Recent", "Zuletzt aktiv"),
+        SidebarSort::Created => l.t("По дате создания", "Created", "Erstellt"),
+        SidebarSort::Status => l.t("По статусу", "Status", "Status"),
+        SidebarSort::Title => l.t("По названию", "Title", "Titel"),
+    }
+}
+
+fn sort_sessions(rows: &mut [&SessionSummary], sort: SidebarSort) {
+    match sort {
+        SidebarSort::Recent => {}
+        SidebarSort::Created => {
+            rows.sort_by(|a, b| {
+                b.started_at
+                    .total_cmp(&a.started_at)
+                    .then_with(|| b.last_active.total_cmp(&a.last_active))
+                    .then_with(|| a.stored_id.cmp(&b.stored_id))
+            });
+        }
+        SidebarSort::Status => {
+            let rank = |s: &SessionSummary| {
+                if s.running {
+                    0u8
+                } else if s.unread {
+                    1u8
+                } else {
+                    2u8
+                }
+            };
+            rows.sort_by(|a, b| {
+                rank(a)
+                    .cmp(&rank(b))
+                    .then_with(|| {
+                        b.last_active
+                            .max(b.started_at)
+                            .total_cmp(&a.last_active.max(a.started_at))
+                    })
+                    .then_with(|| a.stored_id.cmp(&b.stored_id))
+            });
+        }
+        SidebarSort::Title => {
+            let key = |s: &SessionSummary| {
+                if s.title.is_empty() {
+                    s.stored_id.to_lowercase()
+                } else {
+                    s.title.to_lowercase()
+                }
+            };
+            rows.sort_by(|a, b| {
+                key(a)
+                    .cmp(&key(b))
+                    .then_with(|| a.stored_id.cmp(&b.stored_id))
+            });
+        }
+    }
+}
 
 pub(super) fn session_eligible(session: &SessionSummary, active: Option<&str>) -> bool {
     !session.archived
@@ -38,6 +121,7 @@ fn session_groups<'a>(
     pins: Option<&[String]>,
     active: Option<&str>,
     query: &str,
+    sort: SidebarSort,
 ) -> SessionGroups<'a> {
     let mut groups = SessionGroups::new();
     for sess in sessions {
@@ -71,6 +155,9 @@ fn session_groups<'a>(
         groups.entry((0, String::new())).or_default();
         groups.entry((4, String::new())).or_default();
     }
+    for rows in groups.values_mut() {
+        sort_sessions(rows, sort);
+    }
     groups
 }
 
@@ -80,6 +167,8 @@ impl MainWindow {
         let st = self.state().borrow();
         let l = self.lang();
         let desktop = st.config.appearance.ui_style != "classic";
+        let density = st.config.appearance.sidebar_density;
+        let sort = st.config.appearance.sidebar_sort;
         let backend = &st.config.hermes;
         let pins = backend.pins.get(&backend.active_instance_id);
         let collapsed = backend.collapsed_groups.get(&backend.active_instance_id);
@@ -90,7 +179,7 @@ impl MainWindow {
             .and_then(|id| st.live_sessions.get(id))
             .map(|s| &s.stored_id);
         let sig = format!(
-            "{l:?}{desktop}{:?}{:?}{pins:?}{collapsed:?}{active:?}{query}{:?}",
+            "{l:?}{desktop}{density:?}{sort:?}{:?}{:?}{pins:?}{collapsed:?}{active:?}{query}{:?}",
             backend.active_instance_id, backend.group_projects, st.sessions
         );
         if self.inner.last_sessions_sig.borrow().as_str() == sig {
@@ -108,6 +197,7 @@ impl MainWindow {
             pins.map(Vec::as_slice),
             active.map(String::as_str),
             &query,
+            sort,
         );
         if !query.is_empty() && groups.is_empty() {
             let panel = gtk4::Box::builder()
@@ -232,6 +322,7 @@ impl MainWindow {
                         mw.refresh_sessions()
                     });
                     row.append(&group);
+                    row.append(&self.list_options_button(l, sort, density));
                     let history = gtk4::Button::builder()
                         .icon_name("document-open-recent-symbolic")
                         .tooltip_text(desktop::Route::History.label(l))
@@ -267,7 +358,7 @@ impl MainWindow {
                 }
             }
             for sess in sessions {
-                let row = self.session_row(l, sess, desktop, idx == 0);
+                let row = self.session_row(l, sess, desktop, idx == 0, density);
                 list.append(&row);
                 if active == Some(&sess.stored_id) {
                     list.select_row(Some(&row))
@@ -276,12 +367,120 @@ impl MainWindow {
         }
     }
 
+    fn list_options_button(
+        &self,
+        l: Lang,
+        current_sort: SidebarSort,
+        current_density: SidebarDensity,
+    ) -> gtk4::MenuButton {
+        let pop = gtk4::Popover::new();
+        let body = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(2)
+            .margin_start(4)
+            .margin_end(4)
+            .margin_top(4)
+            .margin_bottom(4)
+            .build();
+        let header = |text: &str| {
+            gtk4::Label::builder()
+                .label(text)
+                .xalign(0.)
+                .margin_start(8)
+                .margin_top(4)
+                .margin_bottom(2)
+                .css_classes(["caption", "dim-label"])
+                .build()
+        };
+        body.append(&header(l.t("Сортировка", "Sort by", "Sortieren nach")));
+        for sort in SIDEBAR_SORTS {
+            let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            let lab = gtk4::Label::builder()
+                .label(sort_label(sort, l))
+                .xalign(0.)
+                .hexpand(true)
+                .build();
+            line.append(&lab);
+            if sort == current_sort {
+                line.append(&gtk4::Image::from_icon_name("object-select-symbolic"));
+            }
+            let btn = gtk4::Button::builder()
+                .child(&line)
+                .css_classes(["flat"])
+                .build();
+            let mw = self.clone();
+            let weak = pop.downgrade();
+            btn.connect_clicked(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    p.popdown();
+                }
+                let res = {
+                    let mut st = mw.state().borrow_mut();
+                    st.config.appearance.sidebar_sort = sort;
+                    st.config.save()
+                };
+                if let Err(e) = res {
+                    mw.show_error(&e);
+                }
+                mw.refresh_sessions();
+            });
+            body.append(&btn);
+        }
+        body.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+        body.append(&header(l.t("Плотность", "Density", "Dichte")));
+        for density in SIDEBAR_DENSITIES {
+            let line = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            let lab = gtk4::Label::builder()
+                .label(density_label(density, l))
+                .xalign(0.)
+                .hexpand(true)
+                .build();
+            line.append(&lab);
+            if density == current_density {
+                line.append(&gtk4::Image::from_icon_name("object-select-symbolic"));
+            }
+            let btn = gtk4::Button::builder()
+                .child(&line)
+                .css_classes(["flat"])
+                .build();
+            let mw = self.clone();
+            let weak = pop.downgrade();
+            btn.connect_clicked(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    p.popdown();
+                }
+                let res = {
+                    let mut st = mw.state().borrow_mut();
+                    st.config.appearance.sidebar_density = density;
+                    st.config.save()
+                };
+                if let Err(e) = res {
+                    mw.show_error(&e);
+                }
+                mw.refresh_sessions();
+            });
+            body.append(&btn);
+        }
+        pop.set_child(Some(&body));
+        let btn = gtk4::MenuButton::builder()
+            .icon_name("view-sort-descending-symbolic")
+            .tooltip_text(l.t("Вид списка", "List options", "Listenansicht"))
+            .popover(&pop)
+            .css_classes(["flat", "group-button"])
+            .build();
+        if current_density != SidebarDensity::Compact || current_sort != SidebarSort::Recent {
+            btn.add_css_class("accent");
+        }
+        btn
+    }
+
     fn session_row(
         &self,
         l: Lang,
         s: &SessionSummary,
         desktop: bool,
         pinned: bool,
+        density: SidebarDensity,
     ) -> gtk4::ListBoxRow {
         let row = gtk4::ListBoxRow::new();
         row.set_widget_name(&s.stored_id);
@@ -323,7 +522,7 @@ impl MainWindow {
         }
         top.append(&label);
         if desktop {
-            let time = if time.is_empty() {
+            let tip_time = if time.is_empty() {
                 String::new()
             } else {
                 format!("\n{time}")
@@ -333,11 +532,88 @@ impl MainWindow {
             } else {
                 format!("\n{}", s.cwd)
             };
-            row.set_tooltip_text(Some(&format!("{title}{time}{detail}")));
+            row.set_tooltip_text(Some(&format!("{title}{tip_time}{detail}")));
             if !s.parent_id.is_empty() {
                 top.append(&gtk4::Image::from_icon_name("go-next-symbolic"))
             }
-            row.set_child(Some(&top));
+            match density {
+                SidebarDensity::Compact => row.set_child(Some(&top)),
+                SidebarDensity::Comfortable => {
+                    let col = gtk4::Box::builder()
+                        .orientation(gtk4::Orientation::Vertical)
+                        .spacing(2)
+                        .build();
+                    col.append(&top);
+                    let mut parts = Vec::new();
+                    if !time.is_empty() {
+                        parts.push(time.as_str());
+                    }
+                    if !s.model.trim().is_empty() {
+                        parts.push(s.model.trim());
+                    }
+                    let meta = if !parts.is_empty() {
+                        parts.join(" · ")
+                    } else {
+                        s.preview.trim().to_string()
+                    };
+                    if !meta.is_empty() {
+                        col.append(
+                            &gtk4::Label::builder()
+                                .label(&meta)
+                                .xalign(0.)
+                                .single_line_mode(true)
+                                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                                .css_classes(["dim-label", "caption", "session-meta"])
+                                .build(),
+                        );
+                    }
+                    row.set_child(Some(&col));
+                }
+                SidebarDensity::Detailed => {
+                    let col = gtk4::Box::builder()
+                        .orientation(gtk4::Orientation::Vertical)
+                        .spacing(2)
+                        .build();
+                    col.append(&top);
+                    if !s.preview.trim().is_empty() {
+                        col.append(
+                            &gtk4::Label::builder()
+                                .label(s.preview.trim())
+                                .xalign(0.)
+                                .single_line_mode(true)
+                                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                                .css_classes(["dim-label", "caption", "session-preview"])
+                                .build(),
+                        );
+                    }
+                    let mut parts = Vec::new();
+                    if !time.is_empty() {
+                        parts.push(time);
+                    }
+                    if !s.model.trim().is_empty() {
+                        parts.push(s.model.trim().to_string());
+                    }
+                    if s.message_count > 0 {
+                        parts.push(match l {
+                            Lang::Ru => format!("{} сообщ.", s.message_count),
+                            Lang::En => format!("{} msgs", s.message_count),
+                            Lang::De => format!("{} Nachr.", s.message_count),
+                        });
+                    }
+                    if !parts.is_empty() {
+                        col.append(
+                            &gtk4::Label::builder()
+                                .label(parts.join(" · "))
+                                .xalign(0.)
+                                .single_line_mode(true)
+                                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                                .css_classes(["dim-label", "caption", "session-meta"])
+                                .build(),
+                        );
+                    }
+                    row.set_child(Some(&col));
+                }
+            }
         } else {
             top.append(
                 &gtk4::Label::builder()
@@ -583,6 +859,7 @@ mod projection_tests {
             Some(&pins),
             Some("empty-current"),
             "",
+            SidebarSort::Recent,
         );
         assert_eq!(
             layout(&groups),
@@ -612,7 +889,15 @@ mod projection_tests {
         ];
         let pins = ["local-pin".into()];
         for group_projects in [false, true] {
-            let groups = session_groups(&sessions, false, group_projects, Some(&pins), None, "");
+            let groups = session_groups(
+                &sessions,
+                false,
+                group_projects,
+                Some(&pins),
+                None,
+                "",
+                SidebarSort::Recent,
+            );
             assert_eq!(
                 layout(&groups),
                 [
@@ -621,9 +906,17 @@ mod projection_tests {
                 ]
             );
         }
-        assert!(session_groups(&[], false, true, None, None, "").is_empty());
+        assert!(session_groups(&[], false, true, None, None, "", SidebarSort::Recent).is_empty());
         assert_eq!(
-            layout(&session_groups(&[], true, true, None, None, "")),
+            layout(&session_groups(
+                &[],
+                true,
+                true,
+                None,
+                None,
+                "",
+                SidebarSort::Recent
+            )),
             [(0, "", Vec::<&str>::new()), (4, "", Vec::<&str>::new())]
         );
     }
@@ -647,7 +940,15 @@ mod projection_tests {
         ];
         let query = "кэш [a].";
         assert_eq!(
-            layout(&session_groups(&sessions, true, true, None, None, query)),
+            layout(&session_groups(
+                &sessions,
+                true,
+                true,
+                None,
+                None,
+                query,
+                SidebarSort::Recent
+            )),
             [
                 (
                     1,
@@ -658,12 +959,37 @@ mod projection_tests {
             ]
         );
         assert_eq!(
-            layout(&session_groups(&sessions, false, true, None, None, query)),
+            layout(&session_groups(
+                &sessions,
+                false,
+                true,
+                None,
+                None,
+                query,
+                SidebarSort::Recent
+            )),
             [(4, "", vec!["title", "id-КЭШ [a].", "preview", "cwd"])]
         );
-        assert!(session_groups(&sessions, true, true, None, None, "кэш a").is_empty());
+        assert!(session_groups(
+            &sessions,
+            true,
+            true,
+            None,
+            None,
+            "кэш a",
+            SidebarSort::Recent
+        )
+        .is_empty());
         assert_eq!(
-            layout(&session_groups(&sessions, true, true, None, None, "")),
+            layout(&session_groups(
+                &sessions,
+                true,
+                true,
+                None,
+                None,
+                "",
+                SidebarSort::Recent
+            )),
             [
                 (0, "", vec![]),
                 (
@@ -675,5 +1001,41 @@ mod projection_tests {
                 (4, "", vec!["recent"]),
             ]
         );
+    }
+
+    #[test]
+    fn sort_orders_apply_within_groups() {
+        let mut a = chat("a", "gui", "");
+        a.title = "Beta".into();
+        a.started_at = 200.0;
+        a.last_active = 250.0;
+
+        let mut b = chat("b", "gui", "");
+        b.title = "alpha".into();
+        b.started_at = 100.0;
+        b.last_active = 500.0;
+        b.unread = true;
+
+        let mut c = chat("c", "gui", "");
+        c.title = "Gamma".into();
+        c.started_at = 300.0;
+        c.last_active = 150.0;
+        c.running = true;
+
+        let sessions = [a, b, c];
+        let ids_for = |sort| {
+            let groups = session_groups(&sessions, true, false, None, None, "", sort);
+            groups
+                .get(&(4, String::new()))
+                .unwrap()
+                .iter()
+                .map(|s| s.stored_id.as_str())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(ids_for(SidebarSort::Recent), vec!["a", "b", "c"]);
+        assert_eq!(ids_for(SidebarSort::Created), vec!["c", "a", "b"]);
+        assert_eq!(ids_for(SidebarSort::Status), vec!["c", "b", "a"]);
+        assert_eq!(ids_for(SidebarSort::Title), vec!["b", "a", "c"]);
     }
 }

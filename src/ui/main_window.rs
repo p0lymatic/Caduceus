@@ -21,7 +21,7 @@ mod quick_switch;
 mod saved_history;
 mod session_menu;
 mod shortcuts;
-mod sidebar;
+pub(super) mod sidebar;
 #[cfg(test)]
 mod steps_tests;
 mod text_scale;

@@ -56,6 +56,25 @@ impl Default for HermesInstance {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SidebarDensity {
+    #[default]
+    Compact,
+    Comfortable,
+    Detailed,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SidebarSort {
+    #[default]
+    Recent,
+    Created,
+    Status,
+    Title,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppearanceConfig {
@@ -64,6 +83,8 @@ pub struct AppearanceConfig {
     pub code_font_size: u32,
     pub card_radius: u32,
     pub message_spacing: String,
+    pub sidebar_density: SidebarDensity,
+    pub sidebar_sort: SidebarSort,
     pub chat_max_width: i32,
     pub bubble_style: String,
     pub accent_preset: String,
@@ -89,6 +110,8 @@ impl Default for AppearanceConfig {
             code_font_size: 13,
             card_radius: 12,
             message_spacing: "normal".to_string(),
+            sidebar_density: SidebarDensity::default(),
+            sidebar_sort: SidebarSort::default(),
             chat_max_width: 880,
             bubble_style: "filled".to_string(),
             accent_preset: "system".to_string(),
@@ -653,6 +676,38 @@ mod tests {
             assert_eq!(parsed.keep_awake, expected);
             let encoded = toml::to_string_pretty(&parsed).expect("serialize config");
             assert!(encoded.contains(&format!("keep_awake = \"{raw}\"")));
+        }
+    }
+
+    #[test]
+    fn test_sidebar_density_and_sort_defaults_and_roundtrip() {
+        let missing: Config = toml::from_str("language = \"en\"\n").expect("parse config");
+        assert_eq!(missing.appearance.sidebar_density, SidebarDensity::Compact);
+        assert_eq!(missing.appearance.sidebar_sort, SidebarSort::Recent);
+
+        for (raw, expected) in [
+            ("compact", SidebarDensity::Compact),
+            ("comfortable", SidebarDensity::Comfortable),
+            ("detailed", SidebarDensity::Detailed),
+        ] {
+            let parsed: AppearanceConfig =
+                toml::from_str(&format!("sidebar_density = \"{raw}\"\n")).expect("parse density");
+            assert_eq!(parsed.sidebar_density, expected);
+            let encoded = toml::to_string_pretty(&parsed).expect("serialize appearance");
+            assert!(encoded.contains(&format!("sidebar_density = \"{raw}\"")));
+        }
+
+        for (raw, expected) in [
+            ("recent", SidebarSort::Recent),
+            ("created", SidebarSort::Created),
+            ("status", SidebarSort::Status),
+            ("title", SidebarSort::Title),
+        ] {
+            let parsed: AppearanceConfig =
+                toml::from_str(&format!("sidebar_sort = \"{raw}\"\n")).expect("parse sort");
+            assert_eq!(parsed.sidebar_sort, expected);
+            let encoded = toml::to_string_pretty(&parsed).expect("serialize appearance");
+            assert!(encoded.contains(&format!("sidebar_sort = \"{raw}\"")));
         }
     }
 }

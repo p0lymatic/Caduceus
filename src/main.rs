@@ -722,6 +722,7 @@ popover > contents {
 .section-row .pin-hint { opacity: 0.79; margin: 0 0 7px 24px; }
 .hermes-desktop .session-title { font-weight: 400; font-size: 0.96em; }
 .hermes-desktop .session-title.unread { font-weight: 650; }
+.session-meta { font-size: 0.78em; opacity: 0.72; }
 .session-marker { min-width: 6px; min-height: 6px; border-radius: 99px; background-color: alpha(@window_fg_color, 0.23); }
 .session-marker.unread, row:selected .session-marker { background-color: @accent_color; }
 .session-marker.running { background-color: @success_color; }

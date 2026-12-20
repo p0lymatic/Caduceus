@@ -310,6 +310,36 @@ fn open_preferences_inner(
         .selected(spacing_idx)
         .build();
 
+    let sidebar_density_labels = super::main_window::sidebar::SIDEBAR_DENSITIES
+        .map(|d| super::main_window::sidebar::density_label(d, lang));
+    let sidebar_density_model = gtk4::StringList::new(&sidebar_density_labels);
+    let sidebar_density_idx = super::main_window::sidebar::SIDEBAR_DENSITIES
+        .iter()
+        .position(|&d| d == cfg.appearance.sidebar_density)
+        .unwrap_or(0) as u32;
+    let sidebar_density_row = adw::ComboRow::builder()
+        .title(lang.t(
+            "Плотность списка чатов",
+            "Sidebar density",
+            "Dichte der Chatliste",
+        ))
+        .model(&sidebar_density_model)
+        .selected(sidebar_density_idx)
+        .build();
+
+    let sidebar_sort_labels = super::main_window::sidebar::SIDEBAR_SORTS
+        .map(|s| super::main_window::sidebar::sort_label(s, lang));
+    let sidebar_sort_model = gtk4::StringList::new(&sidebar_sort_labels);
+    let sidebar_sort_idx = super::main_window::sidebar::SIDEBAR_SORTS
+        .iter()
+        .position(|&s| s == cfg.appearance.sidebar_sort)
+        .unwrap_or(0) as u32;
+    let sidebar_sort_row = adw::ComboRow::builder()
+        .title(lang.t("Сортировка чатов", "Chat sort order", "Chat-Sortierung"))
+        .model(&sidebar_sort_model)
+        .selected(sidebar_sort_idx)
+        .build();
+
     let radius_row = adw::SpinRow::with_range(0.0, 24.0, 2.0);
     radius_row.set_title(tr(lang, "card_radius"));
     radius_row.set_value(cfg.appearance.card_radius as f64);
@@ -326,6 +356,8 @@ fn open_preferences_inner(
     style_group.add(&accent_row);
     style_group.add(&bubble_row);
     style_group.add(&spacing_row);
+    style_group.add(&sidebar_density_row);
+    style_group.add(&sidebar_sort_row);
     style_group.add(&radius_row);
     style_group.add(&width_row);
     style_group.add(&anim_row);
@@ -552,6 +584,8 @@ fn open_preferences_inner(
         let accent_row = accent_row.clone();
         let bubble_row = bubble_row.clone();
         let spacing_row = spacing_row.clone();
+        let sidebar_density_row = sidebar_density_row.clone();
+        let sidebar_sort_row = sidebar_sort_row.clone();
         let radius_row = radius_row.clone();
         let width_row = width_row.clone();
         let anim_row = anim_row.clone();
@@ -569,6 +603,10 @@ fn open_preferences_inner(
         Rc::new(move |reconnect: bool| {
             let old_lang = resolve_lang(&state.borrow().config.language);
             let old_style = state.borrow().config.appearance.ui_style.clone();
+            let old_sidebar = (
+                state.borrow().config.appearance.sidebar_density,
+                state.borrow().config.appearance.sidebar_sort,
+            );
             let old_connection = state.borrow().config.active_instance();
             let (new_cfg, lang_changed) = {
                 let mut st = state.borrow_mut();
@@ -626,6 +664,15 @@ fn open_preferences_inner(
                     .get(spacing_row.selected() as usize)
                     .unwrap_or(&"normal")
                     .to_string();
+                st.config.appearance.sidebar_density =
+                    super::main_window::sidebar::SIDEBAR_DENSITIES
+                        .get(sidebar_density_row.selected() as usize)
+                        .copied()
+                        .unwrap_or_default();
+                st.config.appearance.sidebar_sort = super::main_window::sidebar::SIDEBAR_SORTS
+                    .get(sidebar_sort_row.selected() as usize)
+                    .copied()
+                    .unwrap_or_default();
                 st.config.appearance.card_radius = radius_row.value().round() as u32;
                 st.config.appearance.chat_max_width = width_row.value().round() as i32;
                 st.config.appearance.animations_enabled = anim_row.is_active();
@@ -678,7 +725,15 @@ fn open_preferences_inner(
                 UiCommand::UpdateConfig(new_cfg)
             };
             let _ = ui_tx.send_blocking(cmd);
-            if state.borrow().config.appearance.ui_style != old_style && !lang_changed {
+            let sidebar_changed = {
+                let st = state.borrow();
+                st.config.appearance.ui_style != old_style
+                    || (
+                        st.config.appearance.sidebar_density,
+                        st.config.appearance.sidebar_sort,
+                    ) != old_sidebar
+            };
+            if sidebar_changed && !lang_changed {
                 crate::i18n::notify_language_changed();
             }
 
@@ -750,6 +805,8 @@ fn open_preferences_inner(
     wire_change!(accent_row, connect_selected_notify);
     wire_change!(bubble_row, connect_selected_notify);
     wire_change!(spacing_row, connect_selected_notify);
+    wire_change!(sidebar_density_row, connect_selected_notify);
+    wire_change!(sidebar_sort_row, connect_selected_notify);
     wire_change!(radius_row, connect_value_notify);
     wire_change!(width_row, connect_value_notify);
     wire_change!(anim_row, connect_active_notify);
