@@ -130,14 +130,32 @@ impl MainWindow {
                     .iter()
                     .map(|s| s.split_once(" · ").unwrap().0)
                     .collect::<Vec<_>>(),
-                [
-                    "read_file",
-                    "read_file",
-                    "clarify",
-                    "search_files",
-                    "skill_view",
-                    "web_search"
-                ]
+                match lang {
+                    "ru" => [
+                        "Чтение файла (read_file)",
+                        "Чтение файла (read_file)",
+                        "Уточнение (clarify)",
+                        "Поиск файлов (search_files)",
+                        "Навык (skill_view)",
+                        "Поиск в сети (web_search)",
+                    ],
+                    "en" => [
+                        "Read file (read_file)",
+                        "Read file (read_file)",
+                        "Clarify (clarify)",
+                        "Search files (search_files)",
+                        "Skill (skill_view)",
+                        "Web search (web_search)",
+                    ],
+                    _ => [
+                        "Datei lesen (read_file)",
+                        "Datei lesen (read_file)",
+                        "Rückfrage (clarify)",
+                        "Dateien suchen (search_files)",
+                        "Skill (skill_view)",
+                        "Websuche (web_search)",
+                    ],
+                }
             );
             assert!(heads.iter().any(|h| h.contains(match lang {
                 "ru" => "Ошибка",
@@ -154,11 +172,11 @@ impl MainWindow {
             settle().await;
             assert_eq!(find_all::<gtk4::Box>(first, "tool-call-card").len(), 2);
             let cards = find_all::<gtk4::Button>(first, "tool-disclosure");
-            assert!(cards[0].tooltip_text().unwrap().starts_with("read_file · "));
+            assert!(cards[0].tooltip_text().unwrap().contains("(read_file) · "));
             assert!(cards[1]
                 .tooltip_text()
                 .unwrap()
-                .starts_with("search_files · "));
+                .contains("(search_files) · "));
             assert!(revealer(&grouped[1]).child().is_none());
             shot(&format!("tool-steps-{lang}"));
             h.emit_clicked();

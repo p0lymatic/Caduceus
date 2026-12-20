@@ -405,8 +405,8 @@ impl SpotlightWindow {
         assert!(widgets::<gtk4::Box>(&sp.inner.response_box)
             .iter()
             .all(|w| !w.has_css_class("tool-steps")));
-        assert!(button(&sp.window, "read_file · Успешно").is_mapped());
-        assert!(button(&sp.window, "search_files · Успешно").is_mapped());
+        assert!(button(&sp.window, "Чтение файла (read_file) · Успешно").is_mapped());
+        assert!(button(&sp.window, "Поиск файлов (search_files) · Успешно").is_mapped());
         st.borrow_mut()
             .live_sessions
             .get_mut("sample")

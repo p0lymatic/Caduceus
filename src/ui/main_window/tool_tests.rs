@@ -647,6 +647,104 @@ impl MainWindow {
                 ));
             }
         }
+        {
+            // Verify pretty terminal/A2A cards and raw_tool_calls toggle.
+            let pretty_raw_term_in = r#"{"command":"cargo test --locked","cwd":"/repo"}"#;
+            let pretty_raw_term_out = r#"{"exit_code":0,"output":"ok"}"#;
+            let pretty_raw_a2a_in = r#"{"to":"researcher","message":"Проверь релиз"}"#;
+            {
+                let state = self.state();
+                let mut st = state.borrow_mut();
+                st.config.language = "ru".into();
+                st.config.appearance.raw_tool_calls = false;
+                let mut msg =
+                    ChatMessage::plain("pretty-msg".into(), MessageRole::Assistant, String::new());
+                msg.tools.push(crate::state::ToolCallItem {
+                    tool_id: "pretty-term".into(),
+                    run_scope: crate::state::ToolRunScope::Live,
+                    name: "terminal".into(),
+                    args_text: pretty_raw_term_in.into(),
+                    result_text: Some(pretty_raw_term_out.into()),
+                    status: crate::state::ToolStatus::Done,
+                    duration_s: Some(0.5),
+                });
+                msg.tools.push(crate::state::ToolCallItem {
+                    tool_id: "pretty-a2a".into(),
+                    run_scope: crate::state::ToolRunScope::Live,
+                    name: "a2a_send".into(),
+                    args_text: pretty_raw_a2a_in.into(),
+                    result_text: None,
+                    status: crate::state::ToolStatus::Done,
+                    duration_s: None,
+                });
+                st.live_sessions.insert(
+                    session.into(),
+                    crate::state::SessionState {
+                        live_id: session.into(),
+                        stored_id: session.into(),
+                        title: "Pretty tool cards".into(),
+                        messages: vec![msg],
+                        ..Default::default()
+                    },
+                );
+                st.main_session_id = Some(session.into());
+            }
+            self.refresh_chat();
+            settle().await;
+            let cards = children::<gtk4::Box>(&self.inner.messages_box)
+                .into_iter()
+                .filter(|b| b.has_css_class("tool-call-card"))
+                .collect::<Vec<_>>();
+            assert_eq!(cards.len(), 2);
+            let term_card = &cards[0];
+            let a2a_card = &cards[1];
+            assert!(children::<gtk4::Label>(term_card)
+                .iter()
+                .any(|l| l.has_css_class("tool-summary") && l.text() == "$ cargo test --locked"));
+            assert!(children::<gtk4::Label>(a2a_card)
+                .iter()
+                .any(|l| l.has_css_class("tool-summary") && l.text() == "Кому: researcher"));
+
+            action(term_card, "tool-disclosure").emit_clicked();
+            action(a2a_card, "tool-disclosure").emit_clicked();
+            settle().await;
+            assert!(children::<gtk4::Label>(term_card).iter().any(|l| l
+                .has_css_class("tool-terminal-cmd")
+                && l.text() == "$ cargo test --locked"));
+            assert!(children::<gtk4::Label>(term_card)
+                .iter()
+                .any(|l| l.has_css_class("tool-exit-ok") && l.text() == "exit 0"));
+            assert!(children::<gtk4::Label>(a2a_card)
+                .iter()
+                .any(|l| l.has_css_class("tool-field-key") && l.text() == "Кому:"));
+            assert!(children::<gtk4::Label>(a2a_card)
+                .iter()
+                .any(|l| l.has_css_class("tool-field-key") && l.text() == "Сообщение:"));
+
+            let copied = ToolCopyTest::new();
+            action(term_card, "tool-copy-input").emit_clicked();
+            action(term_card, "tool-copy-output").emit_clicked();
+            assert_eq!(copied.take(), [pretty_raw_term_in, pretty_raw_term_out]);
+
+            // Toggle raw JSON mode on and verify live re-render.
+            self.state().borrow_mut().config.appearance.raw_tool_calls = true;
+            self.refresh_chat();
+            settle().await;
+            let raw_cards = children::<gtk4::Box>(&self.inner.messages_box)
+                .into_iter()
+                .filter(|b| b.has_css_class("tool-call-card"))
+                .collect::<Vec<_>>();
+            assert!(children::<gtk4::Label>(&raw_cards[0])
+                .iter()
+                .all(|l| !l.has_css_class("tool-summary")));
+            assert!(action(&raw_cards[0], "tool-disclosure")
+                .tooltip_text()
+                .unwrap()
+                .starts_with("terminal · "));
+            self.state().borrow_mut().config.appearance.raw_tool_calls = false;
+            self.refresh_chat();
+            settle().await;
+        }
         assert_eq!(draft(), "don't lose this draft");
         self.select_history(&previous);
         {
