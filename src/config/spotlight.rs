@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const MAX_RISE: i32 = 320;
+pub const DEFAULT_IDLE_MINUTES: u32 = 3;
 pub const MAX_IDLE_MINUTES: u32 = 24 * 60;
 pub const BUILTINS: &[&str] = &[
     "minimal", "compact", "paper", "terminal", "capsule", "glass", "classic",
@@ -47,7 +48,7 @@ impl Default for SpotlightConfig {
             variants: Default::default(),
             clear_screen_after_send: false,
             clear_on_close: false,
-            new_chat_after_minutes: 0,
+            new_chat_after_minutes: DEFAULT_IDLE_MINUTES,
             remember_input: true,
         }
     }

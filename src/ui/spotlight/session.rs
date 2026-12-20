@@ -1,7 +1,7 @@
 //! Only a completed hide starts an idle interval. No background timer or
 //! backend session is needed until the next prompt is actually submitted.
 use super::{adw, SpotlightConfig, SpotlightWindow};
-use crate::config::spotlight::MAX_IDLE_MINUTES;
+use crate::config::spotlight::{DEFAULT_IDLE_MINUTES, MAX_IDLE_MINUTES};
 use crate::i18n::ResolvedLang;
 use adw::prelude::*;
 use std::time::{Duration, Instant};
@@ -125,7 +125,7 @@ impl SessionRows {
             "Nur die Zeit im Hintergrund zählt. Der Chat bleibt im Verlauf.",
         ));
         minutes.set_value(if cfg.new_chat_after_minutes == 0 {
-            3.
+            DEFAULT_IDLE_MINUTES as f64
         } else {
             cfg.new_chat_after_minutes as f64
         });
@@ -191,7 +191,13 @@ mod tests {
         for clear in [true, false] {
             let mut cfg: SpotlightConfig =
                 toml::from_str(&format!("clear_on_close = {clear}")).unwrap();
-            assert_eq!(cfg.new_chat_after_minutes, 0);
+            assert_eq!(cfg.new_chat_after_minutes, DEFAULT_IDLE_MINUTES);
+            cfg.normalize();
+            assert_eq!(cfg.clear_on_close, clear);
+            assert_eq!(
+                cfg.new_chat_after_minutes,
+                if clear { 0 } else { DEFAULT_IDLE_MINUTES }
+            );
             cfg.new_chat_after_minutes = u32::MAX;
             cfg.normalize();
             assert_eq!(cfg.clear_on_close, clear);
@@ -200,5 +206,10 @@ mod tests {
                 if clear { 0 } else { MAX_IDLE_MINUTES }
             );
         }
+        let mut explicit_zero: SpotlightConfig =
+            toml::from_str("clear_on_close = false\nnew_chat_after_minutes = 0").unwrap();
+        explicit_zero.normalize();
+        assert!(!explicit_zero.clear_on_close);
+        assert_eq!(explicit_zero.new_chat_after_minutes, 0);
     }
 }
