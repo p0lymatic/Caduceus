@@ -845,15 +845,35 @@ impl MainWindow {
         );
     }
 }
+fn welcome_hints(l: Lang) -> &'static str {
+    l.t(
+        "Ctrl+K Палитра команд  ·  Ctrl+P Перейти к чату  ·  Ctrl+F Поиск  ·  F1 Все клавиши",
+        "Ctrl+K Command palette  ·  Ctrl+P Go to chat  ·  Ctrl+F Find  ·  F1 All shortcuts",
+        "Strg+K Befehlspalette  ·  Strg+P Zu Chat wechseln  ·  Strg+F Suchen  ·  F1 Alle Kürzel",
+    )
+}
+
 /// Fit the display lettering to the chat column without giving a narrow window
 /// a minimum width equal to the heading's unscaled text.
-pub(super) fn welcome(_l: Lang) -> adw::Clamp {
+pub(super) fn welcome(l: Lang) -> adw::Clamp {
     let col = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
+        .spacing(14)
         .valign(gtk4::Align::Center)
         .vexpand(true)
         .build();
     col.append(&crate::ui::wordmark::lettering());
+    let hints = gtk4::Label::builder()
+        .label(welcome_hints(l))
+        .wrap(true)
+        .wrap_mode(gtk4::pango::WrapMode::WordChar)
+        .justify(gtk4::Justification::Center)
+        .halign(gtk4::Align::Center)
+        .margin_start(16)
+        .margin_end(16)
+        .css_classes(["caption", "dim-label", "welcome-hints"])
+        .build();
+    col.append(&hints);
     adw::Clamp::builder()
         .maximum_size(560)
         .tightening_threshold(380)
@@ -1157,5 +1177,15 @@ mod projection_tests {
         assert_eq!(mapped.get("s1").map(String::as_str), Some("1/2"));
         assert_eq!(mapped.get("l2").map(String::as_str), Some("1/1"));
         assert_eq!(mapped.len(), 2);
+    }
+
+    #[test]
+    fn welcome_hints_use_localized_modifier_names() {
+        assert!(welcome_hints(Lang::Ru).contains("Ctrl+K"));
+        assert!(welcome_hints(Lang::Ru).contains("F1"));
+        assert!(welcome_hints(Lang::En).contains("Ctrl+K"));
+        assert!(welcome_hints(Lang::En).contains("F1"));
+        assert!(welcome_hints(Lang::De).contains("Strg+K"));
+        assert!(welcome_hints(Lang::De).contains("F1"));
     }
 }
