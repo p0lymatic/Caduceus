@@ -245,7 +245,10 @@ impl Inspector {
         let (_, selected) = st.chat_model();
         self.model
             .set_text(if selected.is_empty() { model } else { selected });
-        self.cwd.set_text(&workspace.0);
+        let shown_cwd = crate::ui::display_path::display_path(&workspace.0, None);
+        self.cwd.set_text(&shown_cwd);
+        self.cwd
+            .set_tooltip_text((!workspace.0.is_empty()).then_some(workspace.0.as_str()));
         self.cwd.set_visible(!workspace.0.is_empty());
         let context = session.map(|s| &s.context_usage);
         if let Some(c) = context.filter(|c| c.max_tokens > 0) {

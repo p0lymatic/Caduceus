@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod copy_test;
 mod desktop;
+pub(crate) mod display_path;
 pub mod icons;
 pub(crate) mod input_sanitize;
 mod keep_above;

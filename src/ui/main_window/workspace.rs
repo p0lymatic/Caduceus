@@ -166,7 +166,11 @@ impl Strip {
             .filter(|s| !s.is_empty())
             .unwrap_or(&scope.cwd);
         self.folder_label.set_label(file_name);
-        let folder_tip = format!("{} · {}", desktop::Route::Workspace.label(l), scope.cwd);
+        let folder_tip = format!(
+            "{} · {}",
+            desktop::Route::Workspace.label(l),
+            crate::ui::display_path::display_path(&scope.cwd, None)
+        );
         self.folder.set_tooltip_text(Some(&folder_tip));
         self.folder
             .update_property(&[gtk4::accessible::Property::Label(&folder_tip)]);

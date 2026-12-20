@@ -447,7 +447,12 @@ impl MainWindow {
                 toggle.set_hexpand(true);
                 lab.set_xalign(0.);
                 lab.set_hexpand(true);
-                toggle.set_tooltip_text(Some(if path.is_empty() { name } else { &path }));
+                let tip = if path.is_empty() {
+                    name.to_string()
+                } else {
+                    crate::ui::display_path::display_path(&path, None)
+                };
+                toggle.set_tooltip_text(Some(&tip));
                 let mw = self.clone();
                 toggle.connect_clicked(move |_| {
                     let mut st = mw.state().borrow_mut();
@@ -772,7 +777,7 @@ impl MainWindow {
             let detail = if s.cwd.is_empty() {
                 String::new()
             } else {
-                format!("\n{}", s.cwd)
+                format!("\n{}", crate::ui::display_path::display_path(&s.cwd, None))
             };
             row.set_tooltip_text(Some(&format!("{title}{tip_time}{detail}")));
             if !s.parent_id.is_empty() {
