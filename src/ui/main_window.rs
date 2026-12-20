@@ -2900,6 +2900,29 @@ impl MainWindow {
                 (title, button)
             })
         };
+        let copy_last_action = {
+            let st = self.inner.state.borrow();
+            st.main_session_id
+                .as_ref()
+                .and_then(|id| st.live_sessions.get(id))
+                .and_then(|sess| last_settled_assistant_reply(&sess.messages))
+                .map(|text| {
+                    let button = gtk4::Button::new();
+                    let mw = self.clone();
+                    button.connect_clicked(move |_| {
+                        mw.write_main_copy(&text);
+                        mw.show_copy_feedback();
+                    });
+                    (
+                        lang.t(
+                            "Скопировать последний ответ",
+                            "Copy last reply",
+                            "Letzte Antwort kopieren",
+                        ),
+                        button,
+                    )
+                })
+        };
         let compact_action = {
             let st = self.inner.state.borrow();
             let connected = st.connection == ConnectionStatus::Connected;
@@ -2959,6 +2982,7 @@ impl MainWindow {
                 (chat_find::title(lang), self.inner.chat_find.button.clone()),
             ])
             .chain(outline)
+            .chain(copy_last_action)
             .chain(compact_action)
             .chain(statusbar_action)
             .chain(text_scale_actions)
@@ -4913,9 +4937,33 @@ fn format_timestamp(ts: f64) -> String {
     }
 }
 
+fn last_settled_assistant_reply(messages: &[ChatMessage]) -> Option<String> {
+    messages
+        .iter()
+        .rev()
+        .find(|m| {
+            matches!(m.role, MessageRole::Assistant) && !m.is_streaming && !m.text.trim().is_empty()
+        })
+        .map(|m| m.text.clone())
+}
+
 #[cfg(test)]
 mod message_time_tests {
-    use super::format_message_time;
+    use super::{format_message_time, last_settled_assistant_reply, ChatMessage, MessageRole};
+
+    fn msg(role: MessageRole, text: &str, is_streaming: bool) -> ChatMessage {
+        ChatMessage {
+            id: uuid::Uuid::new_v4().to_string(),
+            role,
+            text: text.into(),
+            thinking: String::new(),
+            thinking_duration_s: None,
+            tools: Vec::new(),
+            attachments: Vec::new(),
+            is_streaming,
+            timestamp: None,
+        }
+    }
 
     #[test]
     fn format_message_time_rejects_invalid_and_formats_valid() {
@@ -4925,5 +4973,28 @@ mod message_time_tests {
         let (short, full) = format_message_time(1_700_000_000.0).expect("valid timestamp");
         assert!(short.contains(':'));
         assert!(full.contains('-') && full.contains(':'));
+    }
+
+    #[test]
+    fn last_settled_assistant_reply_skips_streaming_empty_and_user_messages() {
+        assert_eq!(last_settled_assistant_reply(&[]), None);
+        assert_eq!(
+            last_settled_assistant_reply(&[
+                msg(MessageRole::User, "hello", false),
+                msg(MessageRole::Assistant, "   \n ", false),
+                msg(MessageRole::Assistant, "partial", true),
+            ]),
+            None
+        );
+        assert_eq!(
+            last_settled_assistant_reply(&[
+                msg(MessageRole::Assistant, "first", false),
+                msg(MessageRole::User, "next", false),
+                msg(MessageRole::Assistant, "second", false),
+                msg(MessageRole::User, "follow up", false),
+                msg(MessageRole::Assistant, "streaming...", true),
+            ]),
+            Some("second".to_string())
+        );
     }
 }
