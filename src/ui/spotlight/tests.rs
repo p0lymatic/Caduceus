@@ -560,7 +560,9 @@ fn spotlight_launch_placement_workflow() {
     cfg.appearance.animations_enabled = false;
     cfg.spotlight.hide_on_focus_lost = false;
     crate::load_css(&cfg.appearance);
-    let st = Rc::new(RefCell::new(AppState::new(cfg)));
+    let mut initial = AppState::new(cfg);
+    initial.connection = ConnectionStatus::Connected;
+    let st = Rc::new(RefCell::new(initial));
     let (tx, _) = async_channel::unbounded();
     let sp = SpotlightWindow::new(&app, st.clone(), tx.clone());
     glib::MainContext::default().block_on(async {
@@ -638,8 +640,13 @@ fn spotlight_launch_placement_workflow() {
             .into_iter()
             .find(|r| r.title() == "Пауза, мин")
             .unwrap();
-        assert_eq!(mode.selected(), 0);
+        assert_eq!(mode.selected(), 2);
+        assert!(delay.get_visible());
+        assert_eq!(delay.value(), 3.);
+        assert_eq!(Config::load_or_create().spotlight.new_chat_after_minutes, 3);
+        mode.set_selected(0);
         assert!(!delay.get_visible());
+        assert_eq!(Config::load_or_create().spotlight.new_chat_after_minutes, 0);
         mode.set_selected(2);
         assert!(delay.get_visible());
         assert_eq!(Config::load_or_create().spotlight.new_chat_after_minutes, 3);
@@ -798,6 +805,12 @@ async fn check_raised_replies(sp: &SpotlightWindow, idle: i32) {
     assert_eq!(sp.window.height(), reserved);
     assert!(sp.inner.copy_btn.is_mapped());
     crate::ui::test_support::photograph(&sp.window, "spotlight-short-reply");
+    sp.dismiss();
+    settle().await;
+    sp.present();
+    settle().await;
+    assert!(panel.height() > idle && panel.height() < reserved);
+    assert_eq!(sp.window.height(), reserved);
 
     // A long answer may outgrow the reserve and must still scroll.
     answer("Длинный ответ.\n".repeat(90));
@@ -806,12 +819,32 @@ async fn check_raised_replies(sp: &SpotlightWindow, idle: i32) {
     assert!(adjustment.upper() > adjustment.page_size() && adjustment.page_size() > 0.);
     assert!(panel.height() > reserved && panel.height() <= sp.window.height());
     crate::ui::test_support::photograph(&sp.window, "spotlight-long-reply");
+    sp.dismiss();
+    settle().await;
+    sp.present();
+    settle().await;
+    assert!(panel.height() > reserved);
+    assert!(
+        (sp.window.height() - panel.height()).abs() <= 2,
+        "window={} panel={}",
+        sp.window.height(),
+        panel.height()
+    );
+
+    // Status chrome without a reply must not raise the window further either.
     {
         let mut st = state.borrow_mut();
         st.live_sessions.remove("fixture");
         st.spotlight_session_id = None;
         st.connection = ConnectionStatus::Disconnected;
     }
+    sp.dismiss();
+    settle().await;
+    sp.present();
+    settle().await;
+    assert_eq!(sp.window.height(), reserved);
+
+    state.borrow_mut().connection = ConnectionStatus::Connected;
     sp.refresh_response();
     settle().await;
     assert_eq!(panel.height(), idle);
