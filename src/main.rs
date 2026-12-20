@@ -62,6 +62,11 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
     } else {
         "0ms"
     };
+    let anim_loop_css = if app_cfg.animations_enabled {
+        ".genui-anim-pulse { animation: genui-pulse 1.6s ease-in-out infinite; }\n.genui-anim-spin { animation: genui-spin 1.1s linear infinite; }\n.genui-anim-shimmer { animation: genui-shimmer 1.8s ease-in-out infinite; }"
+    } else {
+        ".genui-anim-fade-in, .genui-anim-slide-up, .genui-anim-slide-down, .genui-anim-pop, .genui-anim-pulse, .genui-anim-spin, .genui-anim-shimmer { animation: none; }"
+    };
     let user_bg_alpha = crate::config::user_bubble_fill_alpha(app_cfg.user_bubble_transparency);
 
     let (bubble_bg, bubble_border) = match app_cfg.bubble_style.as_str() {
@@ -217,6 +222,70 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
 .genui-badge-muted {{
     opacity: 0.72;
 }}
+
+.genui-dock {{
+    border-radius: {radius}px;
+    margin-bottom: 6px;
+}}
+
+.genui-dock-header {{
+    padding: 4px 6px 4px 10px;
+    border-bottom: 1px solid alpha(@borders, 0.55);
+}}
+
+.genui-dock-body {{
+    padding: 8px 10px;
+}}
+
+.genui-patch-pill {{
+    padding: 3px 8px;
+    border-radius: 999px;
+    background-color: alpha(@window_fg_color, 0.06);
+}}
+
+@keyframes genui-fade-in {{
+    from {{ opacity: 0; }}
+    to {{ opacity: 1; }}
+}}
+
+@keyframes genui-slide-up {{
+    from {{ opacity: 0; transform: translateY(10px); }}
+    to {{ opacity: 1; transform: translateY(0px); }}
+}}
+
+@keyframes genui-slide-down {{
+    from {{ opacity: 0; transform: translateY(-10px); }}
+    to {{ opacity: 1; transform: translateY(0px); }}
+}}
+
+@keyframes genui-pop {{
+    0% {{ opacity: 0; transform: scale(0.92); }}
+    70% {{ opacity: 1; transform: scale(1.03); }}
+    100% {{ opacity: 1; transform: scale(1.0); }}
+}}
+
+@keyframes genui-pulse {{
+    0% {{ opacity: 1.0; }}
+    50% {{ opacity: 0.52; }}
+    100% {{ opacity: 1.0; }}
+}}
+
+@keyframes genui-spin {{
+    from {{ transform: rotate(0deg); }}
+    to {{ transform: rotate(360deg); }}
+}}
+
+@keyframes genui-shimmer {{
+    0% {{ opacity: 0.65; }}
+    50% {{ opacity: 1.0; }}
+    100% {{ opacity: 0.65; }}
+}}
+
+.genui-anim-fade-in {{ animation: genui-fade-in {anim} ease-out both; }}
+.genui-anim-slide-up {{ animation: genui-slide-up {anim} ease-out both; }}
+.genui-anim-slide-down {{ animation: genui-slide-down {anim} ease-out both; }}
+.genui-anim-pop {{ animation: genui-pop {anim} ease-out both; }}
+{anim_loop_css}
 
 .tool-card {{
     border-radius: {radius}px;

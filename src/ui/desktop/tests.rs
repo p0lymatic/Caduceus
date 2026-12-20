@@ -1833,6 +1833,7 @@ fn desktop_workflows_genui_inline_card() {
                 Rc::new(move |text| sent.borrow_mut().push(text))
             },
             on_open_panel: None,
+            on_pin_dock: None,
             on_open_window: Rc::new(|_, _| {}),
             on_toggle_collapsed: {
                 let collapsed_events = collapsed_events.clone();
@@ -2048,4 +2049,106 @@ fn desktop_workflows_genui_showcase() {
     });
     app.run_with_args::<&str>(&[]);
     assert!(ran.get(), "GTK showcase app did not activate");
+}
+
+#[test]
+#[ignore = "requires isolated display; run scripts/test-desktop.sh"]
+fn desktop_workflows_genui_dock() {
+    let app = adw::Application::builder()
+        .application_id("poly.caduceus.genui.dock.test")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    let ran = Rc::new(Cell::new(false));
+    let ran_cb = ran.clone();
+    app.connect_activate(move |app| {
+        if ran_cb.replace(true) {
+            return;
+        }
+        let lang = crate::i18n::ResolvedLang::En;
+        let dock = crate::ui::genui::dock::GenUiDock::new(lang);
+        let host = crate::ui::genui::GenUiHost {
+            on_draft: Rc::new(|_| {}),
+            on_send: Rc::new(|_| {}),
+            on_open_panel: None,
+            on_pin_dock: None,
+            on_open_window: Rc::new(|_, _| {}),
+            on_toggle_collapsed: None,
+            compact: true,
+        };
+        let win = adw::ApplicationWindow::builder()
+            .application(app)
+            .default_width(600)
+            .default_height(400)
+            .content(&dock.root)
+            .build();
+        win.present();
+
+        let src = r#"
+<ui id="tasks" title="Agent Tasks" placement="dock">
+  <progress id="prog" value="0.0" text="0 / 2"/>
+  <group id="list">
+    <row id="r1" title="Build"><badge id="b1" tone="muted">Todo</badge></row>
+    <row id="r2" title="Test"><badge id="b2" tone="muted">Todo</badge></row>
+  </group>
+</ui>
+"#;
+        // Initially pinned to session A.
+        dock.sync_session(
+            Some("sess-a"),
+            Some(("k1".into(), src.into(), vec![])),
+            lang,
+            host.clone(),
+        );
+        assert!(dock.root.is_visible());
+
+        // Collapse button starts as pan-down-symbolic, flips to pan-up-symbolic, then back.
+        let toggle = descendants::<gtk4::Button>(&dock.root)
+            .into_iter()
+            .find(|b| b.icon_name().as_deref() == Some("pan-down-symbolic"))
+            .expect("collapse button with pan-down-symbolic");
+        toggle.emit_clicked();
+        assert_eq!(toggle.icon_name().as_deref(), Some("pan-up-symbolic"));
+        toggle.emit_clicked();
+        assert_eq!(toggle.icon_name().as_deref(), Some("pan-down-symbolic"));
+
+        // Live incremental patch updates text + progress + appends a new row.
+        let patch = crate::genui::parse_patch_json(
+            r#"{
+                "id": "tasks",
+                "ops": [
+                    { "op": "set_text", "target": "b1", "text": "Done" },
+                    { "op": "set_attrs", "target": "b1", "tone": "success", "animate": "pop" },
+                    { "op": "set_attrs", "target": "prog", "value": 0.5, "text": "1 / 2" },
+                    { "op": "append", "target": "list", "markup": "<row id=\"r3\" title=\"Deploy\"/>" }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert!(dock.apply_patch("sess-a", Some("tasks"), &patch, lang, host.clone()));
+        assert!(descendants::<gtk4::Label>(&dock.root)
+            .iter()
+            .any(|l| l.text() == "Done"));
+
+        // Switching to session B hides session A's dock; switching back restores it.
+        dock.sync_session(Some("sess-b"), None, lang, host.clone());
+        assert!(!dock.root.is_visible());
+        dock.sync_session(Some("sess-a"), None, lang, host.clone());
+        assert!(dock.root.is_visible());
+
+        // Clicking [×] dismisses current version; a newer key brings the dock back.
+        click(&dock.root, "Close");
+        assert!(!dock.root.is_visible());
+        dock.sync_session(
+            Some("sess-a"),
+            Some(("k2".into(), src.into(), vec![])),
+            lang,
+            host,
+        );
+        assert!(dock.root.is_visible());
+
+        win.close();
+        app.quit();
+    });
+    app.run_with_args::<&str>(&[]);
+    assert!(ran.get(), "GTK dock test app did not activate");
 }

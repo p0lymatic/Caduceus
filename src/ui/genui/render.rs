@@ -3,8 +3,8 @@
 use super::chart::build_chart;
 use super::GenUiHost;
 use crate::genui::{
-    interpolate_payload, render_svg_rgba, sanitize_and_scope, ActionSpec, Align, ButtonStyle,
-    CommonAttrs, Direction, TextStyle, Tone, UiDocument, UiNode,
+    interpolate_payload, render_svg_rgba, sanitize_and_scope, ActionSpec, Align, AnimationPreset,
+    ButtonStyle, CommonAttrs, Direction, PatchOp, TextStyle, Tone, UiDocument, UiNode,
 };
 use crate::i18n::ResolvedLang;
 use gtk4::{gdk, glib, prelude::*};
@@ -86,10 +86,227 @@ impl FieldHandle {
     }
 }
 
+pub(super) enum LiveNode {
+    Label(gtk4::Label),
+    Badge(gtk4::Label),
+    Progress(gtk4::ProgressBar),
+    Row(adw::ActionRow),
+    Expander(adw::ExpanderRow),
+    Switch(gtk4::Switch),
+    Input(gtk4::Entry),
+    Slider(gtk4::Scale),
+    Button(gtk4::Button),
+    Generic(gtk4::Widget),
+}
+
+impl LiveNode {
+    fn widget(&self) -> &gtk4::Widget {
+        match self {
+            Self::Label(w) | Self::Badge(w) => w.upcast_ref(),
+            Self::Progress(w) => w.upcast_ref(),
+            Self::Row(w) => w.upcast_ref(),
+            Self::Expander(w) => w.upcast_ref(),
+            Self::Switch(w) => w.upcast_ref(),
+            Self::Input(w) => w.upcast_ref(),
+            Self::Slider(w) => w.upcast_ref(),
+            Self::Button(w) => w.upcast_ref(),
+            Self::Generic(w) => w,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct LiveNodes {
+    map: Rc<RefCell<HashMap<String, LiveNode>>>,
+}
+
+impl LiveNodes {
+    pub fn insert(&self, id: String, node: LiveNode) {
+        self.map.borrow_mut().insert(id, node);
+    }
+
+    pub fn apply_op(&self, op: &PatchOp) {
+        let map = self.map.borrow();
+        match op {
+            PatchOp::SetText { target, text } => {
+                let Some(node) = map.get(target) else { return };
+                match node {
+                    LiveNode::Label(l) | LiveNode::Badge(l) => l.set_label(text),
+                    LiveNode::Progress(p) => {
+                        p.set_text(Some(text));
+                        p.set_show_text(true);
+                    }
+                    LiveNode::Row(r) => r.set_title(text),
+                    LiveNode::Expander(e) => e.set_title(text),
+                    LiveNode::Input(e) => e.set_text(text),
+                    LiveNode::Button(b) => {
+                        if let Some(content) = b.child().and_downcast::<adw::ButtonContent>() {
+                            content.set_label(text);
+                        } else {
+                            b.set_label(text);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            PatchOp::SetAttrs {
+                target,
+                value,
+                text,
+                title,
+                subtitle,
+                tone,
+                visible,
+                checked,
+                expanded,
+                icon,
+                add_class,
+                remove_class,
+                animate,
+            } => {
+                let Some(node) = map.get(target) else { return };
+                let w = node.widget();
+                if let Some(v) = visible {
+                    w.set_visible(*v);
+                }
+                if let Some(cls) = remove_class.as_deref().filter(|s| !s.is_empty()) {
+                    w.remove_css_class(cls);
+                }
+                if let Some(cls) = add_class.as_deref().filter(|s| !s.is_empty()) {
+                    w.add_css_class(cls);
+                }
+                if let Some(anim) = animate.as_deref() {
+                    for cls in AnimationPreset::ALL_CLASSES {
+                        w.remove_css_class(cls);
+                    }
+                    if let Some(preset) = AnimationPreset::parse(anim) {
+                        w.add_css_class(preset.css_class());
+                    }
+                }
+                match node {
+                    LiveNode::Label(l) => {
+                        if let Some(t) = text {
+                            l.set_label(t);
+                        }
+                        if let Some(tn) = tone {
+                            for cls in ["dim-label", "accent", "success", "warning", "error"] {
+                                l.remove_css_class(cls);
+                            }
+                            if let Some(tc) = tone_class_from_str(tn) {
+                                l.add_css_class(tc);
+                            }
+                        }
+                    }
+                    LiveNode::Badge(b) => {
+                        if let Some(t) = text {
+                            b.set_label(t);
+                        }
+                        if let Some(tn) = tone {
+                            for cls in [
+                                "genui-badge-success",
+                                "genui-badge-warning",
+                                "genui-badge-error",
+                                "genui-badge-accent",
+                                "genui-badge-muted",
+                                "genui-badge-default",
+                            ] {
+                                b.remove_css_class(cls);
+                            }
+                            b.add_css_class(badge_tone_class_from_str(tn));
+                        }
+                    }
+                    LiveNode::Progress(p) => {
+                        if let Some(v) = value {
+                            p.set_fraction(v.clamp(0.0, 1.0));
+                        }
+                        if let Some(t) = text {
+                            p.set_text(Some(t));
+                            p.set_show_text(true);
+                        }
+                    }
+                    LiveNode::Row(r) => {
+                        if let Some(t) = title {
+                            r.set_title(t);
+                        }
+                        if let Some(s) = subtitle {
+                            r.set_subtitle(s);
+                        }
+                    }
+                    LiveNode::Expander(e) => {
+                        if let Some(t) = title {
+                            e.set_title(t);
+                        }
+                        if let Some(s) = subtitle {
+                            e.set_subtitle(s);
+                        }
+                        if let Some(ex) = expanded {
+                            e.set_expanded(*ex);
+                        }
+                    }
+                    LiveNode::Switch(s) => {
+                        if let Some(c) = checked {
+                            s.set_active(*c);
+                        }
+                    }
+                    LiveNode::Input(e) => {
+                        if let Some(t) = text {
+                            e.set_text(t);
+                        }
+                    }
+                    LiveNode::Slider(s) => {
+                        if let Some(v) = value {
+                            s.set_value(*v);
+                        }
+                    }
+                    LiveNode::Button(b) => {
+                        if let Some(t) = text.as_deref().or(title.as_deref()) {
+                            if let Some(content) = b.child().and_downcast::<adw::ButtonContent>() {
+                                content.set_label(t);
+                            } else {
+                                b.set_label(t);
+                            }
+                        }
+                        if let Some(ic) = icon.as_deref().filter(|s| !s.is_empty()) {
+                            if let Some(content) = b.child().and_downcast::<adw::ButtonContent>() {
+                                content.set_icon_name(ic);
+                            }
+                        }
+                    }
+                    LiveNode::Generic(_) => {}
+                }
+            }
+            PatchOp::Append { .. } | PatchOp::Replace { .. } | PatchOp::Remove { .. } => {}
+        }
+    }
+}
+
+fn tone_class_from_str(s: &str) -> Option<&'static str> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "muted" | "dim" => Some("dim-label"),
+        "accent" | "info" => Some("accent"),
+        "success" | "ok" | "green" => Some("success"),
+        "warning" | "warn" | "amber" => Some("warning"),
+        "error" | "danger" | "destructive" | "red" => Some("error"),
+        _ => None,
+    }
+}
+
+fn badge_tone_class_from_str(s: &str) -> &'static str {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "muted" | "dim" => "genui-badge-muted",
+        "accent" | "info" => "genui-badge-accent",
+        "success" | "ok" | "green" => "genui-badge-success",
+        "warning" | "warn" | "amber" => "genui-badge-warning",
+        "error" | "danger" | "destructive" | "red" => "genui-badge-error",
+        _ => "genui-badge-default",
+    }
+}
+
 #[derive(Default)]
 struct BuildCtx {
     fields: Rc<RefCell<HashMap<String, FieldHandle>>>,
     targets: Rc<RefCell<HashMap<String, gtk4::Widget>>>,
+    live: LiveNodes,
 }
 
 impl BuildCtx {
@@ -131,8 +348,18 @@ fn apply_common(widget: &impl IsA<gtk4::Widget>, attrs: &CommonAttrs, ctx: &Buil
     if let Some(tip) = &attrs.tooltip {
         w.set_tooltip_text(Some(tip));
     }
+    if let Some(anim) = attrs.animate {
+        w.add_css_class(anim.css_class());
+    }
     if let Some(id) = &attrs.id {
         ctx.targets.borrow_mut().insert(id.clone(), w.clone());
+        ctx.live.insert(id.clone(), LiveNode::Generic(w.clone()));
+    }
+}
+
+fn register_live(attrs: &CommonAttrs, ctx: &BuildCtx, node: LiveNode) {
+    if let Some(id) = &attrs.id {
+        ctx.live.insert(id.clone(), node);
     }
 }
 
@@ -154,6 +381,17 @@ pub(super) fn render_document(
     lang: ResolvedLang,
     host: &GenUiHost,
 ) -> (gtk4::Box, Rc<RefCell<Option<ScopedCss>>>) {
+    let (root, css, _live) = render_document_live(doc, lang, host);
+    (root, css)
+}
+
+/// Render a parsed `UiDocument` and also return `LiveNodes` for zero-flicker
+/// in-place patch updates.
+pub(super) fn render_document_live(
+    doc: &UiDocument,
+    lang: ResolvedLang,
+    host: &GenUiHost,
+) -> (gtk4::Box, Rc<RefCell<Option<ScopedCss>>>, LiveNodes) {
     let root = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
         .spacing(10)
@@ -172,7 +410,7 @@ pub(super) fn render_document(
         root.append(&build_node(node, &ctx, lang, host));
     }
 
-    (root, css_holder)
+    (root, css_holder, ctx.live)
 }
 
 fn build_node(node: &UiNode, ctx: &BuildCtx, lang: ResolvedLang, host: &GenUiHost) -> gtk4::Widget {
@@ -341,6 +579,7 @@ fn build_node(node: &UiNode, ctx: &BuildCtx, lang: ResolvedLang, host: &GenUiHos
                 row.add_suffix(&w);
             }
             apply_common(&row, attrs, ctx);
+            register_live(attrs, ctx, LiveNode::Row(row.clone()));
             row.upcast()
         }
         UiNode::Expander {
@@ -368,6 +607,7 @@ fn build_node(node: &UiNode, ctx: &BuildCtx, lang: ResolvedLang, host: &GenUiHos
                 }
             }
             apply_common(&exp, attrs, ctx);
+            register_live(attrs, ctx, LiveNode::Expander(exp.clone()));
             exp.upcast()
         }
         UiNode::Tabs { attrs, tabs } => {
@@ -421,6 +661,7 @@ fn build_node(node: &UiNode, ctx: &BuildCtx, lang: ResolvedLang, host: &GenUiHos
                 lbl.add_css_class(tc);
             }
             apply_common(&lbl, attrs, ctx);
+            register_live(attrs, ctx, LiveNode::Label(lbl.clone()));
             lbl.upcast()
         }
         UiNode::Badge { attrs, text, tone } => {
@@ -439,6 +680,7 @@ fn build_node(node: &UiNode, ctx: &BuildCtx, lang: ResolvedLang, host: &GenUiHos
             };
             lbl.add_css_class(tc);
             apply_common(&lbl, attrs, ctx);
+            register_live(attrs, ctx, LiveNode::Badge(lbl.clone()));
             lbl.upcast()
         }
         UiNode::Icon { attrs, name, size } => {
@@ -485,6 +727,7 @@ fn build_node(node: &UiNode, ctx: &BuildCtx, lang: ResolvedLang, host: &GenUiHos
                 bar.set_show_text(true);
             }
             apply_common(&bar, attrs, ctx);
+            register_live(attrs, ctx, LiveNode::Progress(bar.clone()));
             bar.upcast()
         }
         UiNode::Input {
@@ -503,6 +746,7 @@ fn build_node(node: &UiNode, ctx: &BuildCtx, lang: ResolvedLang, host: &GenUiHos
                     .insert(name.clone(), FieldHandle::Entry(entry.clone()));
             }
             apply_common(&entry, attrs, ctx);
+            register_live(attrs, ctx, LiveNode::Input(entry.clone()));
             entry.upcast()
         }
         UiNode::Textarea {
@@ -549,6 +793,7 @@ fn build_node(node: &UiNode, ctx: &BuildCtx, lang: ResolvedLang, host: &GenUiHos
                     .insert(name.clone(), FieldHandle::Switch(sw.clone()));
             }
             apply_common(&sw, attrs, ctx);
+            register_live(attrs, ctx, LiveNode::Switch(sw.clone()));
             sw.upcast()
         }
         UiNode::Select {
@@ -593,6 +838,7 @@ fn build_node(node: &UiNode, ctx: &BuildCtx, lang: ResolvedLang, host: &GenUiHos
                     .insert(name.clone(), FieldHandle::Slider(scale.clone()));
             }
             apply_common(&scale, attrs, ctx);
+            register_live(attrs, ctx, LiveNode::Slider(scale.clone()));
             scale.upcast()
         }
         UiNode::Chart(spec) => {
@@ -708,6 +954,7 @@ fn build_node(node: &UiNode, ctx: &BuildCtx, lang: ResolvedLang, host: &GenUiHos
             }
 
             apply_common(&btn, attrs, ctx);
+            register_live(attrs, ctx, LiveNode::Button(btn.clone()));
             btn.upcast()
         }
     }

@@ -13,6 +13,7 @@ pub enum MdBlock {
     RichText(String),
     Code { lang: String, code: String },
     GenUi { source: String, unclosed: bool },
+    GenUiPatch { source: String, unclosed: bool },
     Table(Table),
     Image { url: String, alt: String },
 }
@@ -147,6 +148,11 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
                             source: code,
                             unclosed: false,
                         });
+                    } else if code_lang.trim().eq_ignore_ascii_case("caduceus-ui-patch") {
+                        blocks.push(MdBlock::GenUiPatch {
+                            source: code,
+                            unclosed: false,
+                        });
                     } else {
                         blocks.push(MdBlock::Code {
                             lang: code_lang.clone(),
@@ -230,6 +236,11 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
                 source: code,
                 unclosed: true,
             });
+        } else if code_lang.trim().eq_ignore_ascii_case("caduceus-ui-patch") {
+            blocks.push(MdBlock::GenUiPatch {
+                source: code,
+                unclosed: true,
+            });
         } else {
             blocks.push(MdBlock::Code {
                 lang: code_lang,
@@ -238,6 +249,11 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
         }
     } else if in_code_block && code_lang.trim().eq_ignore_ascii_case("caduceus-ui") {
         blocks.push(MdBlock::GenUi {
+            source: String::new(),
+            unclosed: true,
+        });
+    } else if in_code_block && code_lang.trim().eq_ignore_ascii_case("caduceus-ui-patch") {
+        blocks.push(MdBlock::GenUiPatch {
             source: String::new(),
             unclosed: true,
         });
@@ -405,6 +421,39 @@ pub(crate) fn render_markdown_with_genui(
                 } else {
                     let card = render_code_block(
                         "caduceus-ui",
+                        &source,
+                        ui_lang,
+                        ordinal,
+                        &mut decorate_code,
+                    );
+                    ordinal += 1;
+                    container.append(&card);
+                }
+            }
+            MdBlock::GenUiPatch { source, unclosed } => {
+                if genui_host.is_some() {
+                    let pill = gtk4::Box::builder()
+                        .orientation(gtk4::Orientation::Horizontal)
+                        .spacing(6)
+                        .halign(gtk4::Align::Start)
+                        .css_classes(["genui-patch-pill"])
+                        .build();
+                    let ic = gtk4::Image::from_icon_name(if unclosed {
+                        "view-refresh-symbolic"
+                    } else {
+                        "emblem-ok-symbolic"
+                    });
+                    ic.add_css_class("dim-label");
+                    let lbl = gtk4::Label::builder()
+                        .label(tr(ui_lang, "genui_patch_applied"))
+                        .css_classes(["caption", "dim-label"])
+                        .build();
+                    pill.append(&ic);
+                    pill.append(&lbl);
+                    container.append(&pill);
+                } else {
+                    let card = render_code_block(
+                        "caduceus-ui-patch",
                         &source,
                         ui_lang,
                         ordinal,

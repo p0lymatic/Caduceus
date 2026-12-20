@@ -164,6 +164,48 @@ fn draft_key_for(st: &AppState) -> DraftKey {
     (DraftOwner::from_config(&st.config), stored)
 }
 
+fn extract_latest_dock_and_patches(
+    messages: &[crate::state::ChatMessage],
+) -> Option<(String, String, Vec<crate::genui::UiPatch>)> {
+    let mut latest: Option<(String, Option<String>, String, Vec<crate::genui::UiPatch>)> = None;
+    for msg in messages
+        .iter()
+        .filter(|m| m.role == MessageRole::Assistant && !m.is_streaming)
+    {
+        let blocks = crate::ui::markdown::parse_markdown_blocks(&msg.text);
+        for (ord, block) in blocks.into_iter().enumerate() {
+            match block {
+                crate::ui::markdown::MdBlock::GenUi {
+                    source,
+                    unclosed: false,
+                } => {
+                    if let Ok(doc) = crate::genui::parse_document(&source) {
+                        if doc.meta.placement == crate::genui::UiPlacement::Dock {
+                            let key = format!("msg:{}:{ord}:{}", msg.id, source.len());
+                            latest = Some((key, doc.meta.id, source, Vec::new()));
+                        }
+                    }
+                }
+                crate::ui::markdown::MdBlock::GenUiPatch {
+                    source,
+                    unclosed: false,
+                } => {
+                    if let Some((_, ref dock_id, _, ref mut patches)) = latest {
+                        if let Ok(patch) = crate::genui::parse_patch_json(&source) {
+                            let id_ok = patch.id.is_none() || patch.id == *dock_id;
+                            if id_ok {
+                                patches.push(patch);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    latest.map(|(k, _, s, p)| (k, s, p))
+}
+
 struct MainWindowInner {
     history_serial: std::cell::Cell<u64>,
     opening_serial: std::cell::Cell<u64>,
@@ -274,6 +316,7 @@ struct MainWindowInner {
     expanded_cards: ExpandedCards,
     step_disclosures: StepDisclosures,
     collapsed_genui: RefCell<HashSet<(String, usize)>>,
+    genui_dock: super::genui::dock::GenUiDock,
     genui_windows: super::genui::surfaces::GenUiWindowManager,
     prompts: super::prompts::Cards,
     last_chat_sig: RefCell<String>,
@@ -863,8 +906,10 @@ impl MainWindow {
         composer_box.append(&input_scroll);
         composer_box.append(&composer_toolbar);
         let todo_panel = todo_panel::TodoPanel::new(lang);
+        let genui_dock = super::genui::dock::GenUiDock::new(lang);
         let workspace_shortcuts = workspace::Strip::new();
         composer_outer.append(&todo_panel.root);
+        composer_outer.append(&genui_dock.root);
         composer_outer.append(&workspace_shortcuts.root);
         composer_outer.append(&composer_box);
 
@@ -1071,6 +1116,7 @@ impl MainWindow {
             expanded_cards: new_expanded_cards(),
             step_disclosures: StepDisclosures::default(),
             collapsed_genui: RefCell::new(HashSet::new()),
+            genui_dock,
             genui_windows: super::genui::surfaces::GenUiWindowManager::default(),
             prompts: Default::default(),
             last_chat_sig: RefCell::new(String::new()),
@@ -3755,6 +3801,7 @@ impl MainWindow {
         let mw_send = self.clone();
         let mw_panel = self.clone();
         let mw_win = self.clone();
+        let mw_dock = self.clone();
         crate::ui::genui::GenUiHost {
             on_draft: Rc::new(move |text| {
                 mw_draft.inner.input_view.buffer().set_text(&text);
@@ -3779,6 +3826,21 @@ impl MainWindow {
                 mw_panel.inner.inspector.show_pane(&panel);
                 mw_panel.inner.chat_split.set_show_sidebar(true);
                 let _ = title;
+            })),
+            on_pin_dock: Some(Rc::new(move |title, source| {
+                let sid = mw_dock
+                    .inner
+                    .state
+                    .borrow()
+                    .main_session_id
+                    .clone()
+                    .unwrap_or_else(|| "default".into());
+                let host = mw_dock.genui_host(lang);
+                let key = format!("pin:{title}:{}", source.len());
+                mw_dock
+                    .inner
+                    .genui_dock
+                    .pin_explicit(&sid, key, None, source, lang, host);
             })),
             on_open_window: Rc::new(move |title, source| {
                 let host = mw_win.genui_host(lang);
@@ -3815,7 +3877,25 @@ impl MainWindow {
                 self.inner.inspector.show_pane(&panel);
                 self.inner.chat_split.set_show_sidebar(true);
             }
-            crate::state::GenUiSurface::Window | crate::state::GenUiSurface::Dock => {
+            crate::state::GenUiSurface::Dock => {
+                let sid = self
+                    .inner
+                    .state
+                    .borrow()
+                    .main_session_id
+                    .clone()
+                    .unwrap_or_else(|| "default".into());
+                let key = format!("mcp:{id}:{}", source.len());
+                self.inner.genui_dock.pin_explicit(
+                    &sid,
+                    key,
+                    Some(id.to_string()),
+                    source.to_string(),
+                    lang,
+                    host,
+                );
+            }
+            crate::state::GenUiSurface::Window => {
                 self.inner.genui_windows.open_or_update(
                     Some(&self.window),
                     id,
@@ -3828,10 +3908,20 @@ impl MainWindow {
         }
     }
 
-    pub fn patch_mcp_genui(&self, _id: Option<&str>, _patch: &crate::genui::UiPatch) {}
+    pub fn patch_mcp_genui(&self, id: Option<&str>, patch: &crate::genui::UiPatch) {
+        let lang = self.lang();
+        let host = self.genui_host(lang);
+        if let Some(sid) = self.inner.state.borrow().main_session_id.clone() {
+            self.inner
+                .genui_dock
+                .apply_patch(&sid, id, patch, lang, host.clone());
+        }
+        self.inner.genui_windows.apply_patch(id, patch, lang, host);
+    }
 
     pub fn close_mcp_genui(&self, id: Option<&str>) {
         self.inner.genui_windows.close(id);
+        self.inner.genui_dock.close_by_id(id);
         if id.is_none() {
             self.inner.inspector.show_overview();
         }
@@ -4248,7 +4338,13 @@ impl MainWindow {
             &self.inner.state,
             &self.inner.ui_tx,
         );
+        let dock_sid = sess.live_id.clone();
+        let latest_dock = extract_latest_dock_and_patches(&sess.messages);
         drop(st);
+        let dock_host = self.genui_host(lang);
+        self.inner
+            .genui_dock
+            .sync_session(Some(&dock_sid), latest_dock, lang, dock_host);
         self.mount_chat_find(mounted);
         self.mount_latest_rows(latest_rows);
         if let Some(focus) = tool_focus {

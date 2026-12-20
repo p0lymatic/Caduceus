@@ -1,8 +1,8 @@
 //! Side-panel and standalone `adw::Window` surfaces for Generative UI.
 
-use super::render::render_document;
+use super::render::{render_document, render_document_live, LiveNodes};
 use super::GenUiHost;
-use crate::genui::parse_document;
+use crate::genui::{apply_patch, parse_document, UiDocument, UiPatch};
 use crate::i18n::{tr, ResolvedLang};
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -106,6 +106,8 @@ struct WindowEntry {
     window: adw::Window,
     content_box: gtk4::Box,
     title_widget: adw::WindowTitle,
+    doc: Option<UiDocument>,
+    live: Option<LiveNodes>,
 }
 
 #[derive(Default, Clone)]
@@ -124,12 +126,14 @@ impl GenUiWindowManager {
         host: GenUiHost,
     ) {
         let parsed = parse_document(source);
-        let (title, subtitle, width, height, body_widget): (
+        let (title, subtitle, width, height, body_widget, doc_opt, live_opt): (
             String,
             Option<String>,
             i32,
             i32,
             gtk4::Widget,
+            Option<UiDocument>,
+            Option<LiveNodes>,
         ) = match parsed {
             Ok(doc) => {
                 let t = if !doc.meta.title.is_empty() {
@@ -143,9 +147,9 @@ impl GenUiWindowManager {
                 let w = doc.meta.width.unwrap_or(560).clamp(320, 1200);
                 let h = doc.meta.height.unwrap_or(480).clamp(240, 900);
                 let sub = doc.meta.subtitle.clone();
-                let (body, _css) = render_document(&doc, lang, &host);
+                let (body, _css, live) = render_document_live(&doc, lang, &host);
                 body.add_css_class("genui-body");
-                (t, sub, w, h, body.upcast())
+                (t, sub, w, h, body.upcast(), Some(doc), Some(live))
             }
             Err(err) => {
                 let lbl = gtk4::Label::builder()
@@ -165,11 +169,13 @@ impl GenUiWindowManager {
                     460,
                     240,
                     lbl.upcast(),
+                    None,
+                    None,
                 )
             }
         };
 
-        if let Some(existing) = self.windows.borrow().get(id) {
+        if let Some(existing) = self.windows.borrow_mut().get_mut(id) {
             existing.title_widget.set_title(&title);
             existing
                 .title_widget
@@ -178,6 +184,8 @@ impl GenUiWindowManager {
                 existing.content_box.remove(&child);
             }
             existing.content_box.append(&body_widget);
+            existing.doc = doc_opt;
+            existing.live = live_opt;
             existing.window.present();
             return;
         }
@@ -227,10 +235,51 @@ impl GenUiWindowManager {
                 window: win.clone(),
                 content_box,
                 title_widget,
+                doc: doc_opt,
+                live: live_opt,
             },
         );
         win.present();
         gtk4::prelude::GtkWindowExt::set_focus(&win, None::<&gtk4::Widget>);
+    }
+
+    pub fn apply_patch(
+        &self,
+        id: Option<&str>,
+        patch: &UiPatch,
+        lang: ResolvedLang,
+        host: GenUiHost,
+    ) -> bool {
+        let mut map = self.windows.borrow_mut();
+        let entry = match id {
+            Some(target) => map.get_mut(target),
+            None => map.values_mut().next(),
+        };
+        let Some(entry) = entry else {
+            return false;
+        };
+        let Some(doc) = entry.doc.as_mut() else {
+            return false;
+        };
+        let Ok(outcome) = apply_patch(doc, patch) else {
+            return false;
+        };
+        if !outcome.structural_change {
+            if let Some(live) = entry.live.as_ref() {
+                for op in &patch.ops {
+                    live.apply_op(op);
+                }
+                return true;
+            }
+        }
+        let (body, _css, live) = render_document_live(doc, lang, &host);
+        body.add_css_class("genui-body");
+        while let Some(child) = entry.content_box.first_child() {
+            entry.content_box.remove(&child);
+        }
+        entry.content_box.append(&body);
+        entry.live = Some(live);
+        true
     }
 
     pub fn close(&self, id: Option<&str>) {

@@ -1,10 +1,11 @@
 //! GTK4 / libadwaita UI integration for Generative UI (`caduceus-ui`).
 
 mod chart;
+pub(crate) mod dock;
 mod render;
 pub(crate) mod surfaces;
 
-use crate::genui::parse_document;
+use crate::genui::{parse_document, UiPlacement};
 use crate::i18n::{tr, ResolvedLang};
 use gtk4::prelude::*;
 use std::cell::Cell;
@@ -16,6 +17,7 @@ pub(crate) struct GenUiHost {
     pub on_send: Rc<dyn Fn(String)>,
     pub on_open_panel: Option<Rc<dyn Fn(String, String)>>,
     pub on_open_window: Rc<dyn Fn(String, String)>,
+    pub on_pin_dock: Option<Rc<dyn Fn(String, String)>>,
     pub on_toggle_collapsed: Option<Rc<dyn Fn(bool)>>,
     pub compact: bool,
 }
@@ -73,6 +75,39 @@ pub(crate) fn render_inline_card(
     } else {
         doc.meta.title.clone()
     };
+
+    // Blocks marked placement="dock" render as a compact pill in the chat feed
+    // to avoid duplicating the live card shown right above the composer.
+    if doc.meta.placement == UiPlacement::Dock {
+        if let Some(on_pin) = host.on_pin_dock.clone() {
+            let pill = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(8)
+                .halign(gtk4::Align::Start)
+                .css_classes(["card", "genui-pill"])
+                .build();
+            let icon = gtk4::Image::from_icon_name("view-pin-symbolic");
+            icon.add_css_class("accent");
+            let lbl = gtk4::Label::builder()
+                .label(format!("{} · {title}", tr(lang, "genui_pinned_badge")))
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
+                .max_width_chars(46)
+                .css_classes(["caption", "heading"])
+                .build();
+            let show_btn = gtk4::Button::builder()
+                .label(tr(lang, "genui_show"))
+                .css_classes(["flat", "caption"])
+                .build();
+            let t = title.clone();
+            let s = source.to_string();
+            show_btn.connect_clicked(move |_| on_pin(t.clone(), s.clone()));
+            pill.append(&icon);
+            pill.append(&lbl);
+            pill.append(&show_btn);
+            outer.append(&pill);
+            return outer;
+        }
+    }
 
     let source_rc = Rc::new(source.to_string());
     let doc_rc = Rc::new(doc);
@@ -208,6 +243,19 @@ fn build_expanded_card(
     ));
     header.append(&title_box);
     header.append(&source_btn);
+
+    if let Some(on_pin) = &host.on_pin_dock {
+        let pin_btn = gtk4::Button::builder()
+            .icon_name("view-pin-symbolic")
+            .css_classes(["flat"])
+            .tooltip_text(tr(lang, "genui_pin_dock"))
+            .build();
+        let on_pin = on_pin.clone();
+        let t = title.to_string();
+        let s = source.to_string();
+        pin_btn.connect_clicked(move |_| on_pin(t.clone(), s.clone()));
+        header.append(&pin_btn);
+    }
 
     if let Some(on_panel) = &host.on_open_panel {
         let panel_btn = gtk4::Button::builder()

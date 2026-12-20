@@ -1194,6 +1194,7 @@ impl SpotlightWindow {
                 sp_send.submit_prompt();
             }),
             on_open_panel: None,
+            on_pin_dock: None,
             on_open_window: Rc::new(move |title, source| {
                 let host = sp_win.genui_host(lang);
                 let id = format!("spotlight-{title}");

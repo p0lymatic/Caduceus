@@ -1040,6 +1040,31 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::En => "Could not render interface",
             ResolvedLang::De => "Oberfläche konnte nicht dargestellt werden",
         },
+        "genui_pin_dock" => match lang {
+            ResolvedLang::Ru => "Закрепить над полем ввода",
+            ResolvedLang::En => "Pin above composer",
+            ResolvedLang::De => "Über dem Eingabefeld anheften",
+        },
+        "genui_pinned_badge" => match lang {
+            ResolvedLang::Ru => "Закреплено над вводом",
+            ResolvedLang::En => "Pinned above composer",
+            ResolvedLang::De => "Über Eingabefeld angeheftet",
+        },
+        "genui_dock_collapse" => match lang {
+            ResolvedLang::Ru => "Свернуть панель",
+            ResolvedLang::En => "Collapse panel",
+            ResolvedLang::De => "Leiste einklappen",
+        },
+        "genui_dock_expand" => match lang {
+            ResolvedLang::Ru => "Развернуть панель",
+            ResolvedLang::En => "Expand panel",
+            ResolvedLang::De => "Leiste ausklappen",
+        },
+        "genui_patch_applied" => match lang {
+            ResolvedLang::Ru => "Обновление интерфейса",
+            ResolvedLang::En => "Interface updated",
+            ResolvedLang::De => "Oberfläche aktualisiert",
+        },
         _ => "",
     }
 }
