@@ -147,11 +147,20 @@ fn documents(messages: &[ChatMessage]) -> (Vec<Document>, bool) {
         .filter(|m| m.role == MessageRole::Assistant && !m.is_streaming)
     {
         for block in parse_markdown_blocks(&message.text).into_iter().rev() {
-            let MdBlock::Code { lang, code } = block else {
-                continue;
-            };
-            let Some((title, extension)) = classify(&lang, &code) else {
-                continue;
+            let (title, extension, code) = match block {
+                MdBlock::Code { lang, code } => {
+                    let Some((title, extension)) = classify(&lang, &code) else {
+                        continue;
+                    };
+                    (title, extension, code)
+                }
+                MdBlock::GenUi { source, .. } => {
+                    let title = crate::genui::validate(&source)
+                        .title
+                        .unwrap_or_else(|| "Interface".into());
+                    (title, "cui.xml".into(), source)
+                }
+                _ => continue,
             };
             let key = (title.to_lowercase(), extension.clone());
             if code.len() > MAX_BYTES_PER_VERSION || bytes + code.len() > 4 * MAX_BYTES_PER_VERSION

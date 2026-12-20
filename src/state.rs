@@ -251,6 +251,12 @@ pub enum UiCommand {
     UpdateConfig(Config),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GenUiSurface {
+    Panel,
+    Window,
+}
+
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
     Subagent {
@@ -422,6 +428,14 @@ pub enum BackendEvent {
         duration_sec: Option<u64>,
     },
     ClearPointer,
+    ShowGenUi {
+        id: String,
+        source: String,
+        surface: GenUiSurface,
+    },
+    CloseGenUi {
+        id: Option<String>,
+    },
 }
 
 #[derive(Clone, Debug)]

@@ -1805,3 +1805,247 @@ fn marketing_shots() {
         mw.window().close();
     });
 }
+
+#[test]
+#[ignore = "requires isolated display; run scripts/test-desktop.sh"]
+fn desktop_workflows_genui_inline_card() {
+    let app = adw::Application::builder()
+        .application_id("poly.caduceus.genui.test")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    let ran = Rc::new(Cell::new(false));
+    let ran_cb = ran.clone();
+    app.connect_activate(move |app| {
+        if ran_cb.replace(true) {
+            return;
+        }
+        let drafted = Rc::new(RefCell::new(Vec::<String>::new()));
+        let sent = Rc::new(RefCell::new(Vec::<String>::new()));
+        let collapsed_events = Rc::new(RefCell::new(Vec::<bool>::new()));
+
+        let host = crate::ui::genui::GenUiHost {
+            on_draft: {
+                let drafted = drafted.clone();
+                Rc::new(move |text| drafted.borrow_mut().push(text))
+            },
+            on_send: {
+                let sent = sent.clone();
+                Rc::new(move |text| sent.borrow_mut().push(text))
+            },
+            on_open_panel: None,
+            on_open_window: Rc::new(|_, _| {}),
+            on_toggle_collapsed: {
+                let collapsed_events = collapsed_events.clone();
+                Some(Rc::new(move |val| collapsed_events.borrow_mut().push(val)))
+            },
+            compact: false,
+        };
+
+        let markup = r##"
+<ui title="Cluster Demo" subtitle="Live check">
+  <style>
+    .hero { background: linear-gradient(135deg, alpha(@accent_bg_color, 0.16), alpha(@accent_bg_color, 0.04)); border-radius: 12px; padding: 10px; }
+  </style>
+  <box direction="vertical" gap="10">
+    <box direction="horizontal" gap="8" class="hero">
+      <svg width="24" height="24" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="10" fill="#3584e4"/>
+      </svg>
+      <text style="heading">CPU Overview</text>
+      <badge tone="success">Online</badge>
+    </box>
+    <tabs>
+      <tab title="Chart">
+        <chart type="line" title="Load" height="120">
+          <series name="eu-west" color="#3584e4" values="20,40,35,60" labels="00:00,06:00,12:00,18:00"/>
+        </chart>
+      </tab>
+      <tab title="Form">
+        <input name="node" value="eu-west-1"/>
+        <switch name="auto" checked="true"/>
+        <slider name="limit" min="50" max="100" value="80" step="5"/>
+      </tab>
+    </tabs>
+    <box direction="horizontal" gap="8">
+      <button label="Draft" action="draft" payload="node={{node}} limit={{limit}} auto={{auto}}"/>
+      <button label="Send" action="send" payload="apply {{limit}}"/>
+    </box>
+  </box>
+</ui>
+"##;
+
+        let win = adw::ApplicationWindow::builder()
+            .application(app)
+            .default_width(600)
+            .default_height(500)
+            .build();
+        let card = crate::ui::genui::render_inline_card(
+            markup,
+            false,
+            false,
+            crate::i18n::ResolvedLang::En,
+            host,
+        );
+        win.set_content(Some(&card));
+        win.present();
+
+        // Clicking Draft interpolates form fields and never calls on_send.
+        click(&card, "Draft");
+        assert_eq!(
+            drafted.borrow().as_slice(),
+            &["node=eu-west-1 limit=80 auto=true"]
+        );
+        assert!(sent.borrow().is_empty());
+
+        // Clicking [×] collapses to pill; clicking "Show interface" restores.
+        click(&card, "Collapse interface");
+        assert_eq!(collapsed_events.borrow().as_slice(), &[true]);
+        click(&card, "Show interface");
+        assert_eq!(collapsed_events.borrow().as_slice(), &[true, false]);
+
+        win.close();
+        app.quit();
+    });
+    app.run_with_args::<&str>(&[]);
+    assert!(ran.get(), "GTK test app did not activate");
+}
+
+#[test]
+#[ignore = "requires isolated display; run scripts/test-desktop.sh"]
+fn desktop_workflows_genui_showcase() {
+    let Ok(input_path) = std::env::var("CADUCEUS_GENUI_SHOT_INPUT") else {
+        return;
+    };
+    let reply = std::fs::read_to_string(&input_path).expect("read CADUCEUS_GENUI_SHOT_INPUT");
+    let app = adw::Application::builder()
+        .application_id("poly.caduceus.genui.showcase")
+        .flags(gtk4::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    let ran = Rc::new(Cell::new(false));
+    let ran_cb = ran.clone();
+    app.connect_activate(move |app| {
+        if ran_cb.replace(true) {
+            return;
+        }
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+        let cfg = Config {
+            language: "ru".into(),
+            onboarding_completed: true,
+            ..Default::default()
+        };
+        crate::apply_appearance_css(&cfg.appearance);
+
+        let mut st_val = AppState::new(cfg);
+        st_val.connection = ConnectionStatus::Connected;
+        let mut sess = SessionState {
+            live_id: "demo".into(),
+            stored_id: "demo".into(),
+            title: "Мониторинг станции".into(),
+            ..Default::default()
+        };
+        sess.messages.push(crate::state::ChatMessage {
+            id: "u1".into(),
+            role: crate::state::MessageRole::User,
+            text: "Сгенерируй интерактивный дашборд мониторинга рабочей станции".into(),
+            thinking: String::new(),
+            thinking_duration_s: None,
+            tools: vec![],
+            attachments: vec![],
+            is_streaming: false,
+            timestamp: None,
+        });
+        sess.messages.push(crate::state::ChatMessage {
+            id: "a1".into(),
+            role: crate::state::MessageRole::Assistant,
+            text: reply.clone(),
+            thinking: String::new(),
+            thinking_duration_s: None,
+            tools: vec![],
+            attachments: vec![],
+            is_streaming: false,
+            timestamp: None,
+        });
+        st_val.live_sessions.insert("demo".into(), sess);
+        st_val.main_session_id = Some("demo".into());
+        let st = Rc::new(RefCell::new(st_val));
+        let (tx, _rx) = async_channel::unbounded();
+        let mw = MainWindow::new(app, st, tx);
+        mw.window().set_default_size(1200, 760);
+        mw.window().present();
+        mw.refresh_chat();
+
+        let mw_c = mw.clone();
+        let app_c = app.clone();
+        glib::spawn_future_local(async move {
+            settle().await;
+            settle().await;
+            gtk4::prelude::GtkWindowExt::set_focus(mw_c.window(), None::<&gtk4::Widget>);
+            settle().await;
+            // 1. Inline card (Charts tab)
+            shot(&mw_c, "shot-inline");
+
+            // 2. Switch to Settings tab and click "В черновик"
+            let tbtns: Vec<gtk4::ToggleButton> = descendants(mw_c.window());
+            if let Some(settings_tab) = tbtns.iter().find(|b| {
+                descendants::<gtk4::Label>(*b)
+                    .iter()
+                    .any(|l| l.text() == "Настройки")
+            }) {
+                settings_tab.set_active(true);
+            }
+            settle().await;
+            click(mw_c.window(), "В черновик");
+            settle().await;
+            shot(&mw_c, "shot-interactive");
+
+            // 3. Toggle source view
+            if let Some(src_btn) = descendants::<gtk4::ToggleButton>(mw_c.window())
+                .into_iter()
+                .find(|b| b.tooltip_text().as_deref() == Some("Исходник"))
+            {
+                src_btn.set_active(true);
+            }
+            settle().await;
+            shot(&mw_c, "shot-source");
+            if let Some(src_btn) = descendants::<gtk4::ToggleButton>(mw_c.window())
+                .into_iter()
+                .find(|b| b.tooltip_text().as_deref() == Some("Исходник"))
+            {
+                src_btn.set_active(false);
+            }
+            settle().await;
+
+            // 4. Open in side panel
+            click(mw_c.window(), "Открыть в боковой панели");
+            settle().await;
+            shot(&mw_c, "shot-panel");
+            click(mw_c.window(), "Закрыть");
+            settle().await;
+
+            // 5. Open in standalone window
+            click(mw_c.window(), "Открыть в отдельном окне");
+            settle().await;
+            for w in gtk4::Window::list_toplevels() {
+                if let Ok(win) = w.downcast::<gtk4::Window>() {
+                    if win.as_ptr() != mw_c.window().upcast_ref::<gtk4::Window>().as_ptr()
+                        && win.is_visible()
+                    {
+                        photograph(&win, "shot-window");
+                        win.close();
+                    }
+                }
+            }
+            settle().await;
+
+            // 6. Collapse inline card via [×]
+            click(mw_c.window(), "Свернуть интерфейс");
+            settle().await;
+            shot(&mw_c, "shot-collapsed");
+
+            mw_c.window().close();
+            app_c.quit();
+        });
+    });
+    app.run_with_args::<&str>(&[]);
+    assert!(ran.get(), "GTK showcase app did not activate");
+}

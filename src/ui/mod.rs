@@ -2,6 +2,7 @@
 mod copy_test;
 mod desktop;
 pub(crate) mod display_path;
+pub(crate) mod genui;
 pub mod icons;
 pub(crate) mod input_sanitize;
 mod keep_above;
@@ -900,6 +901,16 @@ pub fn handle_backend_event(
         }
         BackendEvent::ClearPointer => {
             overlay.clear_pointer();
+        }
+        BackendEvent::ShowGenUi {
+            id,
+            source,
+            surface,
+        } => {
+            main_win.show_mcp_genui(&id, &source, surface);
+        }
+        BackendEvent::CloseGenUi { id } => {
+            main_win.close_mcp_genui(id.as_deref());
         }
         BackendEvent::UsageUpdated { session_id, usage } => {
             let is_main = {

@@ -995,6 +995,51 @@ pub fn tr(lang: ResolvedLang, key: &str) -> &'static str {
             ResolvedLang::En => "Using",
             ResolvedLang::De => "Verwendet",
         },
+        "genui_building" => match lang {
+            ResolvedLang::Ru => "Собираю интерфейс…",
+            ResolvedLang::En => "Building interface…",
+            ResolvedLang::De => "Oberfläche wird erstellt…",
+        },
+        "genui_default_title" => match lang {
+            ResolvedLang::Ru => "Интерфейс",
+            ResolvedLang::En => "Interface",
+            ResolvedLang::De => "Oberfläche",
+        },
+        "genui_show" => match lang {
+            ResolvedLang::Ru => "Показать интерфейс",
+            ResolvedLang::En => "Show interface",
+            ResolvedLang::De => "Oberfläche zeigen",
+        },
+        "genui_collapse" => match lang {
+            ResolvedLang::Ru => "Свернуть интерфейс",
+            ResolvedLang::En => "Collapse interface",
+            ResolvedLang::De => "Oberfläche einklappen",
+        },
+        "genui_close" => match lang {
+            ResolvedLang::Ru => "Закрыть",
+            ResolvedLang::En => "Close",
+            ResolvedLang::De => "Schließen",
+        },
+        "genui_source" => match lang {
+            ResolvedLang::Ru => "Исходник",
+            ResolvedLang::En => "Source",
+            ResolvedLang::De => "Quelltext",
+        },
+        "genui_open_panel" => match lang {
+            ResolvedLang::Ru => "Открыть в боковой панели",
+            ResolvedLang::En => "Open in side panel",
+            ResolvedLang::De => "In Seitenleiste öffnen",
+        },
+        "genui_open_window" => match lang {
+            ResolvedLang::Ru => "Открыть в отдельном окне",
+            ResolvedLang::En => "Open in separate window",
+            ResolvedLang::De => "In eigenem Fenster öffnen",
+        },
+        "genui_error_title" => match lang {
+            ResolvedLang::Ru => "Не удалось отобразить интерфейс",
+            ResolvedLang::En => "Could not render interface",
+            ResolvedLang::De => "Oberfläche konnte nicht dargestellt werden",
+        },
         _ => "",
     }
 }

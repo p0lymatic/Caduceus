@@ -12,6 +12,7 @@ pub(crate) const CODE_SCROLLER: &str = "markdown-code-scroll";
 pub enum MdBlock {
     RichText(String),
     Code { lang: String, code: String },
+    GenUi { source: String, unclosed: bool },
     Table(Table),
     Image { url: String, alt: String },
 }
@@ -141,10 +142,17 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
                 TagEnd::CodeBlock => {
                     in_code_block = false;
                     let code = code_buf.trim_end_matches('\n').to_string();
-                    blocks.push(MdBlock::Code {
-                        lang: code_lang.clone(),
-                        code,
-                    });
+                    if code_lang.trim().eq_ignore_ascii_case("caduceus-ui") {
+                        blocks.push(MdBlock::GenUi {
+                            source: code,
+                            unclosed: false,
+                        });
+                    } else {
+                        blocks.push(MdBlock::Code {
+                            lang: code_lang.clone(),
+                            code,
+                        });
+                    }
                     code_lang.clear();
                     code_buf.clear();
                 }
@@ -216,9 +224,22 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
     }
 
     if in_code_block && !code_buf.is_empty() {
-        blocks.push(MdBlock::Code {
-            lang: code_lang,
-            code: code_buf.trim_end_matches('\n').to_string(),
+        let code = code_buf.trim_end_matches('\n').to_string();
+        if code_lang.trim().eq_ignore_ascii_case("caduceus-ui") {
+            blocks.push(MdBlock::GenUi {
+                source: code,
+                unclosed: true,
+            });
+        } else {
+            blocks.push(MdBlock::Code {
+                lang: code_lang,
+                code,
+            });
+        }
+    } else if in_code_block && code_lang.trim().eq_ignore_ascii_case("caduceus-ui") {
+        blocks.push(MdBlock::GenUi {
+            source: String::new(),
+            unclosed: true,
         });
     } else {
         flush_markup(&mut markup, &mut blocks, quote_depth, true);
@@ -276,17 +297,67 @@ pub fn render_markdown_into(container: &gtk4::Box, md: &str, ui_lang: ResolvedLa
     render_markdown_with_code(container, md, ui_lang, |_| {});
 }
 
+fn trailing_genui_fence_is_unclosed(md: &str) -> bool {
+    let mut open_lang: Option<String> = None;
+    let mut open_len = 0usize;
+    let mut open_ch = '`';
+    for line in md.lines() {
+        let trimmed = line.trim_start();
+        let fence_ch = trimmed.chars().next();
+        if let Some(ch) = fence_ch.filter(|&c| c == '`' || c == '~') {
+            let count = trimmed.chars().take_while(|&c| c == ch).count();
+            if count >= 3 {
+                let rest = trimmed[count..].trim();
+                if open_lang.is_none() {
+                    open_lang = Some(rest.split_whitespace().next().unwrap_or("").to_string());
+                    open_len = count;
+                    open_ch = ch;
+                } else if ch == open_ch && count >= open_len && rest.is_empty() {
+                    open_lang = None;
+                }
+            }
+        }
+    }
+    open_lang.is_some_and(|l| l.eq_ignore_ascii_case("caduceus-ui"))
+}
+
 pub(crate) fn render_markdown_with_code(
     container: &gtk4::Box,
     md: &str,
     ui_lang: ResolvedLang,
+    decorate_code: impl FnMut(CodeView<'_>),
+) {
+    render_markdown_with_genui(
+        container,
+        md,
+        ui_lang,
+        None,
+        |_| false,
+        |_, _| {},
+        decorate_code,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_markdown_with_genui(
+    container: &gtk4::Box,
+    md: &str,
+    ui_lang: ResolvedLang,
+    genui_host: Option<&crate::ui::genui::GenUiHost>,
+    is_collapsed: impl Fn(usize) -> bool,
+    on_toggle_collapsed: impl Fn(usize, bool) + 'static,
     mut decorate_code: impl FnMut(CodeView<'_>),
 ) {
     while let Some(child) = container.first_child() {
         container.remove(&child);
     }
 
-    let blocks = parse_markdown_blocks(md);
+    let mut blocks = parse_markdown_blocks(md);
+    if trailing_genui_fence_is_unclosed(md) {
+        if let Some(MdBlock::GenUi { unclosed, .. }) = blocks.last_mut() {
+            *unclosed = true;
+        }
+    }
     if blocks.is_empty() && !md.trim().is_empty() {
         let lbl = gtk4::Label::builder()
             .label(md)
@@ -299,7 +370,9 @@ pub(crate) fn render_markdown_with_code(
         return;
     }
 
+    let on_toggle_rc = std::rc::Rc::new(on_toggle_collapsed);
     let mut ordinal = 0;
+    let mut genui_ordinal = 0;
     for block in blocks {
         match block {
             MdBlock::Table(table) => container.append(&table.widget(ui_lang)),
@@ -314,73 +387,111 @@ pub(crate) fn render_markdown_with_code(
                 lbl.set_markup(&pango);
                 container.append(&lbl);
             }
+            MdBlock::GenUi { source, unclosed } => {
+                if let Some(host_base) = genui_host {
+                    let mut host = host_base.clone();
+                    let idx = genui_ordinal;
+                    let toggle = on_toggle_rc.clone();
+                    host.on_toggle_collapsed = Some(std::rc::Rc::new(move |val| toggle(idx, val)));
+                    let widget = crate::ui::genui::render_inline_card(
+                        &source,
+                        unclosed,
+                        is_collapsed(idx),
+                        ui_lang,
+                        host,
+                    );
+                    container.append(&widget);
+                    genui_ordinal += 1;
+                } else {
+                    let card = render_code_block(
+                        "caduceus-ui",
+                        &source,
+                        ui_lang,
+                        ordinal,
+                        &mut decorate_code,
+                    );
+                    ordinal += 1;
+                    container.append(&card);
+                }
+            }
             MdBlock::Code { lang, code } => {
-                let card = gtk4::Box::builder()
-                    .orientation(gtk4::Orientation::Vertical)
-                    .css_classes(["code-block"])
-                    .build();
-
-                let header = gtk4::Box::builder()
-                    .orientation(gtk4::Orientation::Horizontal)
-                    .css_classes(["code-header"])
-                    .build();
-
-                let lang_text = if lang.is_empty() { "code" } else { &lang };
-                let lang_lbl = gtk4::Label::builder()
-                    .label(lang_text)
-                    .xalign(0.0)
-                    .hexpand(true)
-                    .css_classes(["code-lang"])
-                    .build();
-                header.append(&lang_lbl);
-
-                let copy_btn = gtk4::Button::builder()
-                    .icon_name("edit-copy-symbolic")
-                    .tooltip_text(tr(ui_lang, "copy"))
-                    .css_classes(["flat", "circular"])
-                    .build();
-                let code_for_copy = code.clone();
-                copy_btn.connect_clicked(move |btn| {
-                    #[cfg(test)]
-                    if crate::ui::copy_test::record(&code_for_copy) {
-                        return;
-                    }
-                    btn.display().clipboard().set_text(&code_for_copy);
-                });
-                header.append(&copy_btn);
-                card.append(&header);
-
-                let scroller = gtk4::ScrolledWindow::builder()
-                    .css_classes([CODE_SCROLLER])
-                    .hscrollbar_policy(gtk4::PolicyType::Automatic)
-                    .vscrollbar_policy(gtk4::PolicyType::Never)
-                    .propagate_natural_height(true)
-                    .build();
-
-                let code_lbl = gtk4::Label::builder()
-                    .label(&code)
-                    .selectable(true)
-                    .xalign(0.0)
-                    .css_classes(["code-content"])
-                    .build();
-                card.set_direction(gtk4::TextDirection::Ltr);
-                scroller.set_child(Some(&code_lbl));
-                card.append(&scroller);
-                decorate_code(CodeView {
-                    card: &card,
-                    header: &header,
-                    language: &lang_lbl,
-                    copy: &copy_btn,
-                    label: &code_lbl,
-                    scroll: &scroller,
-                    ordinal,
-                    source: &code,
-                });
+                let card = render_code_block(&lang, &code, ui_lang, ordinal, &mut decorate_code);
                 ordinal += 1;
                 container.append(&card);
             }
         }
     }
+}
+
+fn render_code_block(
+    lang: &str,
+    code: &str,
+    ui_lang: ResolvedLang,
+    ordinal: usize,
+    decorate_code: &mut impl FnMut(CodeView<'_>),
+) -> gtk4::Box {
+    let card = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .css_classes(["code-block"])
+        .build();
+
+    let header = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .css_classes(["code-header"])
+        .build();
+
+    let lang_text = if lang.is_empty() { "code" } else { lang };
+    let lang_lbl = gtk4::Label::builder()
+        .label(lang_text)
+        .xalign(0.0)
+        .hexpand(true)
+        .css_classes(["code-lang"])
+        .build();
+    header.append(&lang_lbl);
+
+    let copy_btn = gtk4::Button::builder()
+        .icon_name("edit-copy-symbolic")
+        .tooltip_text(tr(ui_lang, "copy"))
+        .css_classes(["flat", "circular"])
+        .build();
+    let code_for_copy = code.to_string();
+    copy_btn.connect_clicked(move |btn| {
+        #[cfg(test)]
+        if crate::ui::copy_test::record(&code_for_copy) {
+            return;
+        }
+        btn.display().clipboard().set_text(&code_for_copy);
+    });
+    header.append(&copy_btn);
+    card.append(&header);
+
+    let scroller = gtk4::ScrolledWindow::builder()
+        .css_classes([CODE_SCROLLER])
+        .hscrollbar_policy(gtk4::PolicyType::Automatic)
+        .vscrollbar_policy(gtk4::PolicyType::Never)
+        .propagate_natural_height(true)
+        .build();
+
+    let code_lbl = gtk4::Label::builder()
+        .label(code)
+        .selectable(true)
+        .xalign(0.0)
+        .css_classes(["code-content"])
+        .build();
+    card.set_direction(gtk4::TextDirection::Ltr);
+    scroller.set_child(Some(&code_lbl));
+    card.append(&scroller);
+    decorate_code(CodeView {
+        card: &card,
+        header: &header,
+        language: &lang_lbl,
+        copy: &copy_btn,
+        label: &code_lbl,
+        scroll: &scroller,
+        ordinal,
+        source: code,
+    });
+    card
 }
 
 #[cfg(test)]

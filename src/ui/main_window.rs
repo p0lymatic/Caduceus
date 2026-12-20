@@ -37,7 +37,6 @@ use crate::state::{
     UiCommand,
 };
 use crate::ui::icons::agent_icon;
-use crate::ui::markdown::render_markdown_into;
 use crate::ui::preferences;
 use crate::ui::skills;
 use crate::ui::tools;
@@ -274,6 +273,8 @@ struct MainWindowInner {
     slash_list: RefCell<Option<gtk4::ListBox>>,
     expanded_cards: ExpandedCards,
     step_disclosures: StepDisclosures,
+    collapsed_genui: RefCell<HashSet<(String, usize)>>,
+    genui_windows: super::genui::surfaces::GenUiWindowManager,
     prompts: super::prompts::Cards,
     last_chat_sig: RefCell<String>,
     last_sessions_sig: RefCell<String>,
@@ -1069,6 +1070,8 @@ impl MainWindow {
             slash_list: RefCell::new(None),
             expanded_cards: new_expanded_cards(),
             step_disclosures: StepDisclosures::default(),
+            collapsed_genui: RefCell::new(HashSet::new()),
+            genui_windows: super::genui::surfaces::GenUiWindowManager::default(),
             prompts: Default::default(),
             last_chat_sig: RefCell::new(String::new()),
             last_sessions_sig: RefCell::new(String::new()),
@@ -3726,13 +3729,110 @@ impl MainWindow {
                 *self.inner.stream_render_at.borrow_mut() = Some(now);
                 self.before_latest_layout();
                 self.park_latest_focus(body_box);
-                render_markdown_into(body_box, &text, lang);
+                let host = self.genui_host(lang);
+                crate::ui::markdown::render_markdown_with_genui(
+                    body_box,
+                    &text,
+                    lang,
+                    Some(&host),
+                    |_| false,
+                    |_, _| {},
+                    |_| {},
+                );
                 self.chat_find_body_changed(body_box);
             }
             self.request_latest_motion();
             return;
         }
         self.refresh_chat();
+    }
+
+    pub(crate) fn genui_host(
+        &self,
+        lang: crate::i18n::ResolvedLang,
+    ) -> crate::ui::genui::GenUiHost {
+        let mw_draft = self.clone();
+        let mw_send = self.clone();
+        let mw_panel = self.clone();
+        let mw_win = self.clone();
+        crate::ui::genui::GenUiHost {
+            on_draft: Rc::new(move |text| {
+                mw_draft.inner.input_view.buffer().set_text(&text);
+                mw_draft.inner.input_view.grab_focus();
+            }),
+            on_send: Rc::new(move |text| {
+                mw_send.inner.input_view.buffer().set_text(&text);
+                mw_send.send_or_stop();
+            }),
+            on_open_panel: Some(Rc::new(move |title, source| {
+                let host = mw_panel.genui_host(lang);
+                let mw_close = mw_panel.clone();
+                let panel = crate::ui::genui::surfaces::build_panel_view(
+                    &source,
+                    lang,
+                    host,
+                    Rc::new(move || {
+                        mw_close.inner.inspector.show_overview();
+                        mw_close.inner.chat_split.set_show_sidebar(false);
+                    }),
+                );
+                mw_panel.inner.inspector.show_pane(&panel);
+                mw_panel.inner.chat_split.set_show_sidebar(true);
+                let _ = title;
+            })),
+            on_open_window: Rc::new(move |title, source| {
+                let host = mw_win.genui_host(lang);
+                let id = format!("inline-{title}");
+                mw_win.inner.genui_windows.open_or_update(
+                    Some(&mw_win.window),
+                    &id,
+                    Some(&title),
+                    &source,
+                    lang,
+                    host,
+                );
+            }),
+            on_toggle_collapsed: None,
+            compact: false,
+        }
+    }
+
+    pub fn show_mcp_genui(&self, id: &str, source: &str, surface: crate::state::GenUiSurface) {
+        let lang = self.lang();
+        let host = self.genui_host(lang);
+        match surface {
+            crate::state::GenUiSurface::Panel => {
+                let mw_close = self.clone();
+                let panel = crate::ui::genui::surfaces::build_panel_view(
+                    source,
+                    lang,
+                    host,
+                    Rc::new(move || {
+                        mw_close.inner.inspector.show_overview();
+                        mw_close.inner.chat_split.set_show_sidebar(false);
+                    }),
+                );
+                self.inner.inspector.show_pane(&panel);
+                self.inner.chat_split.set_show_sidebar(true);
+            }
+            crate::state::GenUiSurface::Window => {
+                self.inner.genui_windows.open_or_update(
+                    Some(&self.window),
+                    id,
+                    None,
+                    source,
+                    lang,
+                    host,
+                );
+            }
+        }
+    }
+
+    pub fn close_mcp_genui(&self, id: Option<&str>) {
+        self.inner.genui_windows.close(id);
+        if id.is_none() {
+            self.inner.inspector.show_overview();
+        }
     }
 
     pub fn update_streaming_reasoning(&self) {
@@ -4091,16 +4191,35 @@ impl MainWindow {
                         .spacing(8)
                         .css_classes(["assistant-text-body"])
                         .build();
-                    if msg.is_streaming {
-                        render_markdown_into(&body_box, &msg.text, lang);
-                    } else {
-                        crate::ui::markdown::render_markdown_with_code(
-                            &body_box,
-                            &msg.text,
-                            lang,
-                            |view| self.mount_code_wrap(&msg.id, idx, lang, view),
-                        );
-                    }
+                    let host = self.genui_host(lang);
+                    let msg_id_for_collapse = msg.id.clone();
+                    let collapsed_set = self.inner.collapsed_genui.clone();
+                    let collapsed_set_toggle = self.inner.collapsed_genui.clone();
+                    let msg_id_toggle = msg.id.clone();
+                    crate::ui::markdown::render_markdown_with_genui(
+                        &body_box,
+                        &msg.text,
+                        lang,
+                        Some(&host),
+                        move |gidx| {
+                            collapsed_set
+                                .borrow()
+                                .contains(&(msg_id_for_collapse.clone(), gidx))
+                        },
+                        move |gidx, is_collapsed| {
+                            let key = (msg_id_toggle.clone(), gidx);
+                            if is_collapsed {
+                                collapsed_set_toggle.borrow_mut().insert(key);
+                            } else {
+                                collapsed_set_toggle.borrow_mut().remove(&key);
+                            }
+                        },
+                        |view| {
+                            if !msg.is_streaming {
+                                self.mount_code_wrap(&msg.id, idx, lang, view);
+                            }
+                        },
+                    );
                     has_loaded_body |= body_box.first_child().is_some();
                     mounted.assistant(&msg.id, idx, &body_box);
                     if is_last && msg.is_streaming {

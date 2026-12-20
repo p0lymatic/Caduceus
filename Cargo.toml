@@ -33,6 +33,8 @@ reqwest = { version = "0.12.28", default-features = false, features = ["json", "
 percent-encoding = "2"
 qrcode = { version = "0.14", default-features = false }
 woff2-patched = "0.4"
+roxmltree = "0.20"
+resvg = { version = "0.44", default-features = false }
 
 [package.metadata.deb]
 name = "caduceus-bleeding-edge"

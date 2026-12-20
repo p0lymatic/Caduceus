@@ -2,6 +2,7 @@ pub mod agents;
 pub mod config;
 pub mod desktop_api;
 pub mod error_surface;
+pub mod genui;
 pub mod i18n;
 pub mod mcp_overlay;
 pub mod prompts;
@@ -152,6 +153,69 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
     font-family: {mono_family};
     font-size: {code_sz}px;
     padding: 10px 12px;
+}}
+
+.genui-card {{
+    border-radius: {radius}px;
+}}
+
+.genui-streaming {{
+    padding: 12px 14px;
+}}
+
+.genui-pill {{
+    border-radius: 999px;
+    padding: 4px 10px 4px 12px;
+}}
+
+.genui-header {{
+    padding: 8px 8px 8px 12px;
+}}
+
+.genui-body {{
+    padding: 12px;
+}}
+
+.genui-inner-card {{
+    padding: 12px;
+    border-radius: {radius}px;
+}}
+
+.genui-source {{
+    padding: 8px 12px 12px;
+    background-color: alpha(@view_bg_color, 0.72);
+}}
+
+.genui-badge {{
+    font-size: 0.82em;
+    font-weight: 600;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background-color: alpha(@window_fg_color, 0.1);
+}}
+
+.genui-badge-success {{
+    color: @success_color;
+    background-color: alpha(@success_color, 0.16);
+}}
+
+.genui-badge-warning {{
+    color: @warning_color;
+    background-color: alpha(@warning_color, 0.16);
+}}
+
+.genui-badge-error {{
+    color: @error_color;
+    background-color: alpha(@error_color, 0.16);
+}}
+
+.genui-badge-accent {{
+    color: @accent_color;
+    background-color: alpha(@accent_color, 0.16);
+}}
+
+.genui-badge-muted {{
+    opacity: 0.72;
 }}
 
 .tool-card {{

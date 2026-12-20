@@ -12,7 +12,7 @@ use crate::state::{
     UiCommand,
 };
 use crate::ui::main_window::MainWindow;
-use crate::ui::markdown::render_markdown_into;
+use crate::ui::markdown::render_markdown_with_genui;
 use crate::ui::widgets::{
     attachment_thumbnail, build_thinking_card_with_label, build_tool_card, collapse_focused_tool,
     new_expanded_cards, ExpandedCards, ToolFocus, ToolSource, ToolSurface,
@@ -91,6 +91,7 @@ struct SpotlightInner {
     capture_sequence: Cell<u64>,
     notice: RefCell<Option<String>>,
     expanded_cards: ExpandedCards,
+    genui_windows: super::genui::surfaces::GenUiWindowManager,
     prompts: super::prompts::Cards,
     last_answer: RefCell<Option<String>>,
     on_open_in_main: RefCell<Option<Rc<dyn Fn()>>>,
@@ -262,6 +263,7 @@ impl SpotlightWindow {
             capture_sequence: Default::default(),
             notice: Default::default(),
             expanded_cards: new_expanded_cards(),
+            genui_windows: super::genui::surfaces::GenUiWindowManager::default(),
             prompts: Default::default(),
             last_answer: RefCell::new(None),
             on_open_in_main: RefCell::new(None),
@@ -1156,7 +1158,16 @@ impl SpotlightWindow {
         let text = msg.text.trim();
         if last.as_deref().unwrap_or_default() != text {
             let lang = resolve_lang(&st.config.language);
-            render_markdown_into(&view.body, &msg.text, lang);
+            let host = self.genui_host(lang);
+            render_markdown_with_genui(
+                &view.body,
+                &msg.text,
+                lang,
+                Some(&host),
+                |_| false,
+                |_, _| {},
+                |_| {},
+            );
             view.body.set_visible(!text.is_empty());
             if !text.is_empty() {
                 self.inner.response_revealer.set_reveal_child(true);
@@ -1167,6 +1178,37 @@ impl SpotlightWindow {
             *last = (!text.is_empty()).then(|| text.to_owned());
         }
         true
+    }
+
+    fn genui_host(&self, lang: crate::i18n::ResolvedLang) -> crate::ui::genui::GenUiHost {
+        let sp_draft = self.clone();
+        let sp_send = self.clone();
+        let sp_win = self.clone();
+        crate::ui::genui::GenUiHost {
+            on_draft: Rc::new(move |text| {
+                sp_draft.inner.entry.set_text(&text);
+                sp_draft.inner.entry.grab_focus();
+            }),
+            on_send: Rc::new(move |text| {
+                sp_send.inner.entry.set_text(&text);
+                sp_send.submit_prompt();
+            }),
+            on_open_panel: None,
+            on_open_window: Rc::new(move |title, source| {
+                let host = sp_win.genui_host(lang);
+                let id = format!("spotlight-{title}");
+                sp_win.inner.genui_windows.open_or_update(
+                    Some(&sp_win.window),
+                    &id,
+                    Some(&title),
+                    &source,
+                    lang,
+                    host,
+                );
+            }),
+            on_toggle_collapsed: None,
+            compact: true,
+        }
     }
 
     fn append_user_bubble(&self, user_msg: &ChatMessage) {
@@ -1348,7 +1390,16 @@ impl SpotlightWindow {
                     .spacing(6)
                     .css_classes(["spotlight-assistant"])
                     .build();
-                render_markdown_into(&md_box, &last_assistant.text, lang);
+                let host = self.genui_host(lang);
+                render_markdown_with_genui(
+                    &md_box,
+                    &last_assistant.text,
+                    lang,
+                    Some(&host),
+                    |_| false,
+                    |_, _| {},
+                    |_| {},
+                );
                 md_box.set_visible(!last_assistant.text.trim().is_empty());
                 box_ref.append(&md_box);
                 if sess.is_generating {

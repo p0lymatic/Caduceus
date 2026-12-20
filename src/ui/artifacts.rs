@@ -44,23 +44,29 @@ fn files(messages: &[ChatMessage]) -> Vec<(String, String)> {
         transcript.push_str("\n\n");
         if assistant {
             for block in parse_markdown_blocks(&message.text) {
-                if let MdBlock::Code { lang, code } = block {
-                    let ext = match lang.split_whitespace().next().unwrap_or("") {
-                        "rust" => "rs",
-                        "python" => "py",
-                        "javascript" => "js",
-                        "typescript" => "ts",
-                        "bash" => "sh",
-                        "markdown" => "md",
-                        v if !v.is_empty()
-                            && v.len() <= 12
-                            && v.bytes().all(|b| b.is_ascii_alphanumeric()) =>
-                        {
-                            v
-                        }
-                        _ => "txt",
-                    };
-                    result.push((format!("snippet-{}.{}", result.len() + 1, ext), code));
+                match block {
+                    MdBlock::Code { lang, code } => {
+                        let ext = match lang.split_whitespace().next().unwrap_or("") {
+                            "rust" => "rs",
+                            "python" => "py",
+                            "javascript" => "js",
+                            "typescript" => "ts",
+                            "bash" => "sh",
+                            "markdown" => "md",
+                            v if !v.is_empty()
+                                && v.len() <= 12
+                                && v.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+                            {
+                                v
+                            }
+                            _ => "txt",
+                        };
+                        result.push((format!("snippet-{}.{}", result.len() + 1, ext), code));
+                    }
+                    MdBlock::GenUi { source, .. } => {
+                        result.push((format!("ui-{}.cui.xml", result.len() + 1), source));
+                    }
+                    _ => {}
                 }
             }
         }
