@@ -1,4 +1,4 @@
-use super::{chat_find, quick_switch, MainWindow};
+use super::{chat_find, quick_switch, text_scale, MainWindow};
 use crate::i18n::{tr, ResolvedLang as Lang};
 use gtk4::{gdk, glib, prelude::*};
 use libadwaita::{self as adw, prelude::*};
@@ -196,6 +196,14 @@ fn contents(l: Lang) -> gtk4::Box {
             binding(
                 l.t("Ctrl+Shift+N", "Ctrl+Shift+N", "Strg+Umschalt+N"),
                 l.t("Новое окно", "New window", "Neues Fenster"),
+            ),
+            binding(
+                l.t("Ctrl++ / Ctrl+-", "Ctrl++ / Ctrl+-", "Strg++ / Strg+-"),
+                l.t("Размер текста", "Change text size", "Textgröße ändern"),
+            ),
+            binding(
+                l.t("Ctrl+0", "Ctrl+0", "Strg+0"),
+                text_scale::reset_title(l),
             ),
             in_context(
                 l.t("Shift+F10\nМеню", "Shift+F10\nMenu", "Umschalt+F10\nMenü"),

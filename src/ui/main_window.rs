@@ -24,6 +24,7 @@ mod shortcuts;
 mod sidebar;
 #[cfg(test)]
 mod steps_tests;
+mod text_scale;
 #[cfg(test)]
 mod tool_tests;
 pub(super) mod workspace;
@@ -181,6 +182,7 @@ struct MainWindowInner {
     draft_serial: std::cell::Cell<u64>,
     attachment_feedback: glib::WeakRef<adw::Toast>,
     copy_feedback: glib::WeakRef<adw::Toast>,
+    text_scale_feedback: glib::WeakRef<adw::Toast>,
     draft_reuse: message_actions::DraftReuse,
     input_history: input_history::InputHistory,
     drafts: RefCell<HashMap<DraftKey, Draft>>,
@@ -972,6 +974,7 @@ impl MainWindow {
             draft_serial: Default::default(),
             attachment_feedback: Default::default(),
             copy_feedback: Default::default(),
+            text_scale_feedback: Default::default(),
             draft_reuse: Default::default(),
             input_history: Default::default(),
             drafts: RefCell::new(HashMap::new()),
@@ -1379,6 +1382,43 @@ impl MainWindow {
                 glib::Propagation::Proceed
             })),
         ));
+        for (triggers, step) in [
+            (
+                ["<Control>plus", "<Control>equal", "<Control>KP_Add"].as_slice(),
+                text_scale::Step::Increase,
+            ),
+            (
+                ["<Control>minus", "<Control>KP_Subtract"].as_slice(),
+                text_scale::Step::Decrease,
+            ),
+            (
+                ["<Control>0", "<Control>KP_0"].as_slice(),
+                text_scale::Step::Reset,
+            ),
+        ] {
+            for trigger in triggers {
+                let weak_inner = Rc::downgrade(&inner);
+                let weak_window = mw.window.downgrade();
+                shortcut.add_shortcut(gtk4::Shortcut::new(
+                    gtk4::ShortcutTrigger::parse_string(trigger),
+                    Some(gtk4::CallbackAction::new(move |_, _| {
+                        if let (Some(inner), Some(window)) =
+                            (weak_inner.upgrade(), weak_window.upgrade())
+                        {
+                            let mw = MainWindow { window, inner };
+                            let popup =
+                                gtk4::prelude::GtkWindowExt::focus(&mw.window).is_some_and(|w| {
+                                    w.ancestor(gtk4::Popover::static_type()).is_some()
+                                });
+                            if mw.window.is_active() && !popup && mw.step_text_scale(step) {
+                                return glib::Propagation::Stop;
+                            }
+                        }
+                        glib::Propagation::Proceed
+                    })),
+                ));
+            }
+        }
         mw.window.add_controller(shortcut);
 
         let palette_shortcut = gtk4::ShortcutController::new();
@@ -2780,6 +2820,19 @@ impl MainWindow {
         help.connect_clicked(move |_| {
             mw.open_keyboard_help(previous.clone());
         });
+        let text_scale_actions = [
+            (text_scale::increase_title(lang), text_scale::Step::Increase),
+            (text_scale::decrease_title(lang), text_scale::Step::Decrease),
+            (text_scale::reset_title(lang), text_scale::Step::Reset),
+        ]
+        .map(|(title, step)| {
+            let button = gtk4::Button::new();
+            let mw = self.clone();
+            button.connect_clicked(move |_| {
+                mw.step_text_scale(step);
+            });
+            (title, button)
+        });
         // Closing on a physical key press can send its repeats to the
         // composer or the next modal. The key must actually be released.
         type PendingQuick = Option<(glib::WeakRef<gtk4::Button>, glib::GString)>;
@@ -2807,6 +2860,7 @@ impl MainWindow {
                 (chat_find::title(lang), self.inner.chat_find.button.clone()),
             ])
             .chain(outline)
+            .chain(text_scale_actions)
             .chain([(shortcuts::title(lang), help)])
             .map(|(title, button)| (title, Action::Button(button)))
             .chain(editor_scope.map(|scope| {
