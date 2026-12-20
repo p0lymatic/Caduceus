@@ -177,15 +177,27 @@ pub async fn handle_mcp_json(
                         },
                         {
                             "name": "show_ui",
-                            "description": "Validate and render a safe native GTK4/libadwaita caduceus-ui interface in a side panel or standalone window.",
+                            "description": "Validate and render a safe native GTK4/libadwaita caduceus-ui interface in a side panel, standalone window, or composer dock.",
                             "inputSchema": {
                                 "type": "object",
                                 "properties": {
                                     "id": { "type": "string" },
                                     "markup": { "type": "string" },
-                                    "surface": { "type": "string", "enum": ["panel", "window"] }
+                                    "surface": { "type": "string", "enum": ["panel", "window", "dock"] }
                                 },
                                 "required": ["markup"]
+                            }
+                        },
+                        {
+                            "name": "patch_ui",
+                            "description": "Incrementally update an open caduceus-ui dock/window/panel by element id without re-sending the whole document.",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "id": { "type": "string" },
+                                    "ops": { "type": "array" }
+                                },
+                                "required": ["ops"]
                             }
                         },
                         {
@@ -335,6 +347,9 @@ pub async fn handle_mcp_json(
                         .to_string();
                     let surface = match args.get("surface").and_then(|v| v.as_str()) {
                         Some("panel") => crate::state::GenUiSurface::Panel,
+                        Some("dock") | Some("composer") | Some("pinned") => {
+                            crate::state::GenUiSurface::Dock
+                        }
                         _ => crate::state::GenUiSurface::Window,
                     };
                     let _ = ev_tx
@@ -349,6 +364,47 @@ pub async fn handle_mcp_json(
                         "id": ui_id,
                         "warnings": report.warnings,
                     });
+                    (
+                        StatusCode::OK,
+                        Some(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{ "type": "text", "text": body.to_string() }]
+                            }
+                        })),
+                    )
+                }
+                "patch_ui" => {
+                    let raw = args.to_string();
+                    let patch = match crate::genui::parse_patch_json(&raw) {
+                        Ok(p) => p,
+                        Err(err) => {
+                            let body = json!({ "ok": false, "errors": [err] });
+                            return (
+                                StatusCode::OK,
+                                Some(json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "isError": true,
+                                        "content": [{ "type": "text", "text": body.to_string() }]
+                                    }
+                                })),
+                            );
+                        }
+                    };
+                    let ui_id = patch
+                        .id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let ops_count = patch.ops.len();
+                    let _ = ev_tx
+                        .send(BackendEvent::PatchGenUi { id: ui_id, patch })
+                        .await;
+                    let body = json!({ "ok": true, "ops": ops_count });
                     (
                         StatusCode::OK,
                         Some(json!({
@@ -426,7 +482,7 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
         let tools = resp.unwrap()["result"]["tools"].as_array().unwrap().clone();
-        assert_eq!(tools.len(), 5);
+        assert_eq!(tools.len(), 6);
 
         let (st, _) = handle_mcp_json(
             &tx,
@@ -532,6 +588,72 @@ mod tests {
                 ..
             } if id == "dash"
         ));
+
+        let (st, _) = handle_mcp_json(
+            &tx,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 14,
+                "method": "tools/call",
+                "params": {
+                    "name": "show_ui",
+                    "arguments": { "id": "tasks", "markup": valid, "surface": "dock" }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            BackendEvent::ShowGenUi {
+                id,
+                surface: crate::state::GenUiSurface::Dock,
+                ..
+            } if id == "tasks"
+        ));
+
+        let (st, resp) = handle_mcp_json(
+            &tx,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 15,
+                "method": "tools/call",
+                "params": {
+                    "name": "patch_ui",
+                    "arguments": {
+                        "id": "tasks",
+                        "ops": [{ "op": "set_text", "target": "t1", "text": "Done" }]
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(resp.unwrap()["result"]["isError"].is_null());
+        assert!(matches!(
+            rx.recv().await.unwrap(),
+            BackendEvent::PatchGenUi { id: Some(id), .. } if id == "tasks"
+        ));
+
+        let (st, resp) = handle_mcp_json(
+            &tx,
+            json!({
+                "jsonrpc": "2.0",
+                "id": 16,
+                "method": "tools/call",
+                "params": {
+                    "name": "patch_ui",
+                    "arguments": {
+                        "id": "tasks",
+                        "ops": [{ "op": "append", "target": "t1", "markup": "<script>x</script>" }]
+                    }
+                }
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(resp.unwrap()["result"]["isError"], true);
+        assert!(rx.is_empty());
 
         let (st, _) = handle_mcp_json(
             &tx,

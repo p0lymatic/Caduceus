@@ -255,6 +255,7 @@ pub enum UiCommand {
 pub enum GenUiSurface {
     Panel,
     Window,
+    Dock,
 }
 
 #[derive(Debug, Clone)]
@@ -432,6 +433,10 @@ pub enum BackendEvent {
         id: String,
         source: String,
         surface: GenUiSurface,
+    },
+    PatchGenUi {
+        id: Option<String>,
+        patch: crate::genui::UiPatch,
     },
     CloseGenUi {
         id: Option<String>,

@@ -909,6 +909,9 @@ pub fn handle_backend_event(
         } => {
             main_win.show_mcp_genui(&id, &source, surface);
         }
+        BackendEvent::PatchGenUi { id, patch } => {
+            main_win.patch_mcp_genui(id.as_deref(), &patch);
+        }
         BackendEvent::CloseGenUi { id } => {
             main_win.close_mcp_genui(id.as_deref());
         }

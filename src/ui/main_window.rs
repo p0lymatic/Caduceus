@@ -3815,7 +3815,7 @@ impl MainWindow {
                 self.inner.inspector.show_pane(&panel);
                 self.inner.chat_split.set_show_sidebar(true);
             }
-            crate::state::GenUiSurface::Window => {
+            crate::state::GenUiSurface::Window | crate::state::GenUiSurface::Dock => {
                 self.inner.genui_windows.open_or_update(
                     Some(&self.window),
                     id,
@@ -3827,6 +3827,8 @@ impl MainWindow {
             }
         }
     }
+
+    pub fn patch_mcp_genui(&self, _id: Option<&str>, _patch: &crate::genui::UiPatch) {}
 
     pub fn close_mcp_genui(&self, id: Option<&str>) {
         self.inner.genui_windows.close(id);
