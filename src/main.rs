@@ -60,6 +60,7 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
     } else {
         "0ms"
     };
+    let user_bg_alpha = crate::config::user_bubble_fill_alpha(app_cfg.user_bubble_transparency);
 
     let (bubble_bg, bubble_border) = match app_cfg.bubble_style.as_str() {
         "outlined" => ("transparent".to_string(), "1px solid @borders".to_string()),
@@ -110,7 +111,7 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
 }}
 
 .user-bubble {{
-    background-color: alpha(@accent_bg_color, 0.16);
+    background-color: alpha(@accent_bg_color, {user_bg_alpha:.3});
     border: 1px solid alpha(@accent_bg_color, 0.30);
     border-radius: {radius}px;
     padding: 10px 14px;

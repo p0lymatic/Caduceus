@@ -93,6 +93,7 @@ pub struct AppearanceConfig {
     pub collapsed_providers: Vec<String>,
     pub chat_max_width: i32,
     pub bubble_style: String,
+    pub user_bubble_transparency: u8,
     pub accent_preset: String,
     pub animations_enabled: bool,
     /// "hermes" (default) renders the Hermes Desktop-style shell; "classic"
@@ -126,6 +127,7 @@ impl Default for AppearanceConfig {
             collapsed_providers: Vec::new(),
             chat_max_width: 880,
             bubble_style: "filled".to_string(),
+            user_bubble_transparency: 0,
             accent_preset: "system".to_string(),
             animations_enabled: true,
             ui_style: "hermes".to_string(),
@@ -210,6 +212,12 @@ pub fn set_statusbar_item_visible(hidden: &mut Vec<String>, id: &str, visible: b
     } else if !hidden.iter().any(|s| s == id) && STATUSBAR_ITEMS.contains(&id) {
         hidden.push(id.to_string());
     }
+}
+
+/// Convert user-bubble transparency (0 = solid default fill, 100 = outline only)
+/// into the GTK CSS `alpha(@accent_bg_color, ...)` factor.
+pub fn user_bubble_fill_alpha(transparency: u8) -> f64 {
+    0.16 * (1.0 - (f64::from(transparency.min(100)) / 100.0))
 }
 
 /// Build a safe CSS `font-family` value from a user-entered font family or
@@ -960,5 +968,24 @@ mod tests {
         let encoded = toml::to_string_pretty(&cfg).expect("serialize");
         let loaded: AppearanceConfig = toml::from_str(&encoded).expect("deserialize");
         assert_eq!(loaded.statusbar_hidden_items, vec!["model"]);
+    }
+
+    #[test]
+    fn test_user_bubble_transparency_defaults_roundtrips_and_clamps() {
+        let missing: AppearanceConfig = toml::from_str("font_size = 15\n").expect("parse");
+        assert_eq!(missing.user_bubble_transparency, 0);
+
+        assert!((user_bubble_fill_alpha(0) - 0.16).abs() < 1e-9);
+        assert!((user_bubble_fill_alpha(50) - 0.08).abs() < 1e-9);
+        assert_eq!(user_bubble_fill_alpha(100), 0.0);
+        assert_eq!(user_bubble_fill_alpha(255), 0.0);
+
+        let cfg = AppearanceConfig {
+            user_bubble_transparency: 65,
+            ..AppearanceConfig::default()
+        };
+        let encoded = toml::to_string_pretty(&cfg).expect("serialize");
+        let loaded: AppearanceConfig = toml::from_str(&encoded).expect("deserialize");
+        assert_eq!(loaded.user_bubble_transparency, 65);
     }
 }

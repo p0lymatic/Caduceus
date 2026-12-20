@@ -344,6 +344,14 @@ fn open_preferences_inner(
         .selected(bubble_idx)
         .build();
 
+    let user_bubble_alpha_row = adw::SpinRow::with_range(0.0, 100.0, 5.0);
+    user_bubble_alpha_row.set_title(lang.t(
+        "Прозрачность моих сообщений (%)",
+        "Your message transparency (%)",
+        "Transparenz eigener Nachrichten (%)",
+    ));
+    user_bubble_alpha_row.set_value(cfg.appearance.user_bubble_transparency.min(100) as f64);
+
     let spacings = ["compact", "normal", "spacious"];
     let spacing_labels = [
         tr(lang, "spacing_compact"),
@@ -429,6 +437,7 @@ fn open_preferences_inner(
 
     style_group.add(&accent_row);
     style_group.add(&bubble_row);
+    style_group.add(&user_bubble_alpha_row);
     style_group.add(&spacing_row);
     style_group.add(&sidebar_density_row);
     style_group.add(&sidebar_sort_row);
@@ -665,6 +674,7 @@ fn open_preferences_inner(
         let code_sz_row = code_sz_row.clone();
         let accent_row = accent_row.clone();
         let bubble_row = bubble_row.clone();
+        let user_bubble_alpha_row = user_bubble_alpha_row.clone();
         let spacing_row = spacing_row.clone();
         let sidebar_density_row = sidebar_density_row.clone();
         let sidebar_sort_row = sidebar_sort_row.clone();
@@ -759,6 +769,8 @@ fn open_preferences_inner(
                     .get(bubble_row.selected() as usize)
                     .unwrap_or(&"filled")
                     .to_string();
+                st.config.appearance.user_bubble_transparency =
+                    user_bubble_alpha_row.value().round().clamp(0.0, 100.0) as u8;
                 st.config.appearance.message_spacing = spacings
                     .get(spacing_row.selected() as usize)
                     .unwrap_or(&"normal")
@@ -916,6 +928,7 @@ fn open_preferences_inner(
     wire_change!(code_sz_row, connect_value_notify);
     wire_change!(accent_row, connect_selected_notify);
     wire_change!(bubble_row, connect_selected_notify);
+    wire_change!(user_bubble_alpha_row, connect_value_notify);
     wire_change!(spacing_row, connect_selected_notify);
     wire_change!(sidebar_density_row, connect_selected_notify);
     wire_change!(sidebar_sort_row, connect_selected_notify);
