@@ -363,6 +363,7 @@ pub(crate) fn render_markdown_with_code(
                     .xalign(0.0)
                     .css_classes(["code-content"])
                     .build();
+                card.set_direction(gtk4::TextDirection::Ltr);
                 scroller.set_child(Some(&code_lbl));
                 card.append(&scroller);
                 decorate_code(CodeView {

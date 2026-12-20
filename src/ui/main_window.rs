@@ -2800,6 +2800,9 @@ impl MainWindow {
             _ => 12,
         };
         self.inner.messages_box.set_spacing(sp);
+        let dir = gtk_text_direction(st.config.appearance.text_direction);
+        self.inner.messages_box.set_direction(dir);
+        self.inner.input_view.set_direction(dir);
         self.inner
             .messages_clamp
             .set_maximum_size(st.config.appearance.chat_max_width);
@@ -4987,6 +4990,14 @@ fn format_timestamp(ts: f64) -> String {
     match dt {
         Some(d) => d.format("%d.%m %H:%M").to_string(),
         None => String::new(),
+    }
+}
+
+pub(in crate::ui) fn gtk_text_direction(dir: crate::config::TextDirection) -> gtk4::TextDirection {
+    match dir {
+        crate::config::TextDirection::Auto => gtk4::TextDirection::None,
+        crate::config::TextDirection::Ltr => gtk4::TextDirection::Ltr,
+        crate::config::TextDirection::Rtl => gtk4::TextDirection::Rtl,
     }
 }
 

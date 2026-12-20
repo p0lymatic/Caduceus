@@ -296,10 +296,40 @@ fn open_preferences_inner(
     let code_sz_row = adw::SpinRow::with_range(10.0, 20.0, 1.0);
     code_sz_row.set_title(tr(lang, "code_font_size"));
     code_sz_row.set_value(cfg.appearance.code_font_size as f64);
+
+    let text_dirs = [
+        crate::config::TextDirection::Auto,
+        crate::config::TextDirection::Ltr,
+        crate::config::TextDirection::Rtl,
+    ];
+    let text_dir_labels = [
+        lang.t("Авто", "Auto", "Automatisch"),
+        lang.t(
+            "Слева направо (LTR)",
+            "Left to right (LTR)",
+            "Links nach rechts (LTR)",
+        ),
+        lang.t(
+            "Справа налево (RTL)",
+            "Right to left (RTL)",
+            "Rechts nach links (RTL)",
+        ),
+    ];
+    let text_dir_idx = text_dirs
+        .iter()
+        .position(|&d| d == cfg.appearance.text_direction)
+        .unwrap_or(0) as u32;
+    let text_dir_row = adw::ComboRow::builder()
+        .title(lang.t("Направление текста", "Text direction", "Textrichtung"))
+        .model(&gtk4::StringList::new(&text_dir_labels))
+        .selected(text_dir_idx)
+        .build();
+
     typo_group.add(&font_sz_row);
     typo_group.add(&chat_font_row);
     typo_group.add(&mono_font_row);
     typo_group.add(&code_sz_row);
+    typo_group.add(&text_dir_row);
     app_page.add(&typo_group);
 
     let style_group = adw::PreferencesGroup::builder()
@@ -672,6 +702,7 @@ fn open_preferences_inner(
         let chat_font_row = chat_font_row.clone();
         let mono_font_row = mono_font_row.clone();
         let code_sz_row = code_sz_row.clone();
+        let text_dir_row = text_dir_row.clone();
         let accent_row = accent_row.clone();
         let bubble_row = bubble_row.clone();
         let user_bubble_alpha_row = user_bubble_alpha_row.clone();
@@ -706,6 +737,7 @@ fn open_preferences_inner(
                 state.borrow().config.appearance.show_timestamps,
                 state.borrow().config.appearance.expand_thinking,
                 state.borrow().config.appearance.show_statusbar,
+                state.borrow().config.appearance.text_direction,
             );
             let old_connection = state.borrow().config.active_instance();
             let (new_cfg, lang_changed) = {
@@ -761,6 +793,10 @@ fn open_preferences_inner(
                 st.config.appearance.chat_font = chat_font_row.text().trim().to_string();
                 st.config.appearance.mono_font = mono_font_row.text().trim().to_string();
                 st.config.appearance.code_font_size = code_sz_row.value().round() as u32;
+                st.config.appearance.text_direction = text_dirs
+                    .get(text_dir_row.selected() as usize)
+                    .copied()
+                    .unwrap_or_default();
                 st.config.appearance.accent_preset = accents
                     .get(accent_row.selected() as usize)
                     .unwrap_or(&"system")
@@ -850,6 +886,7 @@ fn open_preferences_inner(
                         st.config.appearance.show_timestamps,
                         st.config.appearance.expand_thinking,
                         st.config.appearance.show_statusbar,
+                        st.config.appearance.text_direction,
                     ) != old_chat_display
             };
             if sidebar_changed && !lang_changed {
@@ -926,6 +963,7 @@ fn open_preferences_inner(
     wire_change!(chat_font_row, connect_changed);
     wire_change!(mono_font_row, connect_changed);
     wire_change!(code_sz_row, connect_value_notify);
+    wire_change!(text_dir_row, connect_selected_notify);
     wire_change!(accent_row, connect_selected_notify);
     wire_change!(bubble_row, connect_selected_notify);
     wire_change!(user_bubble_alpha_row, connect_value_notify);

@@ -346,6 +346,9 @@ impl SpotlightWindow {
     fn sync_preferences(&self) {
         let st = self.inner.state.borrow();
         super::keep_above::sync(&self.window, &st.config);
+        let dir = super::main_window::gtk_text_direction(st.config.appearance.text_direction);
+        self.inner.entry.set_direction(dir);
+        self.inner.response_box.set_direction(dir);
         let cfg = &st.config.spotlight;
         let l = resolve_lang(&st.config.language);
         let look = cfg.look();

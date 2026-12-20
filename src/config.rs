@@ -75,6 +75,15 @@ pub enum SidebarSort {
     Title,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum TextDirection {
+    #[default]
+    Auto,
+    Ltr,
+    Rtl,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct AppearanceConfig {
@@ -82,6 +91,7 @@ pub struct AppearanceConfig {
     pub chat_font: String,
     pub mono_font: String,
     pub code_font_size: u32,
+    pub text_direction: TextDirection,
     pub card_radius: u32,
     pub message_spacing: String,
     pub sidebar_density: SidebarDensity,
@@ -116,6 +126,7 @@ impl Default for AppearanceConfig {
             chat_font: String::new(),
             mono_font: "JetBrains Mono".to_string(),
             code_font_size: 13,
+            text_direction: TextDirection::default(),
             card_radius: 12,
             message_spacing: "normal".to_string(),
             sidebar_density: SidebarDensity::default(),
@@ -987,5 +998,21 @@ mod tests {
         let encoded = toml::to_string_pretty(&cfg).expect("serialize");
         let loaded: AppearanceConfig = toml::from_str(&encoded).expect("deserialize");
         assert_eq!(loaded.user_bubble_transparency, 65);
+    }
+
+    #[test]
+    fn test_text_direction_defaults_auto_and_roundtrips() {
+        let missing: AppearanceConfig = toml::from_str("font_size = 15\n").expect("parse");
+        assert_eq!(missing.text_direction, TextDirection::Auto);
+
+        for dir in [TextDirection::Auto, TextDirection::Ltr, TextDirection::Rtl] {
+            let cfg = AppearanceConfig {
+                text_direction: dir,
+                ..AppearanceConfig::default()
+            };
+            let encoded = toml::to_string_pretty(&cfg).expect("serialize");
+            let loaded: AppearanceConfig = toml::from_str(&encoded).expect("deserialize");
+            assert_eq!(loaded.text_direction, dir);
+        }
     }
 }
