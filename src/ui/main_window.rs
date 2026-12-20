@@ -25,6 +25,7 @@ pub(super) mod sidebar;
 #[cfg(test)]
 mod steps_tests;
 mod text_scale;
+mod todo_panel;
 #[cfg(test)]
 mod tool_tests;
 pub(super) mod workspace;
@@ -196,6 +197,7 @@ struct MainWindowInner {
     page_stack: gtk4::Stack,
     chat_split: adw::OverlaySplitView,
     inspector: inspector::Inspector,
+    todo_panel: todo_panel::TodoPanel,
     workspace_shortcuts: workspace::Strip,
     workspace_pane: RefCell<Option<workspace::Scope>>,
     workspace_dialogs: RefCell<Vec<(workspace::Scope, glib::WeakRef<adw::Dialog>)>>,
@@ -859,7 +861,9 @@ impl MainWindow {
 
         composer_box.append(&input_scroll);
         composer_box.append(&composer_toolbar);
+        let todo_panel = todo_panel::TodoPanel::new(lang);
         let workspace_shortcuts = workspace::Strip::new();
+        composer_outer.append(&todo_panel.root);
         composer_outer.append(&workspace_shortcuts.root);
         composer_outer.append(&composer_box);
 
@@ -987,6 +991,7 @@ impl MainWindow {
             shell: main_shell,
             page_stack,
             inspector,
+            todo_panel,
             workspace_shortcuts,
             workspace_pane: Default::default(),
             workspace_dialogs: Default::default(),
@@ -1495,6 +1500,7 @@ impl MainWindow {
             proxy.set_label(original.tooltip_text().as_deref().unwrap_or(""));
         }
         self.inner.inspector.update(self);
+        self.refresh_todos();
         self.inner
             .new_session_btn
             .set_tooltip_text(Some(tr(lang, "new_session")));
@@ -3506,6 +3512,7 @@ impl MainWindow {
         self.refresh_model_selector();
         self.refresh_saved_history();
         self.refresh_agents_count();
+        self.refresh_todos();
         self.sync_draft();
         self.refresh_status_only();
         if self.inner.chat_split.shows_sidebar() {

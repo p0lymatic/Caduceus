@@ -1784,6 +1784,13 @@ async fn handle_incoming_frame(
                     turn,
                     update,
                 }),
+                GatewayEvent::TodoUpdated {
+                    session_id,
+                    payload,
+                } => Some(BackendEvent::TodoUpdated {
+                    session_id,
+                    payload,
+                }),
                 GatewayEvent::StatusUpdate {
                     session_id,
                     turn,

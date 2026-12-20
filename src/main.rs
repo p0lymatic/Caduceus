@@ -7,6 +7,7 @@ pub mod prompts;
 pub mod protocol;
 pub mod screenshot;
 pub mod state;
+pub mod todos;
 mod transcript;
 pub mod ui;
 pub mod updates;
@@ -747,6 +748,17 @@ popover > contents {
     border-radius: 6px;
     box-shadow: none;
 }
+.todo-panel {
+    background-color: @card_bg_color;
+    border: 1px solid @borders;
+    border-radius: 8px;
+    padding: 4px 8px;
+}
+.todo-panel-header { min-height: 26px; padding: 2px 4px; }
+.todo-progress trough, .todo-progress progress { min-height: 3px; border-radius: 99px; }
+.todo-row-active { color: @accent_color; font-weight: 600; }
+.todo-row-done { opacity: 0.72; }
+.todo-row-cancelled { opacity: 0.52; text-decoration: line-through; }
 "#;
 
 #[derive(Debug, Parser, Clone, Default)]

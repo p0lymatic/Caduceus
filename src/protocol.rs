@@ -126,6 +126,10 @@ pub enum GatewayEvent {
         turn: TurnStamp,
         update: ToolUpdate,
     },
+    TodoUpdated {
+        session_id: String,
+        payload: Value,
+    },
     StatusUpdate {
         session_id: String,
         turn: TurnStamp,
@@ -463,6 +467,10 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 update,
             })
         }
+        "todo.updated" if !sid.is_empty() => Some(GatewayEvent::TodoUpdated {
+            session_id: sid,
+            payload,
+        }),
         "status.update" if !sid.is_empty() => {
             let kind = payload
                 .get("kind")
@@ -1389,5 +1397,18 @@ mod tests {
         assert_eq!(msgs[1].text, "ещё");
         assert_eq!(msgs[2].role, MessageRole::Assistant);
         assert_eq!(msgs[2].text, "ответ");
+    }
+
+    #[test]
+    fn test_parse_todo_updated_event() {
+        let frames = parse_coalesced_frames(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"event\",\"params\":{\"type\":\"todo.updated\",\"session_id\":\"s1\",\"payload\":{\"revision\":2,\"todos\":[{\"id\":\"1\",\"content\":\"Fix bug\",\"status\":\"in_progress\"}]}}}\n",
+        );
+        assert_eq!(frames.len(), 1);
+        assert!(matches!(
+            &frames[0],
+            IncomingFrame::Event(GatewayEvent::TodoUpdated { session_id, payload })
+            if session_id == "s1" && payload["revision"] == 2
+        ));
     }
 }

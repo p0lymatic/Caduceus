@@ -113,6 +113,9 @@ pub fn handle_backend_event(
                 }
             }
             let generation_changed = sess.execution_generation != previous_generation;
+            let todos_changed = data
+                .get("todo_state")
+                .is_some_and(|ts| sess.todos.apply_snapshot(ts, sess.is_generating));
             let spot = st.spotlight_session_id.as_deref() == Some(&session_id);
             if current && data.get("tools").is_some() {
                 st.agent_tools = crate::protocol::parse_tools_map(data.get("tools"));
@@ -124,6 +127,8 @@ pub fn handle_backend_event(
             if current {
                 if changed || (generation_changed && main_win.has_draft_reuse_rows()) {
                     main_win.refresh_chat();
+                } else if todos_changed {
+                    main_win.refresh_todos();
                 }
                 main_win.refresh_saved_history();
                 main_win.refresh_model_selector();
@@ -205,6 +210,7 @@ pub fn handle_backend_event(
                             session.stream_loss = Some(StreamLoss::Connection);
                         }
                         session.prompts.clear();
+                        session.todos = Default::default();
                         session.lose_turn();
                     }
                 }
@@ -600,9 +606,59 @@ pub fn handle_backend_event(
             turn,
             update,
         } => {
+            let tool_id = update.id.clone();
+            let raw_name = update.name.clone();
+            let raw_args = update.args.clone();
+            let raw_receipt = match &update.phase {
+                crate::state::ToolPhase::Completed { receipt, .. } => receipt.clone(),
+                _ => None,
+            };
             change_turn(&session_id, state, main_win, spotlight, |sess| {
-                sess.update_tool(turn, update)
+                let updated = sess.update_tool(turn, update);
+                if updated {
+                    let stored = sess
+                        .messages
+                        .iter()
+                        .rev()
+                        .flat_map(|m| m.tools.iter().rev())
+                        .find(|t| t.tool_id == tool_id);
+                    let name = raw_name
+                        .as_deref()
+                        .or_else(|| stored.map(|t| t.name.as_str()));
+                    if name.is_some_and(crate::todos::is_todo_tool_name) {
+                        let args_json = raw_args
+                            .as_deref()
+                            .or_else(|| stored.map(|t| t.args_text.as_str()))
+                            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+                        let result_json = raw_receipt
+                            .as_deref()
+                            .or_else(|| stored.and_then(|t| t.result_text.as_deref()))
+                            .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok());
+                        sess.todos
+                            .apply_tool_event(args_json.as_ref(), result_json.as_ref());
+                    }
+                }
+                updated
             });
+        }
+        BackendEvent::TodoUpdated {
+            session_id,
+            payload,
+        } => {
+            let current = {
+                let mut st = state.borrow_mut();
+                if st.connection != ConnectionStatus::Connected {
+                    false
+                } else if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    sess.todos.apply_snapshot(&payload, true)
+                        && st.main_session_id.as_deref() == Some(session_id.as_str())
+                } else {
+                    false
+                }
+            };
+            if current {
+                main_win.refresh_todos();
+            }
         }
         BackendEvent::Request(p) => {
             let session_id = p.key.session.clone();
@@ -650,7 +706,12 @@ pub fn handle_backend_event(
         } => {
             let lang = crate::i18n::resolve_lang(&state.borrow().config.language);
             change_turn(&session_id, state, main_win, spotlight, |sess| {
-                sess.finish_turn(turn, text, error, crate::i18n::tr(lang, "error_prefix"))
+                let finished =
+                    sess.finish_turn(turn, text, error, crate::i18n::tr(lang, "error_prefix"));
+                if finished {
+                    sess.todos.clear_stale_active();
+                }
+                finished
             });
         }
         BackendEvent::PromptRejected {

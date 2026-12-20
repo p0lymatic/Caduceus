@@ -339,6 +339,10 @@ pub enum BackendEvent {
         turn: TurnStamp,
         update: ToolUpdate,
     },
+    TodoUpdated {
+        session_id: String,
+        payload: serde_json::Value,
+    },
     StatusUpdate {
         session_id: String,
         turn: TurnStamp,
@@ -441,6 +445,7 @@ pub struct SessionState {
     pub model_connection: Option<crate::desktop_api::model_picker::ConnectionProof>,
     pub stream_loss: Option<StreamLoss>,
     pub messages: Vec<ChatMessage>,
+    pub todos: crate::todos::TodoList,
     pub tool_turn: ToolTurn,
     pub start_ids: std::collections::VecDeque<String>,
     pub agent_status: AgentStatus,
