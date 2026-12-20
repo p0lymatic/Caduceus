@@ -650,6 +650,9 @@ popover > contents {
     transition: background-color 140ms ease;
 }
 
+button.model-picker-provider { min-height: 24px; padding: 2px 6px; margin-top: 4px; opacity: 0.78; font-weight: 600; }
+button.model-picker-provider:hover { opacity: 1.0; }
+
 .desktop-metric { background: alpha(@window_fg_color, 0.045); padding: 14px; border-radius: 10px; }
 .usage-input { background-color: @accent_color; }
 .usage-output { background-color: @success_color; }

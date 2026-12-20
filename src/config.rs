@@ -89,6 +89,7 @@ pub struct AppearanceConfig {
     pub show_timestamps: bool,
     pub expand_thinking: bool,
     pub show_statusbar: bool,
+    pub collapsed_providers: Vec<String>,
     pub chat_max_width: i32,
     pub bubble_style: String,
     pub accent_preset: String,
@@ -120,6 +121,7 @@ impl Default for AppearanceConfig {
             show_timestamps: false,
             expand_thinking: false,
             show_statusbar: true,
+            collapsed_providers: Vec::new(),
             chat_max_width: 880,
             bubble_style: "filled".to_string(),
             accent_preset: "system".to_string(),
@@ -184,6 +186,14 @@ pub const SESSION_COLORS: [&str; 6] = ["amber", "blue", "green", "purple", "rose
 
 pub fn valid_session_color(color: &str) -> bool {
     SESSION_COLORS.contains(&color)
+}
+
+pub fn toggle_collapsed_provider(list: &mut Vec<String>, slug: &str) {
+    if list.iter().any(|s| s == slug) {
+        list.retain(|s| s != slug);
+    } else if !slug.is_empty() {
+        list.push(slug.to_string());
+    }
 }
 
 /// Build a safe CSS `font-family` value from a user-entered font family or
@@ -880,5 +890,32 @@ mod tests {
             css_font_family_value("Lexend;\n{color:red}", "sans-serif"),
             Some("\"Lexendcolor:red\", sans-serif".to_string())
         );
+    }
+
+    #[test]
+    fn test_collapsed_providers_toggle_and_roundtrip() {
+        let missing: AppearanceConfig = toml::from_str("font_size = 15\n").expect("parse");
+        assert!(missing.collapsed_providers.is_empty());
+
+        let mut list = Vec::new();
+        toggle_collapsed_provider(&mut list, "");
+        assert!(list.is_empty());
+        toggle_collapsed_provider(&mut list, "openai");
+        toggle_collapsed_provider(&mut list, "anthropic");
+        assert_eq!(list, vec!["openai", "anthropic"]);
+        toggle_collapsed_provider(&mut list, "openai");
+        assert_eq!(list, vec!["anthropic"]);
+
+        list.push("anthropic".to_string());
+        toggle_collapsed_provider(&mut list, "anthropic");
+        assert!(list.is_empty());
+
+        let cfg = AppearanceConfig {
+            collapsed_providers: vec!["openai".to_string(), "openrouter".to_string()],
+            ..AppearanceConfig::default()
+        };
+        let encoded = toml::to_string_pretty(&cfg).expect("serialize");
+        let loaded: AppearanceConfig = toml::from_str(&encoded).expect("deserialize");
+        assert_eq!(loaded.collapsed_providers, cfg.collapsed_providers);
     }
 }

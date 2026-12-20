@@ -113,6 +113,7 @@ struct RenderKey {
     mode: Mode,
     serial: u64,
     error: Option<PickError>,
+    collapsed: Vec<String>,
 }
 
 // These tokens must all match the same displayed pair. A provider can
@@ -149,6 +150,7 @@ struct View {
     summary: gtk4::Label,
     list: gtk4::Box,
     rows: RefCell<Rows>,
+    providers: RefCell<Vec<(String, gtk4::Button)>>,
     rendered: RefCell<Option<RenderKey>>,
     accepts_clicks: Cell<bool>,
 }
@@ -363,6 +365,13 @@ impl MainWindow {
             mode,
             serial: picker.serial.get(),
             error: picker.error.get(),
+            collapsed: self
+                .state()
+                .borrow()
+                .config
+                .appearance
+                .collapsed_providers
+                .clone(),
         };
         // Changing the explanation alone should leave mounted rows and
         // their focus alone (e.g. Connecting -> Disconnected is still Offline).
@@ -454,6 +463,7 @@ impl MainWindow {
             summary,
             list,
             rows: Default::default(),
+            providers: Default::default(),
             rendered: Default::default(),
             accepts_clicks: Cell::new(true),
         });
@@ -538,17 +548,29 @@ impl MainWindow {
                 })
                 .map(|(choice, _)| choice.clone())
         });
+        let old_provider_focus =
+            gtk4::prelude::GtkWindowExt::focus(&self.window).and_then(|focused| {
+                v.providers
+                    .borrow()
+                    .iter()
+                    .find(|(_, btn)| {
+                        focused == *btn.upcast_ref::<gtk4::Widget>() || focused.is_ancestor(btn)
+                    })
+                    .map(|(slug, _)| slug.clone())
+            });
         let focused_default = gtk4::prelude::GtkWindowExt::focus(&self.window)
             .is_some_and(|w| w.has_css_class("model-picker-default") && w.is_ancestor(&v.list));
         let focused_editor = gtk4::prelude::GtkWindowExt::focus(&self.window)
             .is_some_and(|w| w.has_css_class("model-preset-edit") && w.is_ancestor(&v.list));
-        if old_focus.is_some() || focused_default || focused_editor {
+        if old_focus.is_some() || old_provider_focus.is_some() || focused_default || focused_editor
+        {
             // Keep a lasting GTK focus target before removing a focused row.
             if !v.search.grab_focus() {
                 gtk4::prelude::GtkWindowExt::set_focus(&self.window, None::<&gtk4::Widget>);
             }
         }
         v.rows.borrow_mut().clear();
+        v.providers.borrow_mut().clear();
         while let Some(w) = v.list.first_child() {
             v.list.remove(&w);
         }
@@ -587,6 +609,7 @@ impl MainWindow {
         let mut displayed = 0;
         let mut total = 0;
         let mut matches = 0;
+        let mut capped = false;
         let mut pinned_heading = false;
         let mut group = |pins: bool,
                          provider: &str,
@@ -598,38 +621,63 @@ impl MainWindow {
             if !pins {
                 total += models.len();
             }
-            let mut first = true;
-            for model in models {
-                let preset = key.library.get(&key.scope, provider, model);
-                if preset.is_some_and(|p| p.pinned) != pins {
-                    continue;
-                }
-                if !model_contains_terms(model, &remaining)
-                    && !preset.is_some_and(|p| {
-                        let alias = p.alias.to_lowercase();
-                        let model = model.to_lowercase();
-                        remaining
-                            .iter()
-                            .all(|term| alias.contains(*term) || model.contains(*term))
-                    })
-                {
-                    continue;
-                }
-                matches += 1;
-                if displayed == 140 {
-                    continue;
-                }
-                if first && !(pins && pinned_heading) {
-                    let heading = note(if pins {
-                        pinned_heading = true;
-                        l.t("Закреплённые", "Pinned", "Angeheftet")
-                    } else {
-                        name
-                    });
+            let group_models: Vec<&String> = models
+                .iter()
+                .filter(|model| {
+                    let preset = key.library.get(&key.scope, provider, model);
+                    if preset.is_some_and(|p| p.pinned) != pins {
+                        return false;
+                    }
+                    model_contains_terms(model, &remaining)
+                        || preset.is_some_and(|p| {
+                            let alias = p.alias.to_lowercase();
+                            let model = model.to_lowercase();
+                            remaining
+                                .iter()
+                                .all(|term| alias.contains(*term) || model.contains(*term))
+                        })
+                })
+                .collect();
+            if group_models.is_empty() {
+                return;
+            }
+            matches += group_models.len();
+            let collapsible = !pins && !provider.is_empty();
+            let is_collapsed =
+                collapsible && key.query.is_empty() && key.collapsed.iter().any(|s| s == provider);
+            if is_collapsed {
+                let btn = self.provider_heading_button(l, provider, name, group_models.len(), true);
+                v.list.append(&btn);
+                v.providers.borrow_mut().push((provider.to_string(), btn));
+                return;
+            }
+            if displayed == 140 {
+                capped = true;
+                return;
+            }
+            if pins {
+                if !pinned_heading {
+                    pinned_heading = true;
+                    let heading = note(l.t("Закреплённые", "Pinned", "Angeheftet"));
                     heading.add_css_class("heading");
                     heading.add_css_class("model-picker-provider");
                     v.list.append(&heading);
-                    first = false;
+                }
+            } else if collapsible {
+                let btn =
+                    self.provider_heading_button(l, provider, name, group_models.len(), false);
+                v.list.append(&btn);
+                v.providers.borrow_mut().push((provider.to_string(), btn));
+            } else {
+                let heading = note(name);
+                heading.add_css_class("heading");
+                heading.add_css_class("model-picker-provider");
+                v.list.append(&heading);
+            }
+            for model in group_models {
+                if displayed == 140 {
+                    capped = true;
+                    break;
                 }
                 let choice = Choice {
                     provider: provider.into(),
@@ -693,13 +741,14 @@ impl MainWindow {
                     "Keine passenden Modelle.",
                 )
             }));
-        } else if matches > displayed {
+        } else if capped {
             v.list.append(&note(l.t(
                 "Уточните поиск, чтобы увидеть остальные модели.",
                 "Narrow your search to see more models.",
                 "Suche eingrenzen, um mehr Modelle zu sehen.",
             )));
         }
+        let mut restored = false;
         if let Some((_, btn)) = v
             .rows
             .borrow()
@@ -707,8 +756,87 @@ impl MainWindow {
             .find(|(_, b)| b.has_css_class("model-picker-restore-focus"))
         {
             btn.remove_css_class("model-picker-restore-focus");
-            btn.grab_focus();
+            restored = btn.grab_focus();
         }
+        if !restored {
+            if let Some(slug) = old_provider_focus {
+                if let Some((_, btn)) = v.providers.borrow().iter().find(|(s, _)| s == &slug) {
+                    btn.grab_focus();
+                }
+            }
+        }
+    }
+
+    fn provider_heading_button(
+        &self,
+        l: Lang,
+        slug: &str,
+        name: &str,
+        count: usize,
+        collapsed: bool,
+    ) -> gtk4::Button {
+        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        row.append(&gtk4::Image::from_icon_name(if collapsed {
+            "pan-end-symbolic"
+        } else {
+            "pan-down-symbolic"
+        }));
+        let label = gtk4::Label::builder()
+            .label(name)
+            .xalign(0.0)
+            .hexpand(true)
+            .single_line_mode(true)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .build();
+        row.append(&label);
+        if collapsed {
+            row.append(
+                &gtk4::Label::builder()
+                    .label(count.to_string())
+                    .css_classes(["caption", "dim-label"])
+                    .build(),
+            );
+        }
+        let action = if collapsed {
+            l.t("Развернуть", "Expand", "Ausklappen")
+        } else {
+            l.t("Свернуть", "Collapse", "Einklappen")
+        };
+        let tip = format!("{name} · {action}");
+        let btn = gtk4::Button::builder()
+            .css_classes(["flat", "heading", "model-picker-provider"])
+            .child(&row)
+            .tooltip_text(&tip)
+            .build();
+        btn.update_property(&[gtk4::accessible::Property::Label(&tip)]);
+        let inner = Rc::downgrade(&self.inner);
+        let win = self.window.downgrade();
+        let slug = slug.to_string();
+        btn.connect_clicked(move |button| {
+            let (Some(inner), Some(window)) = (inner.upgrade(), win.upgrade()) else {
+                return;
+            };
+            let current = inner.model_picker.view.borrow().as_ref().is_some_and(|v| {
+                v.accepts_clicks.get() && v.popover.is_visible() && button.is_ancestor(&v.list)
+            });
+            if !current || !button.is_mapped() {
+                return;
+            }
+            let mw = MainWindow { inner, window };
+            let save_err = {
+                let mut st = mw.state().borrow_mut();
+                crate::config::toggle_collapsed_provider(
+                    &mut st.config.appearance.collapsed_providers,
+                    &slug,
+                );
+                st.config.save().err()
+            };
+            if let Some(err) = save_err {
+                tracing::warn!("Failed to save collapsed providers: {err}");
+            }
+            mw.refresh_model_picker();
+        });
+        btn
     }
 
     fn model_row(
