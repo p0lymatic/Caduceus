@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 mod tool_details;
+#[allow(dead_code)]
+mod tool_format;
 mod tool_steps;
 #[cfg(test)]
 pub(super) use tool_details::CopyTest as ToolCopyTest;

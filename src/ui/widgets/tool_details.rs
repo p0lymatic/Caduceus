@@ -137,17 +137,29 @@ impl ToolSource {
     fn with_current_tool<R>(&self, f: impl FnOnce(&ToolCallItem) -> R) -> Option<R> {
         self.with_current_message(|msg| f(&msg.tools[self.index]))
     }
+
+    #[allow(dead_code)]
+    pub(super) fn raw_tool_calls(&self) -> bool {
+        self.state
+            .upgrade()
+            .and_then(|s| {
+                s.try_borrow()
+                    .ok()
+                    .map(|st| st.config.appearance.raw_tool_calls)
+            })
+            .unwrap_or(false)
+    }
 }
 
 #[derive(Clone, Copy)]
-struct Budget {
-    bytes: usize,
-    columns: usize,
-    lines: usize,
-    height: i32,
+pub(super) struct Budget {
+    pub(super) bytes: usize,
+    pub(super) columns: usize,
+    pub(super) lines: usize,
+    pub(super) height: i32,
 }
 impl ToolSurface {
-    fn budget(self) -> Budget {
+    pub(super) fn budget(self) -> Budget {
         match self {
             Self::Chat => Budget {
                 bytes: 2800,
@@ -186,10 +198,10 @@ pub(super) fn fingerprint_tool(tool: &ToolCallItem, digest: &mut impl Hasher) {
 }
 
 #[derive(Default)]
-struct Preview {
-    text: String,
-    truncated: bool,
-    escaped: bool,
+pub(super) struct Preview {
+    pub(super) text: String,
+    pub(super) truncated: bool,
+    pub(super) escaped: bool,
 }
 
 fn invisible(c: char) -> bool {
@@ -199,7 +211,7 @@ fn invisible(c: char) -> bool {
         '\u{2028}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
-fn preview(raw: &str, budget: Budget) -> Preview {
+pub(super) fn preview(raw: &str, budget: Budget) -> Preview {
     use std::fmt::Write as _;
     let mut result = Preview::default();
     let mut input = raw.chars().peekable();
