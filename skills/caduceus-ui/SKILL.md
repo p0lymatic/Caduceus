@@ -19,14 +19,14 @@ There is **no JavaScript, no WebView, no HTML runtime, no `GtkBuilder` XML, and 
 | Metrics, time series, comparisons, distributions | Analytics dashboard (`<tabs>`, `<chart type="line\|bar\|donut\|sparkline">`) | ```` ```caduceus-ui ```` in chat |
 | Expandable details, FAQ, spoiler, copyable commands | Local-interactive UI (`<expander>`, `<tabs>`, `action="toggle"`, `action="copy"`) | ```` ```caduceus-ui ```` in chat |
 | Configuration wizard, parameter tuning, user choice | Dynamic multi-turn form (`<group>`, `<row>`, `<input>`, `<textarea>`, `<switch>`, `<select>`, `<slider>`, `action="draft\|send"` with `{{field}}`) | ```` ```caduceus-ui ```` in chat |
-| Live-updating monitor or multi-step tool UI | MCP live surface (`show_ui` with stable `id`, re-call with same `id` to update in place, `close_ui` when done) | MCP `show_ui` / `close_ui` |
+| Live-updating monitor or multi-step tool UI | Composer dock (`<ui placement="dock" id="...">`) or MCP `show_ui(surface="dock")` + incremental patches (`patch_ui` / ```` ```caduceus-ui-patch ````) | Either channel |
 | Custom architecture diagram, gauge, badge art | Inline `<svg>` rendered with pure-Rust `resvg` + `tiny-skia` | Either channel |
 
 ---
 
 ## 2. Delivery channels
 
-### A. Markdown fenced block (universal, persisted in chat history)
+### A. Markdown fenced blocks (universal, persisted in chat history)
 Works with **Hermes**, **OpenClaw**, and **ACP** agents. During streaming, Caduceus shows a spinner placeholder («Building interface…» / «Собираю интерфейс…»); once the closing fence arrives, the native widget renders immediately.
 
 ````markdown
@@ -37,10 +37,23 @@ Works with **Hermes**, **OpenClaw**, and **ACP** agents. During streaming, Caduc
 ```
 ````
 
-Users can always:
-- Inspect and copy the raw markup (`Source` toggle in the card header).
-- Pop the card into the right-hand **Inspector side panel** or a **standalone window**.
-- Click **`[×]`** to collapse the card to a compact pill (immediately destroying widgets and unloading scoped CSS from memory) and expand it again in one click.
+- **Inline cards** appear inside the chat feed. Users can inspect/copy the raw source, **pin above the composer**, open in the right-hand **Inspector side panel** or a **standalone window**, or click **`[×]`** to collapse to a pill (immediately destroying widgets and unloading scoped CSS).
+- **Composer-docked panels** (`<ui placement="dock" id="tasks" title="...">` or `dock="true"`) appear pinned directly above the input box, scoped to that chat session! In the chat feed, they render as a compact pill («Pinned above composer · Title · Show») so the card isn't duplicated. Users can collapse/expand the dock with the **↓ / ↑ arrow** button, pop it into a window, or dismiss the current version with **`[×]`** (any newer update or patch re-shows it).
+
+To update a docked UI **incrementally without rewriting the whole `<ui>`**, emit a ```` ```caduceus-ui-patch ```` JSON block:
+
+````markdown
+```caduceus-ui-patch
+{
+  "id": "tasks",
+  "ops": [
+    { "op": "set_text", "target": "b1", "text": "Done" },
+    { "op": "set_attrs", "target": "b1", "tone": "success", "animate": "pop" },
+    { "op": "set_attrs", "target": "prog", "value": 0.5, "text": "1 / 2" }
+  ]
+}
+```
+````
 
 ### B. Built-in MCP server tools (when connected)
 When `caduceus_overlay` MCP is connected (default `http://127.0.0.1:9741/mcp`), clients may prefix tool names with `mcp_caduceus_overlay_`:
@@ -48,13 +61,18 @@ When `caduceus_overlay` MCP is connected (default `http://127.0.0.1:9741/mcp`), 
 1. **`validate_ui({ markup })`**
    - Parses and sanitizes the markup, CSS, and SVG without displaying anything.
    - Returns `{ ok, title, warnings, errors }`. Always use it before `show_ui` when generating complex layouts.
-2. **`show_ui({ id?, markup, surface?: "panel" | "window" })`**
+2. **`show_ui({ id?, markup, surface?: "panel" | "window" | "dock" })`**
    - Validates first; if invalid, returns `isError: true` with exact line-numbered errors so you can fix and retry.
+   - `surface: "dock"` pins the UI directly above the active chat's composer (collapsible with ↓/↑ arrows).
    - `surface: "panel"` opens inside MainWindow's right-hand Inspector sidebar.
    - `surface: "window"` (default) opens a native standalone `adw::Window`.
-   - Calling `show_ui` again with the **same `id`** updates the existing window/panel in place without spawning duplicates.
-3. **`close_ui({ id? })`**
-   - Closes a specific window by `id`, or closes all MCP windows (and resets the Inspector pane) if `id` is omitted.
+   - Calling `show_ui` again with the **same `id`** updates the existing surface in place without spawning duplicates.
+3. **`patch_ui({ id?, ops })`**
+   - Incrementally updates an open dock or standalone window by element `id` without re-sending the entire `<ui>`.
+   - Validates every op and XML fragment; returns `isError: true` if invalid.
+   - Non-structural ops (`set_text`, `set_attrs`) update live GTK widgets in place with **zero flicker**!
+4. **`close_ui({ id? })`**
+   - Closes a specific dock/window by `id`, or closes all MCP docks/windows (and resets the Inspector pane) if `id` is omitted.
 
 ---
 
@@ -72,11 +90,12 @@ When `caduceus_overlay` MCP is connected (default `http://127.0.0.1:9741/mcp`), 
 | `halign` / `align` | `fill \| start \| center \| end` | `fill` | Also accepts aliases `left`/`right`. |
 | `valign` | `fill \| start \| center \| end` | `fill` | Also accepts aliases `top`/`middle`/`bottom`. |
 | `tooltip` | string | — | Native hover tooltip. |
+| `animate` | `fade-in \| slide-up \| slide-down \| pop \| pulse \| spin \| shimmer` | — | Built-in native CSS animation preset (automatically disabled when user disables animations). |
 
 ### Root & Styles
 | Tag | Attributes | Children |
 |---|---|---|
-| `<ui>` | `title` (≤120 chars), `subtitle` (≤200 chars), `width` (220–1200 px, standalone window default 560), `height` (120–1000 px, default 480) | Optional `<style>` block(s) + any UI nodes |
+| `<ui>` | `id` (optional, for targeting `patch_ui`), `placement="inline\|dock"` (aliases `composer`, `pinned`, or `dock="true"`), `title` (≤120 chars), `subtitle` (≤200 chars), `width` (220–1200 px, standalone window default 560), `height` (120–1000 px, default 480) | Optional `<style>` block(s) + any UI nodes |
 | `<style>` | — | Safe GTK4 CSS rules (combined limit: 16 KB, 128 rules). Placed directly under `<ui>`. |
 
 ### Layout containers
@@ -158,7 +177,7 @@ Every selector is automatically prefixed with `.genui-scope-{id}` so styles cann
 - **Borders & shape:** `border`, `border-top`, `border-right`, `border-bottom`, `border-left`, `border-color`, `border-width` (clamped 0–24px), `border-style`, `border-radius` (clamped 0–128px), `box-shadow`
 - **Spacing & sizing:** `padding`, `padding-*`, `margin`, `margin-*` (clamped 0–128px), `min-width`, `min-height` (clamped 0–1200px)
 - **Typography:** `font-size` (clamped 8–72px), `font-weight`, `font-style`, `letter-spacing`
-- **Motion & effects:** `opacity`, `transition`, `animation`, `animation-name`, `animation-duration`, `animation-timing-function`, `animation-iteration-count`, `transform`
+- **Motion & effects:** `opacity`, `transition`, `transition-duration`, `transition-timing-function`, `animation`, `animation-name`, `animation-duration`, `animation-delay`, `animation-direction`, `animation-fill-mode`, `animation-timing-function`, `animation-iteration-count`, `transform`, `transform-origin`
 
 ### Allowed pseudo-classes
 `:hover`, `:active`, `:focus`, `:focus-visible`, `:focus-within`, `:checked`, `:disabled`, `:backdrop`, `:first-child`, `:last-child`.
@@ -387,3 +406,57 @@ Never include `<script>`, `<iframe>`, `<object>`, `<embed>`, `<video>`, `<!DOCTY
    ```json
    { "name": "close_ui", "arguments": { "id": "build-job" } }
    ```
+
+---
+
+## 9. Incremental Patch Reference (`patch_ui` & ```` ```caduceus-ui-patch ````)
+
+Both MCP `patch_ui` and Markdown ```` ```caduceus-ui-patch ```` blocks share the exact same JSON schema (max **64 ops** per patch; all `markup` fragments pass the exact same XML allowlist & node/depth budgets):
+
+| `op` | Fields | Behavior |
+|---|---|---|
+| `set_text` | `target`, `text` | Updates text/label/title of `<text>`, `<label>`, `<badge>`, `<button>`, `<row>`, `<expander>`, `<progress>`, `<input>`. In-place (no flicker). |
+| `set_attrs` | `target`, optional: `value`, `text`, `title`, `subtitle`, `tone`, `visible`, `checked`, `expanded`, `icon`, `add_class`, `remove_class`, `animate` (`"none"` clears) | Updates attributes & CSS/animation classes live on the GTK widget. |
+| `append` | `target`, `markup` | Safely parses XML fragment and appends child node(s) into a container (`<box>`, `<card>`, `<group>`, `<grid>`, `<flow>`, `<scroll>`, `<expander>`). |
+| `replace` | `target`, `markup` | Replaces the target node with the parsed XML fragment. |
+| `remove` | `target` | Removes the target node by `id`. |
+
+### Example 7: Composer-Docked Live To-Do Tracker + Incremental Patch
+First, pin the tracker above the composer with `<ui id="tasks" placement="dock">`:
+````markdown
+```caduceus-ui
+<ui id="tasks" title="Release Checklist" subtitle="Tracking live progress" placement="dock">
+  <box direction="vertical" gap="8">
+    <progress id="prog" value="0.0" text="0 / 3 completed"/>
+    <group id="steps">
+      <row id="r1" title="Run unit tests" icon="emblem-system-symbolic">
+        <badge id="b1" tone="accent" animate="pulse">Running</badge>
+      </row>
+      <row id="r2" title="Build release binary" icon="emblem-system-symbolic">
+        <badge id="b2" tone="muted">Pending</badge>
+      </row>
+      <row id="r3" title="Restart Caduceus" icon="emblem-system-symbolic">
+        <badge id="b3" tone="muted">Pending</badge>
+      </row>
+    </group>
+  </box>
+</ui>
+```
+````
+
+Later, update **only what changed** without rewriting the whole UI:
+````markdown
+```caduceus-ui-patch
+{
+  "id": "tasks",
+  "ops": [
+    { "op": "set_text", "target": "b1", "text": "Done" },
+    { "op": "set_attrs", "target": "b1", "tone": "success", "animate": "pop" },
+    { "op": "set_attrs", "target": "r1", "icon": "emblem-ok-symbolic" },
+    { "op": "set_text", "target": "b2", "text": "Running" },
+    { "op": "set_attrs", "target": "b2", "tone": "accent", "animate": "pulse" },
+    { "op": "set_attrs", "target": "prog", "value": 0.33, "text": "1 / 3 completed" }
+  ]
+}
+```
+````
