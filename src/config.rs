@@ -151,12 +151,20 @@ pub struct Config {
     pub overlay: OverlayConfig,
 }
 
+pub const SESSION_COLORS: [&str; 6] = ["amber", "blue", "green", "purple", "rose", "teal"];
+
+pub fn valid_session_color(color: &str) -> bool {
+    SESSION_COLORS.contains(&color)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct HermesConfig {
     pub collapsed_groups: std::collections::BTreeMap<String, Vec<String>>,
     pub group_projects: bool,
     pub pins: std::collections::BTreeMap<String, Vec<String>>,
+    pub session_colors:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     pub ws_url: String,
     pub auth_token: String,
     pub active_instance_id: String,
@@ -190,6 +198,7 @@ impl Default for HermesConfig {
             collapsed_groups: Default::default(),
             group_projects: false,
             pins: Default::default(),
+            session_colors: Default::default(),
             active_instance_id: "local".to_string(),
             startup_instance_id: None,
             instances: vec![HermesInstance::default()],
@@ -709,5 +718,35 @@ mod tests {
             let encoded = toml::to_string_pretty(&parsed).expect("serialize appearance");
             assert!(encoded.contains(&format!("sidebar_sort = \"{raw}\"")));
         }
+    }
+
+    #[test]
+    fn test_session_colors_validation_and_defaults() {
+        for c in SESSION_COLORS {
+            assert!(valid_session_color(c));
+        }
+        assert!(!valid_session_color(""));
+        assert!(!valid_session_color("chartreuse"));
+
+        let missing: Config = toml::from_str("language = \"en\"\n").expect("parse config");
+        assert!(missing.hermes.session_colors.is_empty());
+
+        let mut cfg = Config::default();
+        cfg.hermes
+            .session_colors
+            .entry("local".into())
+            .or_default()
+            .insert("sess-1".into(), "teal".into());
+        let encoded = toml::to_string_pretty(&cfg).expect("serialize config");
+        let loaded: Config = toml::from_str(&encoded).expect("deserialize config");
+        assert_eq!(
+            loaded
+                .hermes
+                .session_colors
+                .get("local")
+                .and_then(|m| m.get("sess-1"))
+                .map(String::as_str),
+            Some("teal")
+        );
     }
 }

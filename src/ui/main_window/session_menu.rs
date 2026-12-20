@@ -377,6 +377,66 @@ impl MainWindow {
                     },
                 );
             }
+            let current_color = self.session_color(id);
+            let color_row = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(4)
+                .margin_start(8)
+                .margin_end(8)
+                .margin_top(4)
+                .margin_bottom(4)
+                .build();
+            color_row.append(
+                &gtk4::Label::builder()
+                    .label(l.t("Цвет", "Color", "Farbe"))
+                    .css_classes(["caption", "dim-label"])
+                    .margin_end(4)
+                    .build(),
+            );
+            for color in crate::config::SESSION_COLORS {
+                let swatch = gtk4::Box::builder()
+                    .halign(gtk4::Align::Center)
+                    .valign(gtk4::Align::Center)
+                    .css_classes(["session-color-swatch", &format!("session-color-{color}")])
+                    .build();
+                let tip_key = format!("accent_{color}");
+                let btn = gtk4::Button::builder()
+                    .child(&swatch)
+                    .tooltip_text(tr(l, &tip_key))
+                    .css_classes(["flat", "session-color-btn"])
+                    .build();
+                if current_color.as_deref() == Some(color) {
+                    btn.add_css_class("active");
+                }
+                let mw = self.clone();
+                let sid = id.to_string();
+                let weak = menu.popup.downgrade();
+                btn.connect_clicked(move |_| {
+                    if let Some(p) = weak.upgrade() {
+                        p.popdown();
+                    }
+                    mw.set_session_color(&sid, Some(color));
+                });
+                color_row.append(&btn);
+            }
+            if current_color.is_some() {
+                let clear = gtk4::Button::builder()
+                    .icon_name("edit-clear-symbolic")
+                    .tooltip_text(l.t("Сбросить цвет", "Clear color", "Farbe zurücksetzen"))
+                    .css_classes(["flat", "session-color-btn"])
+                    .build();
+                let mw = self.clone();
+                let sid = id.to_string();
+                let weak = menu.popup.downgrade();
+                clear.connect_clicked(move |_| {
+                    if let Some(p) = weak.upgrade() {
+                        p.popdown();
+                    }
+                    mw.set_session_color(&sid, None);
+                });
+                color_row.append(&clear);
+            }
+            menu.body.append(&color_row);
             menu.divider();
             let mw = self.clone();
             let sid = id.to_string();
@@ -395,6 +455,45 @@ impl MainWindow {
         menu.popup.set_child(Some(&scroll));
         menu.popup.popup();
     }
+    pub(super) fn session_color(&self, sid: &str) -> Option<String> {
+        let st = self.state().borrow();
+        let h = &st.config.hermes;
+        h.session_colors
+            .get(&h.active_instance_id)
+            .and_then(|map| map.get(sid))
+            .filter(|c| crate::config::valid_session_color(c))
+            .cloned()
+    }
+
+    pub(super) fn set_session_color(&self, sid: &str, color: Option<&str>) {
+        if let Some(c) = color {
+            if !crate::config::valid_session_color(c) {
+                return;
+            }
+        }
+        let res = {
+            let mut st = self.state().borrow_mut();
+            let h = &mut st.config.hermes;
+            let inst = h.active_instance_id.clone();
+            if let Some(c) = color {
+                h.session_colors
+                    .entry(inst)
+                    .or_default()
+                    .insert(sid.to_string(), c.to_string());
+            } else if let Some(map) = h.session_colors.get_mut(&inst) {
+                map.remove(sid);
+                if map.is_empty() {
+                    h.session_colors.remove(&inst);
+                }
+            }
+            st.config.save()
+        };
+        if let Err(e) = res {
+            self.show_error(&e);
+        }
+        self.refresh_sessions();
+    }
+
     pub(super) fn is_pinned(&self, sid: &str) -> bool {
         let st = self.state().borrow();
         let h = &st.config.hermes;

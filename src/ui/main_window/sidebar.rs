@@ -171,6 +171,7 @@ impl MainWindow {
         let sort = st.config.appearance.sidebar_sort;
         let backend = &st.config.hermes;
         let pins = backend.pins.get(&backend.active_instance_id);
+        let colors = backend.session_colors.get(&backend.active_instance_id);
         let collapsed = backend.collapsed_groups.get(&backend.active_instance_id);
         let query = self.inner.search_entry.text().trim().to_lowercase();
         let active = st
@@ -179,7 +180,7 @@ impl MainWindow {
             .and_then(|id| st.live_sessions.get(id))
             .map(|s| &s.stored_id);
         let sig = format!(
-            "{l:?}{desktop}{density:?}{sort:?}{:?}{:?}{pins:?}{collapsed:?}{active:?}{query}{:?}",
+            "{l:?}{desktop}{density:?}{sort:?}{:?}{:?}{pins:?}{colors:?}{collapsed:?}{active:?}{query}{:?}",
             backend.active_instance_id, backend.group_projects, st.sessions
         );
         if self.inner.last_sessions_sig.borrow().as_str() == sig {
@@ -358,7 +359,11 @@ impl MainWindow {
                 }
             }
             for sess in sessions {
-                let row = self.session_row(l, sess, desktop, idx == 0, density);
+                let color = colors
+                    .and_then(|m| m.get(&sess.stored_id))
+                    .map(String::as_str)
+                    .filter(|c| crate::config::valid_session_color(c));
+                let row = self.session_row(l, sess, desktop, idx == 0, density, color);
                 list.append(&row);
                 if active == Some(&sess.stored_id) {
                     list.select_row(Some(&row))
@@ -481,6 +486,7 @@ impl MainWindow {
         desktop: bool,
         pinned: bool,
         density: SidebarDensity,
+        color: Option<&str>,
     ) -> gtk4::ListBoxRow {
         let row = gtk4::ListBoxRow::new();
         row.set_widget_name(&s.stored_id);
@@ -497,14 +503,26 @@ impl MainWindow {
                 .valign(gtk4::Align::Center)
                 .css_classes(["session-marker"])
                 .build();
+            if let Some(c) = color {
+                dot.add_css_class(&format!("session-color-{c}"));
+            }
             if s.running {
                 dot.add_css_class("running")
             } else if s.unread {
                 dot.add_css_class("unread")
             }
             top.append(&dot);
-        } else if pinned {
-            top.append(&gtk4::Image::from_icon_name("starred-symbolic"))
+        } else {
+            if let Some(c) = color {
+                let dot = gtk4::Box::builder()
+                    .valign(gtk4::Align::Center)
+                    .css_classes(["session-marker", &format!("session-color-{c}")])
+                    .build();
+                top.append(&dot);
+            }
+            if pinned {
+                top.append(&gtk4::Image::from_icon_name("starred-symbolic"))
+            }
         }
         let label = gtk4::Label::builder()
             .label(title)

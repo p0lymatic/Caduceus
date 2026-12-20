@@ -458,6 +458,17 @@ pub fn handle_backend_event(
             {
                 let mut st = state.borrow_mut();
                 st.sessions.retain(|s| s.stored_id != stored_id);
+                let inst = st.config.hermes.active_instance_id.clone();
+                let mut color_removed = false;
+                if let Some(map) = st.config.hermes.session_colors.get_mut(&inst) {
+                    color_removed = map.remove(&stored_id).is_some();
+                    if map.is_empty() {
+                        st.config.hermes.session_colors.remove(&inst);
+                    }
+                }
+                if color_removed {
+                    let _ = st.config.save();
+                }
                 let removed_live: Vec<String> = st
                     .live_sessions
                     .iter()

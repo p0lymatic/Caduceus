@@ -726,7 +726,22 @@ popover > contents {
 .session-meta { font-size: 0.78em; opacity: 0.72; }
 .session-marker { min-width: 6px; min-height: 6px; border-radius: 99px; background-color: alpha(@window_fg_color, 0.23); }
 .session-marker.unread, row:selected .session-marker { background-color: @accent_color; }
+.session-marker.session-color-amber, row:selected .session-marker.session-color-amber { background-color: #f59e0b; }
+.session-marker.session-color-blue, row:selected .session-marker.session-color-blue { background-color: #3b82f6; }
+.session-marker.session-color-green, row:selected .session-marker.session-color-green { background-color: #22c55e; }
+.session-marker.session-color-purple, row:selected .session-marker.session-color-purple { background-color: #a855f7; }
+.session-marker.session-color-rose, row:selected .session-marker.session-color-rose { background-color: #f43f5e; }
+.session-marker.session-color-teal, row:selected .session-marker.session-color-teal { background-color: #14b8a6; }
 .session-marker.running { background-color: @success_color; }
+.session-color-swatch { min-width: 14px; min-height: 14px; border-radius: 999px; border: 1px solid alpha(@window_fg_color, 0.25); }
+.session-color-swatch.session-color-amber { background-color: #f59e0b; }
+.session-color-swatch.session-color-blue { background-color: #3b82f6; }
+.session-color-swatch.session-color-green { background-color: #22c55e; }
+.session-color-swatch.session-color-purple { background-color: #a855f7; }
+.session-color-swatch.session-color-rose { background-color: #f43f5e; }
+.session-color-swatch.session-color-teal { background-color: #14b8a6; }
+.session-color-btn { min-width: 26px; min-height: 26px; padding: 3px; border-radius: 999px; }
+.session-color-btn.active { outline: 2px solid @accent_color; outline-offset: 1px; }
 .hermes-desktop .navigation-sidebar > row:selected {
     background-color: alpha(@accent_bg_color, 0.10);
     box-shadow: none;
