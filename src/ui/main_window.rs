@@ -11,6 +11,7 @@ mod composer_tests;
 mod copy_feedback;
 mod first_submit;
 mod inline_image;
+mod input_history;
 mod inspector;
 mod latest_scroll;
 mod loaded_start;
@@ -181,6 +182,7 @@ struct MainWindowInner {
     attachment_feedback: glib::WeakRef<adw::Toast>,
     copy_feedback: glib::WeakRef<adw::Toast>,
     draft_reuse: message_actions::DraftReuse,
+    input_history: input_history::InputHistory,
     drafts: RefCell<HashMap<DraftKey, Draft>>,
     close_drafts: close_drafts::Guard,
     state: Rc<RefCell<AppState>>,
@@ -971,6 +973,7 @@ impl MainWindow {
             attachment_feedback: Default::default(),
             copy_feedback: Default::default(),
             draft_reuse: Default::default(),
+            input_history: Default::default(),
             drafts: RefCell::new(HashMap::new()),
             close_drafts: Default::default(),
             state: state.clone(),
@@ -1846,6 +1849,7 @@ impl MainWindow {
         buf.connect_changed(move |b| {
             let edit = &mw_buf.inner.draft_reuse.edit;
             edit.set(edit.get().wrapping_add(1));
+            mw_buf.reset_input_history();
             let generating = mw_buf.is_current_generating();
             mw_buf.update_send_button(generating);
             mw_buf.refresh_model_picker();
@@ -1902,6 +1906,9 @@ impl MainWindow {
                     }
                     _ => {}
                 }
+            }
+            if mw_key.handle_input_history_key(key, mods) {
+                return glib::Propagation::Stop;
             }
             if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
                 if mods.contains(gdk::ModifierType::SHIFT_MASK) {
@@ -2247,6 +2254,7 @@ impl MainWindow {
                 return;
             }
             buf.set_text("");
+            self.reset_input_history();
             let main_lid = self.inner.state.borrow().main_session_id.clone();
             if let Some(lid) = main_lid {
                 {
@@ -2294,6 +2302,7 @@ impl MainWindow {
         }
 
         buf.set_text("");
+        self.reset_input_history();
         // Slash execution, like a steer, only transports text. Leave unsent
         // attachments in this chat's draft rather than claiming they were sent.
         let atts = if is_slash {
@@ -3404,6 +3413,8 @@ impl MainWindow {
         if old == key {
             return;
         }
+        self.inner.input_history.reset(&old);
+        self.inner.input_history.reset(&key);
         self.inner
             .draft_serial
             .set(self.inner.draft_serial.get().wrapping_add(1));

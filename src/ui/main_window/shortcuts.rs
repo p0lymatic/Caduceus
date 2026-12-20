@@ -258,6 +258,19 @@ fn contents(l: Lang) -> gtk4::Box {
             l.t("Если поле пустое и нет открытых подсказок или панелей",
                 "If the editor is empty and no overlay takes precedence",
                 "Wenn das Textfeld leer ist und keine Einblendung Vorrang hat")),
+        in_context(
+            "↑ / ↓",
+            l.t(
+                "История отправленных сообщений",
+                "Browse sent message history",
+                "Gesendete Nachrichten durchblättern",
+            ),
+            l.t(
+                "В пустом поле сообщения",
+                "When the message editor is empty",
+                "Wenn das Textfeld leer ist",
+            ),
+        ),
     ]);
     body
 }
