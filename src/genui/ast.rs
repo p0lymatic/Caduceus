@@ -8,12 +8,69 @@ pub struct UiDocument {
     pub root: Vec<UiNode>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiPlacement {
+    #[default]
+    Inline,
+    Dock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnimationPreset {
+    FadeIn,
+    SlideUp,
+    SlideDown,
+    Pop,
+    Pulse,
+    Spin,
+    Shimmer,
+}
+
+impl AnimationPreset {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "fade-in" | "fade" => Some(Self::FadeIn),
+            "slide-up" => Some(Self::SlideUp),
+            "slide-down" => Some(Self::SlideDown),
+            "pop" | "bounce" => Some(Self::Pop),
+            "pulse" => Some(Self::Pulse),
+            "spin" | "rotate" => Some(Self::Spin),
+            "shimmer" => Some(Self::Shimmer),
+            _ => None,
+        }
+    }
+
+    pub fn css_class(self) -> &'static str {
+        match self {
+            Self::FadeIn => "genui-anim-fade-in",
+            Self::SlideUp => "genui-anim-slide-up",
+            Self::SlideDown => "genui-anim-slide-down",
+            Self::Pop => "genui-anim-pop",
+            Self::Pulse => "genui-anim-pulse",
+            Self::Spin => "genui-anim-spin",
+            Self::Shimmer => "genui-anim-shimmer",
+        }
+    }
+
+    pub const ALL_CLASSES: &'static [&'static str] = &[
+        "genui-anim-fade-in",
+        "genui-anim-slide-up",
+        "genui-anim-slide-down",
+        "genui-anim-pop",
+        "genui-anim-pulse",
+        "genui-anim-spin",
+        "genui-anim-shimmer",
+    ];
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct UiMeta {
+    pub id: Option<String>,
     pub title: String,
     pub subtitle: Option<String>,
     pub width: Option<i32>,
     pub height: Option<i32>,
+    pub placement: UiPlacement,
 }
 
 #[derive(Debug, Clone)]
@@ -25,6 +82,7 @@ pub struct CommonAttrs {
     pub halign: Align,
     pub valign: Align,
     pub tooltip: Option<String>,
+    pub animate: Option<AnimationPreset>,
 }
 
 impl Default for CommonAttrs {
@@ -37,6 +95,7 @@ impl Default for CommonAttrs {
             halign: Align::Fill,
             valign: Align::Fill,
             tooltip: None,
+            animate: None,
         }
     }
 }

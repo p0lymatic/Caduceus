@@ -1,8 +1,9 @@
 //! Parser, validator, and payload interpolator for `caduceus-ui` markup.
 
 use super::ast::{
-    ActionSpec, Align, ButtonStyle, ChartKind, ChartSeries, ChartSpec, CommonAttrs, Direction,
-    SelectOption, TabItem, TextStyle, Tone, UiDocument, UiMeta, UiNode,
+    ActionSpec, Align, AnimationPreset, ButtonStyle, ChartKind, ChartSeries, ChartSpec,
+    CommonAttrs, Direction, SelectOption, TabItem, TextStyle, Tone, UiDocument, UiMeta, UiNode,
+    UiPlacement,
 };
 use super::css::sanitize_and_scope;
 use super::svg::validate_svg_xml;
@@ -199,6 +200,83 @@ fn parse_common_attrs(node: Node<'_, '_>) -> CommonAttrs {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string),
+        animate: node.attribute("animate").and_then(AnimationPreset::parse),
+    }
+}
+
+pub(super) fn is_valid_icon(name: &str) -> bool {
+    is_valid_icon_name(name)
+}
+
+pub(super) fn is_valid_class_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub(super) fn parse_tone_opt(val: &str) -> Tone {
+    parse_tone(Some(val))
+}
+
+/// Parse an XML snippet of one or more `caduceus-ui` nodes through the same
+/// allowlist, XXE guard, and depth/node budgets as full documents.
+pub fn parse_fragment(markup: &str) -> Result<Vec<UiNode>, ParseError> {
+    let wrapped = format!("<ui>{markup}</ui>");
+    let doc = parse_document(&wrapped)?;
+    Ok(doc.root)
+}
+
+/// Count all nodes in a `UiNode` forest (for post-patch budget checks).
+pub fn count_nodes(nodes: &[UiNode]) -> usize {
+    nodes.iter().map(count_node).sum()
+}
+
+fn count_node(node: &UiNode) -> usize {
+    let inner = match node {
+        UiNode::Box { children, .. }
+        | UiNode::Grid { children, .. }
+        | UiNode::Flow { children, .. }
+        | UiNode::Scroll { children, .. }
+        | UiNode::Card { children, .. }
+        | UiNode::Group { children, .. }
+        | UiNode::Row { children, .. }
+        | UiNode::Expander { children, .. } => count_nodes(children),
+        UiNode::Tabs { tabs, .. } => tabs.iter().map(|t| 1 + count_nodes(&t.children)).sum(),
+        UiNode::Select { options, .. } => options.len(),
+        UiNode::Chart(spec) => spec.series.len(),
+        _ => 0,
+    };
+    1 + inner
+}
+
+/// Compute maximum nesting depth of a `UiNode` forest (root children start at 1).
+pub fn max_depth(nodes: &[UiNode]) -> usize {
+    nodes.iter().map(|n| node_depth(n, 1)).max().unwrap_or(0)
+}
+
+fn node_depth(node: &UiNode, d: usize) -> usize {
+    match node {
+        UiNode::Box { children, .. }
+        | UiNode::Grid { children, .. }
+        | UiNode::Flow { children, .. }
+        | UiNode::Scroll { children, .. }
+        | UiNode::Card { children, .. }
+        | UiNode::Group { children, .. }
+        | UiNode::Row { children, .. }
+        | UiNode::Expander { children, .. } => children
+            .iter()
+            .map(|c| node_depth(c, d + 1))
+            .max()
+            .unwrap_or(d),
+        UiNode::Tabs { tabs, .. } => tabs
+            .iter()
+            .flat_map(|t| t.children.iter())
+            .map(|c| node_depth(c, d + 2))
+            .max()
+            .unwrap_or(d + 1),
+        _ => d,
     }
 }
 
@@ -248,7 +326,22 @@ pub fn parse_document(source: &str) -> Result<UiDocument, ParseError> {
         });
     }
 
+    let placement = match root
+        .attribute("placement")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("dock") | Some("composer") | Some("pinned") => UiPlacement::Dock,
+        _ if parse_bool(root.attribute("dock"), false) => UiPlacement::Dock,
+        _ => UiPlacement::Inline,
+    };
+
     let meta = UiMeta {
+        id: root
+            .attribute("id")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect()),
         title: root
             .attribute("title")
             .map(str::trim)
@@ -269,6 +362,7 @@ pub fn parse_document(source: &str) -> Result<UiDocument, ParseError> {
             .attribute("height")
             .and_then(|s| s.trim().parse::<i32>().ok())
             .map(|h| h.clamp(120, 1000)),
+        placement,
     };
 
     let mut ctx = ParserCtx {

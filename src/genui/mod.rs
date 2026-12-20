@@ -7,14 +7,20 @@
 pub mod ast;
 pub mod css;
 pub mod parser;
+pub mod patch;
 pub mod svg;
 
 pub use ast::{
-    ActionSpec, Align, ButtonStyle, ChartKind, ChartSeries, ChartSpec, CommonAttrs, Direction,
-    SelectOption, TabItem, TextStyle, Tone, UiDocument, UiMeta, UiNode,
+    ActionSpec, Align, AnimationPreset, ButtonStyle, ChartKind, ChartSeries, ChartSpec,
+    CommonAttrs, Direction, SelectOption, TabItem, TextStyle, Tone, UiDocument, UiMeta, UiNode,
+    UiPlacement,
 };
 pub use css::{sanitize_and_scope, CssError, SanitizedCss};
-pub use parser::{interpolate_payload, parse_document, validate, ParseError, ValidationReport};
+pub use parser::{
+    count_nodes, interpolate_payload, max_depth, parse_document, parse_fragment, validate,
+    ParseError, ValidationReport,
+};
+pub use patch::{apply_patch, parse_patch_json, validate_patch, PatchOp, PatchOutcome, UiPatch};
 pub use svg::{render_svg_rgba, validate_svg_xml, RenderedSvg};
 
 pub const MAX_SOURCE_BYTES: usize = 64 * 1024;
@@ -224,6 +230,76 @@ mod tests {
         values.insert("b".to_string(), "INJECTED".to_string());
         let out = interpolate_payload("Set CPU={{cpu}}%, a={{a}}, missing={{nope}}", &values);
         assert_eq!(out, "Set CPU=85%, a={{b}}, missing=");
+    }
+
+    #[test]
+    fn parses_dock_placement_and_animations() {
+        let src = r#"<ui id="tasks" title="Tasks" placement="dock"><badge id="b1" animate="pulse" tone="accent">Live</badge></ui>"#;
+        let doc = parse_document(src).expect("should parse dock ui");
+        assert_eq!(doc.meta.placement, UiPlacement::Dock);
+        assert_eq!(doc.meta.id.as_deref(), Some("tasks"));
+        match &doc.root[0] {
+            UiNode::Badge { attrs, .. } => assert_eq!(attrs.animate, Some(AnimationPreset::Pulse)),
+            other => panic!("expected Badge, got {other:?}"),
+        }
+
+        let alias = r#"<ui title="T" dock="true"><text animate="pop">Hi</text></ui>"#;
+        assert_eq!(
+            parse_document(alias).unwrap().meta.placement,
+            UiPlacement::Dock
+        );
+    }
+
+    #[test]
+    fn patch_engine_applies_all_ops_and_enforces_security() {
+        let src = r#"
+<ui id="tasks" title="Todo" placement="dock">
+  <progress id="prog" value="0.0" text="0 / 2"/>
+  <group id="list" title="Steps">
+    <row id="r1" title="Build" icon="emblem-system-symbolic"><badge id="b1" tone="muted">Todo</badge></row>
+    <row id="r2" title="Test"><badge id="b2" tone="muted">Todo</badge></row>
+  </group>
+</ui>
+"#;
+        let mut doc = parse_document(src).unwrap();
+        let patch_json = r#"{
+            "id": "tasks",
+            "ops": [
+                { "op": "set_text", "target": "b1", "text": "Done" },
+                { "op": "set_attrs", "target": "b1", "tone": "success", "animate": "pop" },
+                { "op": "set_attrs", "target": "prog", "value": 0.5, "text": "1 / 2" },
+                { "op": "set_attrs", "target": "r1", "icon": "emblem-ok-symbolic" },
+                { "op": "append", "target": "list", "markup": "<row id=\"r3\" title=\"Ship\"><badge id=\"b3\">Queued</badge></row>" }
+            ]
+        }"#;
+        let patch = parse_patch_json(patch_json).expect("valid patch");
+        let out = apply_patch(&mut doc, &patch).expect("apply patch");
+        assert!(out.structural_change);
+        assert_eq!(out.applied_ops, 5);
+
+        // Reject forbidden tags in patch fragments.
+        let evil = r#"{ "ops": [{ "op": "append", "target": "list", "markup": "<script>alert(1)</script>" }] }"#;
+        assert!(parse_patch_json(evil).is_err());
+
+        // Replace and remove work cleanly.
+        let rem = parse_patch_json(r#"{ "ops": [{ "op": "replace", "target": "r2", "markup": "<row id=\"r2b\" title=\"Verify\"/>" }, { "op": "remove", "target": "r3" }] }"#).unwrap();
+        let out2 = apply_patch(&mut doc, &rem).unwrap();
+        assert!(out2.structural_change);
+        assert_eq!(out2.applied_ops, 2);
+
+        // Enforce MAX_NODES after append.
+        let mut filler = String::new();
+        for i in 0..MAX_NODES {
+            filler.push_str(&format!("<text>x{i}</text>"));
+        }
+        let overflow = parse_patch_json(
+            &serde_json::json!({
+                "ops": [{ "op": "append", "target": "list", "markup": filler }]
+            })
+            .to_string(),
+        )
+        .expect("fragment itself is <= MAX_NODES");
+        assert!(apply_patch(&mut doc, &overflow).is_err());
     }
 
     #[test]

@@ -62,12 +62,18 @@ const ALLOWED_PROPERTIES: &[&str] = &[
     "min-width",
     "min-height",
     "transition",
+    "transition-duration",
+    "transition-timing-function",
     "animation",
     "animation-name",
     "animation-duration",
+    "animation-delay",
+    "animation-direction",
+    "animation-fill-mode",
     "animation-timing-function",
     "animation-iteration-count",
     "transform",
+    "transform-origin",
 ];
 
 const ALLOWED_PSEUDOS: &[&str] = &[
