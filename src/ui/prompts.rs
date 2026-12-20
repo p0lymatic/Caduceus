@@ -17,6 +17,22 @@ struct Card {
     lang: Lang,
 }
 
+fn offline_notice(l: Lang) -> &'static str {
+    l.t(
+        "Нет подключения к шлюзу — ответ не отправлен",
+        "Offline — answer was not sent",
+        "Offline — Antwort wurde nicht gesendet",
+    )
+}
+
+fn expired_notice(l: Lang) -> &'static str {
+    l.t(
+        "Этот запрос больше не активен",
+        "This request is no longer active",
+        "Diese Anfrage ist nicht mehr aktiv",
+    )
+}
+
 fn label(s: &str) -> gtk4::Label {
     gtk4::Label::builder()
         .label(s)
@@ -82,16 +98,25 @@ impl Card {
                     return;
                 };
                 let mut st = st.borrow_mut();
-                if st.connection != ConnectionStatus::Connected || !card.is_mapped() {
+                if !card.is_mapped() {
+                    return;
+                }
+                if st.connection != ConnectionStatus::Connected {
+                    error.set_label(offline_notice(l));
+                    error.set_visible(true);
                     return;
                 }
                 let Some(session) = st.live_sessions.get_mut(&key.session) else {
+                    error.set_label(expired_notice(l));
+                    error.set_visible(true);
                     return;
                 };
                 if key
                     .generation
                     .is_some_and(|g| session.execution_generation != g)
                 {
+                    error.set_label(expired_notice(l));
+                    error.set_visible(true);
                     return;
                 }
                 let Some(request) = session
@@ -99,6 +124,8 @@ impl Card {
                     .iter_mut()
                     .find(|r| r.key == key && r.kind == kind && !r.busy)
                 else {
+                    error.set_label(expired_notice(l));
+                    error.set_visible(true);
                     return;
                 };
                 let Some(reply) = request.reply(&answers) else {
@@ -350,6 +377,19 @@ impl Answer {
             serde_json::json!(values).to_string()
         } else {
             values.first().copied().unwrap_or_default().into()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_notices_are_localized_and_non_empty() {
+        for lang in [Lang::Ru, Lang::En, Lang::De] {
+            assert!(!offline_notice(lang).is_empty());
+            assert!(!expired_notice(lang).is_empty());
         }
     }
 }
