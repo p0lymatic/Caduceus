@@ -13,9 +13,12 @@ fn launch_height(natural: i32, rise: i32, screen: i32) -> i32 {
     (natural + 2 * rise).min(available)
 }
 
-pub(super) fn prepare(window: &gtk4::Window, rise: i32, width: i32) {
+pub(super) fn prepare(window: &gtk4::Window, rise: i32, width: i32, excluded: &[&gtk4::Widget]) {
     if rise == 0 {
         window.set_height_request(-1);
+        return;
+    }
+    if window.is_mapped() {
         return;
     }
     let display = gtk4::prelude::WidgetExt::display(window);
@@ -24,11 +27,24 @@ pub(super) fn prepare(window: &gtk4::Window, rise: i32, width: i32) {
         .and_then(|s| display.monitor_at_surface(&s))
         .or_else(|| display.monitors().item(0).and_downcast::<gdk::Monitor>());
     let screen = monitor.map_or(768, |m| m.geometry().height());
+    // Measure the compact bar without replies or status chrome so re-opening
+    // with an answer does not stack another 2 * rise on top of its height.
+    let hidden: Vec<&gtk4::Widget> = excluded
+        .iter()
+        .copied()
+        .filter(|w| w.is_visible())
+        .collect();
+    for widget in &hidden {
+        widget.set_visible(false);
+    }
     let natural = window
         .child()
         .unwrap()
         .measure(gtk4::Orientation::Vertical, width)
         .1;
+    for widget in hidden {
+        widget.set_visible(true);
+    }
     window.set_height_request(launch_height(natural, rise, screen));
 }
 

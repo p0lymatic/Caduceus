@@ -477,7 +477,15 @@ impl SpotlightWindow {
         {
             let st = self.inner.state.borrow();
             let cfg = &st.config.spotlight;
-            placement::prepare(&self.window, cfg.launch_rise, cfg.width);
+            placement::prepare(
+                &self.window,
+                cfg.launch_rise,
+                cfg.width,
+                &[
+                    self.inner.response_revealer.upcast_ref(),
+                    self.inner.status_revealer.upcast_ref(),
+                ],
+            );
         }
         self.window.present();
         self.inner.entry.grab_focus_without_selecting();
