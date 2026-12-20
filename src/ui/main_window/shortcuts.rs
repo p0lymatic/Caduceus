@@ -176,6 +176,7 @@ fn contents(l: Lang) -> gtk4::Box {
         &[
             binding("F1", title(l)),
             binding(l.t("Ctrl+K", "Ctrl+K", "Strg+K"), tr(l, "command_palette")),
+            binding(l.t("Ctrl+,", "Ctrl+,", "Strg+,"), tr(l, "settings")),
             in_context(
                 l.t("Ctrl+P", "Ctrl+P", "Strg+P"),
                 quick_switch::title(l),

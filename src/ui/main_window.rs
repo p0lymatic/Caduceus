@@ -1472,6 +1472,27 @@ impl MainWindow {
                 glib::Propagation::Proceed
             })),
         ));
+        let weak_inner = Rc::downgrade(&inner);
+        let weak_window = mw.window.downgrade();
+        shortcut.add_shortcut(gtk4::Shortcut::new(
+            gtk4::ShortcutTrigger::parse_string("<Control>comma"),
+            Some(gtk4::CallbackAction::new(move |_, _| {
+                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
+                    let mw = MainWindow { window, inner };
+                    let popup = gtk4::prelude::GtkWindowExt::focus(&mw.window)
+                        .is_some_and(|w| w.ancestor(gtk4::Popover::static_type()).is_some());
+                    if mw.window.is_active()
+                        && !popup
+                        && mw.window.visible_dialog().is_none()
+                        && mw.inner.root_stack.visible_child_name().as_deref() == Some("main")
+                    {
+                        mw.inner.prefs_btn.emit_clicked();
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
+            })),
+        ));
         mw.window.add_controller(shortcut);
 
         let palette_shortcut = gtk4::ShortcutController::new();
@@ -2932,6 +2953,45 @@ impl MainWindow {
                 button,
             )
         });
+        let refresh_sessions_action = {
+            let connected = self.inner.state.borrow().connection == ConnectionStatus::Connected;
+            connected.then(|| {
+                let button = gtk4::Button::new();
+                let tx = self.inner.ui_tx.clone();
+                button.connect_clicked(move |_| {
+                    let _ = tx.try_send(UiCommand::FetchSessions);
+                });
+                (
+                    lang.t(
+                        "Обновить список чатов",
+                        "Refresh chat list",
+                        "Chatliste aktualisieren",
+                    ),
+                    button,
+                )
+            })
+        };
+        let inspector_action = (self.inner.state.borrow().config.appearance.ui_style != "classic")
+            .then(|| {
+                (
+                    lang.t(
+                        "Показать или скрыть инспектор",
+                        "Toggle inspector",
+                        "Inspektor ein- oder ausblenden",
+                    ),
+                    self.inner.inspector_btn.clone(),
+                )
+            });
+        let new_window_action = {
+            let button = gtk4::Button::new();
+            let mw = self.clone();
+            button.connect_clicked(move |_| {
+                if let Err(e) = mw.new_window(None, None) {
+                    mw.show_error(&e);
+                }
+            });
+            (lang.t("Новое окно", "New window", "Neues Fenster"), button)
+        };
         let statusbar_action = {
             let st = self.inner.state.borrow();
             (st.config.appearance.ui_style != "classic").then(|| {
@@ -3042,6 +3102,9 @@ impl MainWindow {
             .chain(copy_last_action)
             .chain(compact_action)
             .chain(mark_all_read_action)
+            .chain(refresh_sessions_action)
+            .chain(inspector_action)
+            .chain(std::iter::once(new_window_action))
             .chain(statusbar_action)
             .chain(text_scale_actions)
             .chain([(shortcuts::title(lang), help)])
