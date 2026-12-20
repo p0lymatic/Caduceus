@@ -106,6 +106,7 @@ pub enum GatewayEvent {
         turn: TurnStamp,
         text: String,
         error: Option<String>,
+        error_surface: Option<Box<crate::error_surface::ErrorSurface>>,
         usage: Option<ContextUsage>,
     },
     SessionUsage {
@@ -148,6 +149,7 @@ pub enum GatewayEvent {
     Error {
         session_id: Option<String>,
         message: String,
+        error_surface: Option<Box<crate::error_surface::ErrorSurface>>,
     },
 }
 
@@ -427,12 +429,17 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 .get("error")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
+            let error_surface = payload
+                .get("error_surface")
+                .and_then(crate::error_surface::parse_error_surface)
+                .map(Box::new);
             let usage = payload.get("usage").and_then(parse_context_usage);
             Some(GatewayEvent::MessageComplete {
                 session_id: sid,
                 turn: stamp()?,
                 text,
                 error,
+                error_surface,
                 usage,
             })
         }
@@ -525,9 +532,14 @@ fn parse_gateway_event(params: &Value) -> Option<GatewayEvent> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("Unknown error")
                 .to_string();
+            let error_surface = payload
+                .get("error_surface")
+                .and_then(crate::error_surface::parse_error_surface)
+                .map(Box::new);
             Some(GatewayEvent::Error {
                 session_id: if sid.is_empty() { None } else { Some(sid) },
                 message,
+                error_surface,
             })
         }
         _ => None,
@@ -1468,5 +1480,26 @@ mod tests {
             None
         );
         assert_eq!(parse_message_timestamp(&json!({})), None);
+    }
+
+    #[test]
+    fn test_parse_error_surface_on_complete_and_error_events() {
+        let complete = parse_coalesced_frames(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"event\",\"params\":{\"type\":\"message.complete\",\"session_id\":\"s1\",\"payload\":{\"text\":\"\",\"error\":\"fail\",\"error_surface\":{\"layer\":\"provider\",\"code\":\"rate_limit\",\"provider_label\":\"OpenRouter\"}}}}\n",
+        );
+        assert!(matches!(
+            &complete[0],
+            IncomingFrame::Event(GatewayEvent::MessageComplete { error_surface: Some(s), .. })
+            if s.layer == "provider" && s.code == "rate_limit"
+        ));
+
+        let err = parse_coalesced_frames(
+            "{\"jsonrpc\":\"2.0\",\"method\":\"event\",\"params\":{\"type\":\"error\",\"session_id\":\"s1\",\"payload\":{\"message\":\"boom\"}}}\n",
+        );
+        assert!(matches!(
+            &err[0],
+            IncomingFrame::Event(GatewayEvent::Error { error_surface: None, message, .. })
+            if message == "boom"
+        ));
     }
 }

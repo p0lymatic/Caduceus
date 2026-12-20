@@ -411,19 +411,23 @@ impl MainWindow {
                     turn,
                     text,
                     error,
+                    error_surface,
                     ..
                 }) => BackendEvent::MessageComplete {
                     session_id,
                     turn,
                     text,
                     error,
+                    error_surface,
                 },
                 IncomingFrame::Event(GatewayEvent::Error {
                     session_id,
                     message,
+                    error_surface,
                 }) => BackendEvent::BackendError {
                     session_id,
                     message,
+                    error_surface,
                 },
                 other => panic!("invalid native fixture: {other:?}"),
             };

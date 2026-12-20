@@ -337,6 +337,7 @@ impl MainWindow {
             turn,
             text: "early answer".into(),
             error: None,
+            error_surface: None,
         });
         ack.notify_one();
         wait_for("only a scoped admission opens the accepted chat", || {

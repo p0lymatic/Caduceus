@@ -132,6 +132,7 @@ pub async fn run_openclaw_backend(
                                             text: final_text,
                                             turn: Default::default(),
                                             error: None,
+                                            error_surface: None,
                                         }).await;
                                     } else if state_str == "error" {
                                         let err = payload.get("errorMessage").and_then(|v| v.as_str()).unwrap_or("OpenClaw error").to_string();
@@ -140,6 +141,7 @@ pub async fn run_openclaw_backend(
                                             turn: Default::default(),
                                             text: String::new(),
                                             error: Some(err),
+                                            error_surface: None,
                                         }).await;
                                     }
                                 }

@@ -801,13 +801,22 @@ pub fn handle_backend_event(
             turn,
             text,
             error,
+            error_surface,
         } => {
             let lang = crate::i18n::resolve_lang(&state.borrow().config.language);
-            let had_error = error.is_some();
+            let display_error = error_surface
+                .as_ref()
+                .map(|s| crate::error_surface::format_error_surface(s, lang))
+                .or(error);
+            let had_error = display_error.is_some();
             let mut did_finish = false;
             change_turn(&session_id, state, main_win, spotlight, |sess| {
-                let finished =
-                    sess.finish_turn(turn, text, error, crate::i18n::tr(lang, "error_prefix"));
+                let finished = sess.finish_turn(
+                    turn,
+                    text,
+                    display_error,
+                    crate::i18n::tr(lang, "error_prefix"),
+                );
                 if finished {
                     sess.todos.clear_stale_active();
                     sess.compacting = false;
@@ -855,9 +864,15 @@ pub fn handle_backend_event(
         BackendEvent::BackendError {
             session_id,
             message,
+            error_surface,
         } => {
+            let lang = crate::i18n::resolve_lang(&state.borrow().config.language);
+            let display_msg = error_surface
+                .as_ref()
+                .map(|s| crate::error_surface::format_error_surface(s, lang))
+                .unwrap_or(message);
             // Session/auth/management errors are not receipts for the active turn.
-            show_backend_error(session_id, &message, state, main_win, spotlight);
+            show_backend_error(session_id, &display_msg, state, main_win, spotlight);
         }
         BackendEvent::ScreenshotCaptured { target, attachment } => match target {
             CaptureTarget::MainWindow => {

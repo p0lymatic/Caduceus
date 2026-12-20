@@ -1290,6 +1290,7 @@ async fn handle_incoming_frame(
                             .send(BackendEvent::BackendError {
                                 session_id: None,
                                 message: err.message,
+                                error_surface: None,
                             })
                             .await;
                     }
@@ -1743,6 +1744,7 @@ async fn handle_incoming_frame(
                     turn,
                     text,
                     error,
+                    error_surface,
                     usage,
                 } => {
                     if let Some(u) = usage {
@@ -1758,6 +1760,7 @@ async fn handle_incoming_frame(
                         turn,
                         text,
                         error,
+                        error_surface,
                     })
                 }
                 GatewayEvent::SessionUsage { session_id, usage } => {
@@ -1817,9 +1820,11 @@ async fn handle_incoming_frame(
                 GatewayEvent::Error {
                     session_id,
                     message,
+                    error_surface,
                 } => Some(BackendEvent::BackendError {
                     session_id,
                     message,
+                    error_surface,
                 }),
             };
             if let Some(ev) = mapped {

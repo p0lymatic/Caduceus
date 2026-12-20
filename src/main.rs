@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod config;
 pub mod desktop_api;
+pub mod error_surface;
 pub mod i18n;
 pub mod mcp_overlay;
 pub mod prompts;

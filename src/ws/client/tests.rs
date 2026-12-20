@@ -504,6 +504,7 @@ async fn wire_tool_verdict_fences_and_stop_ack_remain_distinct() {
                 turn,
                 text,
                 error,
+                ..
             } if session_id == "fixture" => return s.finish_turn(turn, text, error, "Error"),
             BackendEvent::SessionReplayGap { session_id, order } if session_id == "fixture" => {
                 return s.lose_subscription(order)

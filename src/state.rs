@@ -369,6 +369,7 @@ pub enum BackendEvent {
         turn: TurnStamp,
         text: String,
         error: Option<String>,
+        error_surface: Option<Box<crate::error_surface::ErrorSurface>>,
     },
     PromptRejected {
         session_id: String,
@@ -377,6 +378,7 @@ pub enum BackendEvent {
     BackendError {
         session_id: Option<String>,
         message: String,
+        error_surface: Option<Box<crate::error_surface::ErrorSurface>>,
     },
     ScreenshotCaptured {
         target: CaptureTarget,

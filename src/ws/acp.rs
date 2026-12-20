@@ -221,6 +221,7 @@ fn prompt_end(sid: &str, pid: u64, response: &Value) -> Option<BackendEvent> {
         turn: acp_turn(pid),
         text: String::new(),
         error,
+        error_surface: None,
     })
 }
 
