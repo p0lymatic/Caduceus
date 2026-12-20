@@ -209,6 +209,10 @@ fn stylesheet(scope: &str, v: &Look, c: &Palette, enabled: bool) -> String {
     let pad = (g + 6).clamp(12, 36);
     let icon_pad = (size - 16) / 2;
     let (entry, body, weight) = (v.input_size, v.answer_size, v.font_weight);
+    // Leave one pixel of leading above and below the entry text. The base
+    // reset zeroes GTK's padding; with taller UI fonts that clipped the first
+    // row of ascenders. The minimum also lets a large entry grow its row.
+    let entry_height = (entry as f64 * 1.45).ceil() as i32 + 2;
     let seam = if v.placement == "bottom" {
         "bottom"
     } else {
@@ -233,7 +237,7 @@ fn stylesheet(scope: &str, v: &Look, c: &Palette, enabled: bool) -> String {
 }}
 {prefix} .spotlight-input-row {{ padding: {p}px {g}px; }}
 {prefix} .spotlight-entry, {prefix} .spotlight-assistant, {prefix} .spotlight-user-bubble {{ font-family: {font}; }}
-{prefix} entry.spotlight-entry {{ font-size: {entry}px; font-weight: {weight}; caret-color: {accent}; }}
+{prefix} entry.spotlight-entry {{ font-size: {entry}px; font-weight: {weight}; caret-color: {accent}; min-height: {entry_height}px; padding: 1px 0; }}
 {prefix} entry.spotlight-entry > text {{ caret-color: {accent}; }}
 {prefix} entry.spotlight-entry placeholder {{ color: alpha({fg},0.56); }}
 {prefix} .spotlight-input-row button {{

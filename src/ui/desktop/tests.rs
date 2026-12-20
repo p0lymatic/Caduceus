@@ -1768,11 +1768,32 @@ fn marketing_shots() {
 
         st.borrow_mut().spotlight_session_id = Some("spot".into());
         mw.refresh_chat();
+        {
+            let mut stress = crate::config::spotlight::Look::builtin("capsule");
+            stress.input_size = 30;
+            stress.controls_size = 26;
+            stress.padding = 3;
+            stress.name = "Stress".into();
+            st.borrow_mut()
+                .config
+                .spotlight
+                .variants
+                .insert("user-stress".into(), stress);
+            st.borrow_mut().config.spotlight.preset = "user-stress".into();
+        }
         let sp = crate::ui::spotlight::SpotlightWindow::new(&app, st.clone(), tx.clone());
         sp.toggle();
         settle().await;
         sp.refresh_response();
         settle().await;
+        sp.set_text_for_test("Грррр");
+        settle().await;
+        photograph(sp.window_for_test(), "marketing-spotlight-stress");
+        sp.set_text_for_test("грррр");
+        sp.select_design_for_test("capsule");
+        settle().await;
+        photograph(sp.window_for_test(), "marketing-spotlight-capsule");
+        sp.select_design_for_test("minimal");
         for design in ["minimal", "glass", "paper"] {
             sp.select_design_for_test(design);
             settle().await;

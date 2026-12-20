@@ -442,6 +442,11 @@ impl SpotlightWindow {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_text_for_test(&self, text: &str) {
+        self.inner.entry.set_text(text);
+    }
+
+    #[cfg(test)]
     pub(crate) fn select_design_for_test(&self, id: &str) {
         self.select_design(id);
     }
