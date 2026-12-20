@@ -136,6 +136,26 @@ pub enum KeepAwakeMode {
     Always,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct NotificationsConfig {
+    pub enabled: bool,
+    pub prompts: bool,
+    pub turn_done: bool,
+    pub turn_error: bool,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            prompts: true,
+            turn_done: true,
+            turn_error: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -144,6 +164,7 @@ pub struct Config {
     pub onboarding_completed: bool,
     pub language: String,
     pub keep_awake: KeepAwakeMode,
+    pub notifications: NotificationsConfig,
     pub hermes: HermesConfig,
     pub appearance: AppearanceConfig,
     pub screenshot: ScreenshotConfig,
@@ -235,6 +256,7 @@ impl Default for Config {
             onboarding_completed: false,
             language: "auto".to_string(),
             keep_awake: KeepAwakeMode::default(),
+            notifications: NotificationsConfig::default(),
             hermes: HermesConfig::default(),
             appearance: AppearanceConfig::default(),
             screenshot: ScreenshotConfig::default(),
@@ -748,5 +770,25 @@ mod tests {
                 .map(String::as_str),
             Some("teal")
         );
+    }
+
+    #[test]
+    fn test_notifications_config_defaults_and_roundtrip() {
+        let missing: Config = toml::from_str("language = \"en\"\n").expect("parse config");
+        assert_eq!(missing.notifications, NotificationsConfig::default());
+        assert!(missing.notifications.enabled);
+
+        let cfg = Config {
+            notifications: NotificationsConfig {
+                enabled: false,
+                prompts: true,
+                turn_done: false,
+                turn_error: true,
+            },
+            ..Config::default()
+        };
+        let encoded = toml::to_string_pretty(&cfg).expect("serialize config");
+        let loaded: Config = toml::from_str(&encoded).expect("deserialize config");
+        assert_eq!(loaded.notifications, cfg.notifications);
     }
 }

@@ -198,6 +198,46 @@ fn open_preferences_inner(
     power_group.add(&keep_awake_row);
     conn_page.add(&power_group);
 
+    let notif_group = adw::PreferencesGroup::builder()
+        .title(lang.t("Уведомления", "Notifications", "Benachrichtigungen"))
+        .build();
+    let notif_enabled_row = adw::SwitchRow::builder()
+        .title(lang.t(
+            "Системные уведомления",
+            "Desktop notifications",
+            "Systembenachrichtigungen",
+        ))
+        .active(cfg.notifications.enabled)
+        .build();
+    let notif_prompts_row = adw::SwitchRow::builder()
+        .title(lang.t(
+            "Запросы разрешений и уточнений",
+            "Approvals and clarification prompts",
+            "Genehmigungen und Rückfragen",
+        ))
+        .active(cfg.notifications.prompts)
+        .sensitive(cfg.notifications.enabled)
+        .build();
+    let notif_done_row = adw::SwitchRow::builder()
+        .title(lang.t(
+            "Завершение ответа",
+            "Completed replies",
+            "Abgeschlossene Antworten",
+        ))
+        .active(cfg.notifications.turn_done)
+        .sensitive(cfg.notifications.enabled)
+        .build();
+    let notif_error_row = adw::SwitchRow::builder()
+        .title(lang.t("Ошибки ответа", "Reply errors", "Antwortfehler"))
+        .active(cfg.notifications.turn_error)
+        .sensitive(cfg.notifications.enabled)
+        .build();
+    notif_group.add(&notif_enabled_row);
+    notif_group.add(&notif_prompts_row);
+    notif_group.add(&notif_done_row);
+    notif_group.add(&notif_error_row);
+    conn_page.add(&notif_group);
+
     // ── Page 2: Внешний вид ──────────────────────────────────────────────────
     let app_page = adw::PreferencesPage::builder()
         .name("appearance")
@@ -578,6 +618,10 @@ fn open_preferences_inner(
         let top_off_row = top_off_row.clone();
         let dur_row = dur_row.clone();
         let keep_awake_row = keep_awake_row.clone();
+        let notif_enabled_row = notif_enabled_row.clone();
+        let notif_prompts_row = notif_prompts_row.clone();
+        let notif_done_row = notif_done_row.clone();
+        let notif_error_row = notif_error_row.clone();
         let font_sz_row = font_sz_row.clone();
         let mono_font_row = mono_font_row.clone();
         let code_sz_row = code_sz_row.clone();
@@ -648,6 +692,14 @@ fn open_preferences_inner(
                     .get(keep_awake_row.selected() as usize)
                     .copied()
                     .unwrap_or_default();
+                let notifs_on = notif_enabled_row.is_active();
+                notif_prompts_row.set_sensitive(notifs_on);
+                notif_done_row.set_sensitive(notifs_on);
+                notif_error_row.set_sensitive(notifs_on);
+                st.config.notifications.enabled = notifs_on;
+                st.config.notifications.prompts = notif_prompts_row.is_active();
+                st.config.notifications.turn_done = notif_done_row.is_active();
+                st.config.notifications.turn_error = notif_error_row.is_active();
 
                 st.config.appearance.font_size = font_sz_row.value().round() as u32;
                 st.config.appearance.mono_font = mono_font_row.text().trim().to_string();
@@ -799,6 +851,10 @@ fn open_preferences_inner(
     wire_change!(top_off_row, connect_value_notify);
     wire_change!(dur_row, connect_value_notify);
     wire_change!(keep_awake_row, connect_selected_notify);
+    wire_change!(notif_enabled_row, connect_active_notify);
+    wire_change!(notif_prompts_row, connect_active_notify);
+    wire_change!(notif_done_row, connect_active_notify);
+    wire_change!(notif_error_row, connect_active_notify);
     wire_change!(font_sz_row, connect_value_notify);
     wire_change!(mono_font_row, connect_changed);
     wire_change!(code_sz_row, connect_value_notify);

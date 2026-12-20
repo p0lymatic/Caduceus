@@ -6,6 +6,7 @@ mod keep_above;
 mod keep_awake;
 pub mod main_window;
 pub mod markdown;
+mod notifications;
 pub mod overlay;
 pub mod preferences;
 mod prompts;
@@ -673,9 +674,18 @@ pub fn handle_backend_event(
         }
         BackendEvent::Request(p) => {
             let session_id = p.key.session.clone();
+            let kind = match p.kind {
+                crate::prompts::Kind::Approval { .. } => notifications::Kind::Approval,
+                crate::prompts::Kind::Clarify { .. } => notifications::Kind::Input,
+            };
+            let mut inserted = false;
             change_requests(&session_id, state, main_win, spotlight, |sess| {
-                sess.request(*p)
+                inserted = sess.request(*p);
+                inserted
             });
+            if inserted {
+                notifications::notify(main_win.window(), &state.borrow(), kind, &session_id);
+            }
         }
         BackendEvent::AnswerResult { key, error } => {
             change_requests(&key.session, state, main_win, spotlight, |sess| {
@@ -716,14 +726,25 @@ pub fn handle_backend_event(
             error,
         } => {
             let lang = crate::i18n::resolve_lang(&state.borrow().config.language);
+            let had_error = error.is_some();
+            let mut did_finish = false;
             change_turn(&session_id, state, main_win, spotlight, |sess| {
                 let finished =
                     sess.finish_turn(turn, text, error, crate::i18n::tr(lang, "error_prefix"));
                 if finished {
                     sess.todos.clear_stale_active();
+                    did_finish = true;
                 }
                 finished
             });
+            if did_finish {
+                let kind = if had_error {
+                    notifications::Kind::TurnError
+                } else {
+                    notifications::Kind::TurnDone
+                };
+                notifications::notify(main_win.window(), &state.borrow(), kind, &session_id);
+            }
         }
         BackendEvent::PromptRejected {
             session_id,

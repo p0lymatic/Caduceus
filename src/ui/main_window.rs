@@ -1332,6 +1332,32 @@ impl MainWindow {
         mw.inner.latest_scroll.bind(&mw);
         mw.inner.close_drafts.bind(&mw);
         mw.window.connect_destroy(crate::ui::keep_awake::release);
+        if app.lookup_action("focus-session").is_none() {
+            let focus_action =
+                gio::SimpleAction::new("focus-session", Some(glib::VariantTy::STRING));
+            let weak_inner = Rc::downgrade(&inner);
+            let weak_window = mw.window.downgrade();
+            focus_action.connect_activate(move |_, param| {
+                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
+                    let mw = MainWindow { inner, window };
+                    mw.present();
+                    if let Some(sid) = param.and_then(|v| v.str()) {
+                        if !sid.is_empty() {
+                            mw.select_history(sid);
+                        }
+                    }
+                }
+            });
+            app.add_action(&focus_action);
+        }
+        let weak_state = Rc::downgrade(&inner.state);
+        mw.window.connect_is_active_notify(move |win| {
+            if win.is_active() {
+                if let Some(st) = weak_state.upgrade() {
+                    crate::ui::notifications::clear_for_active(win, &st.borrow());
+                }
+            }
+        });
         mw.connect_signals(
             &new_session_btn,
             &skills_btn,
