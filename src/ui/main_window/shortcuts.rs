@@ -206,6 +206,15 @@ fn contents(l: Lang) -> gtk4::Box {
                 text_scale::reset_title(l),
             ),
             in_context(
+                l.t("Ctrl+Shift+C", "Ctrl+Shift+C", "Strg+Umschalt+C"),
+                l.t(
+                    "Скопировать последний ответ",
+                    "Copy last reply",
+                    "Letzte Antwort kopieren",
+                ),
+                l.t("В открытом чате", "In the open chat", "Im geöffneten Chat"),
+            ),
+            in_context(
                 l.t("Shift+F10\nМеню", "Shift+F10\nMenu", "Umschalt+F10\nMenü"),
                 l.t("Действия с чатом", "Chat actions", "Chat-Aktionen"),
                 l.t(

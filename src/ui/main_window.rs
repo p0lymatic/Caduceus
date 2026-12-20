@@ -1451,6 +1451,27 @@ impl MainWindow {
                 ));
             }
         }
+        let weak_inner = Rc::downgrade(&inner);
+        let weak_window = mw.window.downgrade();
+        shortcut.add_shortcut(gtk4::Shortcut::new(
+            gtk4::ShortcutTrigger::parse_string("<Control><Shift>c"),
+            Some(gtk4::CallbackAction::new(move |_, _| {
+                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
+                    let mw = MainWindow { window, inner };
+                    let popup = gtk4::prelude::GtkWindowExt::focus(&mw.window)
+                        .is_some_and(|w| w.ancestor(gtk4::Popover::static_type()).is_some());
+                    if mw.window.is_active()
+                        && !popup
+                        && mw.inner.root_stack.visible_child_name().as_deref() == Some("main")
+                        && mw.inner.page_stack.visible_child_name().as_deref() == Some("chat")
+                        && mw.copy_last_reply()
+                    {
+                        return glib::Propagation::Stop;
+                    }
+                }
+                glib::Propagation::Proceed
+            })),
+        ));
         mw.window.add_controller(shortcut);
 
         let palette_shortcut = gtk4::ShortcutController::new();
@@ -2808,6 +2829,22 @@ impl MainWindow {
         self.refresh_appearance();
     }
 
+    fn copy_last_reply(&self) -> bool {
+        let text = {
+            let st = self.inner.state.borrow();
+            st.main_session_id
+                .as_ref()
+                .and_then(|id| st.live_sessions.get(id))
+                .and_then(|sess| last_settled_assistant_reply(&sess.messages))
+        };
+        let Some(text) = text else {
+            return false;
+        };
+        self.write_main_copy(&text);
+        self.show_copy_feedback();
+        true
+    }
+
     fn open_command_palette(&self) {
         if self.window.visible_dialog().is_some() {
             return;
@@ -2906,12 +2943,12 @@ impl MainWindow {
                 .as_ref()
                 .and_then(|id| st.live_sessions.get(id))
                 .and_then(|sess| last_settled_assistant_reply(&sess.messages))
-                .map(|text| {
+                .is_some()
+                .then(|| {
                     let button = gtk4::Button::new();
                     let mw = self.clone();
                     button.connect_clicked(move |_| {
-                        mw.write_main_copy(&text);
-                        mw.show_copy_feedback();
+                        mw.copy_last_reply();
                     });
                     (
                         lang.t(
