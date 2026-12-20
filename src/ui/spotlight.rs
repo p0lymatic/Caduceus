@@ -94,6 +94,8 @@ struct SpotlightInner {
     prompts: super::prompts::Cards,
     last_answer: RefCell<Option<String>>,
     on_open_in_main: RefCell<Option<Rc<dyn Fn()>>>,
+    pub(super) history: RefCell<crate::ui::main_window::input_history::BrowseState>,
+    applying_history: Cell<bool>,
 }
 
 impl SpotlightWindow {
@@ -263,6 +265,8 @@ impl SpotlightWindow {
             prompts: Default::default(),
             last_answer: RefCell::new(None),
             on_open_in_main: RefCell::new(None),
+            history: Default::default(),
+            applying_history: Default::default(),
         });
 
         let sp = Self {
@@ -519,6 +523,9 @@ impl SpotlightWindow {
 
         let sp_changed = self.clone();
         self.inner.entry.connect_changed(move |_| {
+            if !sp_changed.inner.applying_history.get() {
+                sp_changed.inner.history.borrow_mut().reset();
+            }
             sp_changed.update_send_button();
         });
 
@@ -598,6 +605,59 @@ impl SpotlightWindow {
                     sp_key.dismiss();
                 }
                 return glib::Propagation::Stop;
+            }
+            if (key == gdk::Key::Up || key == gdk::Key::Down)
+                && !mods.intersects(
+                    gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::ALT_MASK
+                        | gdk::ModifierType::SHIFT_MASK
+                        | gdk::ModifierType::SUPER_MASK,
+                )
+                && !sp_key.capturing()
+                && gtk4::prelude::GtkWindowExt::focus(&sp_key.window).is_some_and(|w| {
+                    w == *sp_key.inner.entry.upcast_ref::<gtk4::Widget>()
+                        || w.is_ancestor(&sp_key.inner.entry)
+                })
+                && sp_key.inner.entry.selection_bounds().is_none()
+            {
+                let history = {
+                    let st = sp_key.inner.state.borrow();
+                    st.spotlight_session_id
+                        .as_ref()
+                        .and_then(|id| st.live_sessions.get(id))
+                        .map(|s| {
+                            crate::ui::main_window::input_history::derive_user_history(&s.messages)
+                        })
+                        .unwrap_or_default()
+                };
+                let current = sp_key.inner.entry.text().to_string();
+                let next_text = if key == gdk::Key::Up {
+                    if !current.trim().is_empty() && !sp_key.inner.history.borrow().is_browsing() {
+                        None
+                    } else {
+                        sp_key
+                            .inner
+                            .history
+                            .borrow_mut()
+                            .step_backward(&current, &history)
+                    }
+                } else if sp_key.inner.history.borrow().is_browsing() {
+                    sp_key
+                        .inner
+                        .history
+                        .borrow_mut()
+                        .step_forward(&history)
+                        .map(|(text, _)| text)
+                } else {
+                    None
+                };
+                if let Some(text) = next_text {
+                    sp_key.inner.applying_history.set(true);
+                    sp_key.inner.entry.set_text(&text);
+                    sp_key.inner.entry.set_position(-1);
+                    sp_key.inner.applying_history.set(false);
+                    return glib::Propagation::Stop;
+                }
             }
             if mods.contains(gdk::ModifierType::CONTROL_MASK) {
                 if key == gdk::Key::s || key == gdk::Key::S {
@@ -768,6 +828,7 @@ impl SpotlightWindow {
             let Some(live_id) = sid else {
                 return;
             };
+            self.inner.history.borrow_mut().reset();
             self.inner.entry.set_text("");
             {
                 let mut st = self.inner.state.borrow_mut();
@@ -822,6 +883,7 @@ impl SpotlightWindow {
 
     fn dispatch_prompt(&self, text: String, atts: Vec<Attachment>) {
         self.inner.follow.set(true);
+        self.inner.history.borrow_mut().reset();
         self.inner.entry.set_text("");
         if !atts.is_empty()
             && self
@@ -928,6 +990,8 @@ impl SpotlightWindow {
             .as_ref()
             .and_then(|id| st.live_sessions.get(id));
         let busy = self.is_generating() && st.connection == ConnectionStatus::Connected;
+        let compacting =
+            sess.is_some_and(|s| s.compacting) && st.connection == ConnectionStatus::Connected;
         let text = if self.capturing() {
             l.t("Снимаю экран…", "Capturing screen…", "Bildschirmaufnahme…")
                 .to_string()
@@ -943,6 +1007,13 @@ impl SpotlightWindow {
             .to_string()
         } else if let Some(note) = self.inner.notice.borrow().as_ref() {
             note.clone()
+        } else if compacting {
+            l.t(
+                "Сжатие контекста…",
+                "Compacting context…",
+                "Kontext wird komprimiert…",
+            )
+            .to_string()
         } else if let Some(AgentStatus::Tool(name)) = sess.map(|s| &s.agent_status) {
             let name = super::widgets::status_tool_name(name, l);
             format!("{} · {name}", tr(l, "using_tool"))
@@ -984,10 +1055,10 @@ impl SpotlightWindow {
         self.update_elapsed(busy);
         self.inner
             .spinner
-            .set_spinning(busy && look.show_spinner && self.motion());
+            .set_spinning((busy || compacting) && look.show_spinner && self.motion());
         self.inner
             .spinner
-            .set_visible(busy && look.show_spinner && self.motion());
+            .set_visible((busy || compacting) && look.show_spinner && self.motion());
         if busy {
             self.inner.card.add_css_class("spotlight-generating")
         } else {

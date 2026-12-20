@@ -4,9 +4,28 @@
 use super::*;
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
-struct BrowseState {
+pub(in crate::ui) struct BrowseState {
     cursor: Option<usize>,
     draft_snapshot: String,
+}
+
+impl BrowseState {
+    pub fn is_browsing(&self) -> bool {
+        self.cursor.is_some()
+    }
+
+    pub fn reset(&mut self) {
+        self.cursor = None;
+        self.draft_snapshot.clear();
+    }
+
+    pub fn step_backward(&mut self, current_draft: &str, history: &[String]) -> Option<String> {
+        browse_backward(self, current_draft, history)
+    }
+
+    pub fn step_forward(&mut self, history: &[String]) -> Option<(String, bool)> {
+        browse_forward(self, history)
+    }
 }
 
 #[derive(Default)]
@@ -15,7 +34,7 @@ pub(super) struct InputHistory {
     applying: Cell<bool>,
 }
 
-pub(super) fn derive_user_history(messages: &[ChatMessage]) -> Vec<String> {
+pub(in crate::ui) fn derive_user_history(messages: &[ChatMessage]) -> Vec<String> {
     messages
         .iter()
         .rev()

@@ -11,7 +11,7 @@ mod composer_tests;
 mod copy_feedback;
 mod first_submit;
 mod inline_image;
-mod input_history;
+pub(super) mod input_history;
 mod inspector;
 mod latest_scroll;
 mod loaded_start;

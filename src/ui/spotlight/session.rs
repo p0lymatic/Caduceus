@@ -32,6 +32,7 @@ impl SpotlightWindow {
 
     pub(super) fn detach_session(&self) {
         self.inner.state.borrow_mut().spotlight_session_id = None;
+        self.inner.history.borrow_mut().reset();
         self.inner.notice.take();
         self.inner.follow.set(true);
         self.inner.expanded_cards.borrow_mut().clear();
