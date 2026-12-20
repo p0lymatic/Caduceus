@@ -2101,6 +2101,11 @@ impl MainWindow {
             let lang = mw_menu.lang();
             let pop = gtk4::Popover::new();
             pop.set_parent(btn);
+            pop.connect_closed(|p| {
+                if p.parent().is_some() {
+                    p.unparent();
+                }
+            });
 
             let menu_box = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Vertical)
@@ -2133,10 +2138,12 @@ impl MainWindow {
                 .css_classes(["flat"])
                 .build();
 
-            let pop_s = pop.clone();
+            let pop_s = pop.downgrade();
             let mw_shot = mw_menu.clone();
             shot_btn.connect_clicked(move |_| {
-                pop_s.popdown();
+                if let Some(p) = pop_s.upgrade() {
+                    p.popdown();
+                }
                 let (max_w, quality, hide) = {
                     let st = mw_shot.inner.state.borrow();
                     (
@@ -2170,10 +2177,12 @@ impl MainWindow {
                 }
             });
 
-            let pop_f = pop.clone();
+            let pop_f = pop.downgrade();
             let mw_attach = mw_menu.clone();
             file_btn.connect_clicked(move |_| {
-                pop_f.popdown();
+                if let Some(p) = pop_f.upgrade() {
+                    p.popdown();
+                }
                 mw_attach.pick_local_attachment();
             });
 
@@ -4119,6 +4128,11 @@ impl MainWindow {
     fn open_context_popover(&self, anchor: &gtk4::Button) {
         let pop = gtk4::Popover::new();
         pop.set_parent(anchor);
+        pop.connect_closed(|p| {
+            if p.parent().is_some() {
+                p.unparent();
+            }
+        });
         pop.set_position(gtk4::PositionType::Top);
 
         let vbox = gtk4::Box::builder()
@@ -4190,10 +4204,12 @@ impl MainWindow {
             .sensitive(live_id.is_some())
             .css_classes(["suggested-action"])
             .build();
-        let pop_c = pop.clone();
+        let pop_c = pop.downgrade();
         let tx_c = self.inner.ui_tx.clone();
         compact_btn.connect_clicked(move |_| {
-            pop_c.popdown();
+            if let Some(p) = pop_c.upgrade() {
+                p.popdown();
+            }
             if let Some(lid) = &live_id {
                 let _ = tx_c.send_blocking(UiCommand::CompressSession {
                     live_session_id: lid.clone(),
@@ -4425,6 +4441,11 @@ impl MainWindow {
     fn open_tools_menu(&self, anchor: &gtk4::Button) {
         let pop = gtk4::Popover::new();
         pop.set_parent(anchor);
+        pop.connect_closed(|p| {
+            if p.parent().is_some() {
+                p.unparent();
+            }
+        });
         pop.set_position(gtk4::PositionType::Bottom);
 
         let vbox = gtk4::Box::builder()
@@ -4459,13 +4480,15 @@ impl MainWindow {
         }
 
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
-        let pop_sk = pop.clone();
+        let pop_sk = pop.downgrade();
         let mw_sk = self.clone();
         vbox.append(&menu_row(
             "accessories-dictionary-symbolic",
             tr(lang, "skills"),
             Rc::new(move || {
-                pop_sk.popdown();
+                if let Some(p) = pop_sk.upgrade() {
+                    p.popdown();
+                }
                 skills::open_skills_manager(
                     &mw_sk.window,
                     mw_sk.inner.state.clone(),
@@ -4474,13 +4497,15 @@ impl MainWindow {
             }),
         ));
 
-        let pop_mcp = pop.clone();
+        let pop_mcp = pop.downgrade();
         let mw_mcp = self.clone();
         vbox.append(&menu_row(
             "network-server-symbolic",
             tr(lang, "mcp_servers"),
             Rc::new(move || {
-                pop_mcp.popdown();
+                if let Some(p) = pop_mcp.upgrade() {
+                    p.popdown();
+                }
                 tools::open_mcp_manager(
                     &mw_mcp.window,
                     mw_mcp.inner.state.clone(),
@@ -4489,24 +4514,28 @@ impl MainWindow {
             }),
         ));
 
-        let pop_tl = pop.clone();
+        let pop_tl = pop.downgrade();
         let mw_tl2 = self.clone();
         vbox.append(&menu_row(
             "preferences-system-symbolic",
             tr(lang, "agent_tools"),
             Rc::new(move || {
-                pop_tl.popdown();
+                if let Some(p) = pop_tl.upgrade() {
+                    p.popdown();
+                }
                 tools::open_tools_manager(&mw_tl2.window, mw_tl2.inner.state.clone());
             }),
         ));
 
-        let pop_pl = pop.clone();
+        let pop_pl = pop.downgrade();
         let mw_pl = self.clone();
         vbox.append(&menu_row(
             "application-x-executable-symbolic",
             tr(lang, "plugins"),
             Rc::new(move || {
-                pop_pl.popdown();
+                if let Some(p) = pop_pl.upgrade() {
+                    p.popdown();
+                }
                 tools::open_plugins_manager(
                     &mw_pl.window,
                     mw_pl.inner.state.clone(),
@@ -4517,13 +4546,15 @@ impl MainWindow {
 
         vbox.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
 
-        let pop_cp = pop.clone();
+        let pop_cp = pop.downgrade();
         let mw_cp = self.clone();
         vbox.append(&menu_row(
             "object-concatenate-symbolic",
             tr(lang, "compact_context"),
             Rc::new(move || {
-                pop_cp.popdown();
+                if let Some(p) = pop_cp.upgrade() {
+                    p.popdown();
+                }
                 let live_id = mw_cp.inner.state.borrow().main_session_id.clone();
                 if let Some(lid) = live_id {
                     let _ = mw_cp.inner.ui_tx.send_blocking(UiCommand::CompressSession {
@@ -4533,13 +4564,15 @@ impl MainWindow {
             }),
         ));
 
-        let pop_sh = pop.clone();
+        let pop_sh = pop.downgrade();
         let mw_sh = self.clone();
         vbox.append(&menu_row(
             "camera-photo-symbolic",
             tr(lang, "screenshot_screen"),
             Rc::new(move || {
-                pop_sh.popdown();
+                if let Some(p) = pop_sh.upgrade() {
+                    p.popdown();
+                }
                 let (max_w, quality) = {
                     let st = mw_sh.inner.state.borrow();
                     (
@@ -4566,6 +4599,11 @@ impl MainWindow {
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
         let pop = gtk4::Popover::new();
         pop.set_parent(anchor);
+        pop.connect_closed(|p| {
+            if p.parent().is_some() {
+                p.unparent();
+            }
+        });
 
         let vbox = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -4613,11 +4651,13 @@ impl MainWindow {
                 .css_classes(["flat"])
                 .build();
 
-            let pop_s = pop.clone();
+            let pop_s = pop.downgrade();
             let mw_s = self.clone();
             let id_s = inst.id.clone();
             sel_btn.connect_clicked(move |_| {
-                pop_s.popdown();
+                if let Some(p) = pop_s.upgrade() {
+                    p.popdown();
+                }
                 mw_s.switch_instance(&id_s);
             });
             row.append(&sel_btn);
@@ -4628,11 +4668,13 @@ impl MainWindow {
                     .tooltip_text(tr(lang, "delete"))
                     .css_classes(["flat", "destructive-action"])
                     .build();
-                let pop_d = pop.clone();
+                let pop_d = pop.downgrade();
                 let mw_d = self.clone();
                 let id_d = inst.id.clone();
                 del_btn.connect_clicked(move |_| {
-                    pop_d.popdown();
+                    if let Some(p) = pop_d.upgrade() {
+                        p.popdown();
+                    }
                     mw_d.delete_instance(&id_d);
                 });
                 row.append(&del_btn);
@@ -4653,10 +4695,12 @@ impl MainWindow {
             .child(&add_box)
             .css_classes(["flat"])
             .build();
-        let pop_a = pop.clone();
+        let pop_a = pop.downgrade();
         let mw_a = self.clone();
         add_btn.connect_clicked(move |_| {
-            pop_a.popdown();
+            if let Some(p) = pop_a.upgrade() {
+                p.popdown();
+            }
             mw_a.open_add_instance_dialog();
         });
         vbox.append(&add_btn);
