@@ -393,6 +393,24 @@ fn open_preferences_inner(
         .active(cfg.appearance.animations_enabled)
         .build();
 
+    let show_timestamps_row = adw::SwitchRow::builder()
+        .title(lang.t(
+            "Время сообщений",
+            "Message timestamps",
+            "Zeitstempel anzeigen",
+        ))
+        .active(cfg.appearance.show_timestamps)
+        .build();
+
+    let expand_thinking_row = adw::SwitchRow::builder()
+        .title(lang.t(
+            "Разворачивать размышления",
+            "Expand thinking by default",
+            "Überlegungen standardmäßig ausklappen",
+        ))
+        .active(cfg.appearance.expand_thinking)
+        .build();
+
     style_group.add(&accent_row);
     style_group.add(&bubble_row);
     style_group.add(&spacing_row);
@@ -400,6 +418,8 @@ fn open_preferences_inner(
     style_group.add(&sidebar_sort_row);
     style_group.add(&radius_row);
     style_group.add(&width_row);
+    style_group.add(&show_timestamps_row);
+    style_group.add(&expand_thinking_row);
     style_group.add(&anim_row);
     app_page.add(&style_group);
 
@@ -632,6 +652,8 @@ fn open_preferences_inner(
         let sidebar_sort_row = sidebar_sort_row.clone();
         let radius_row = radius_row.clone();
         let width_row = width_row.clone();
+        let show_timestamps_row = show_timestamps_row.clone();
+        let expand_thinking_row = expand_thinking_row.clone();
         let anim_row = anim_row.clone();
         let lang_row = lang_row.clone();
         let ui_style_row = ui_style_row.clone();
@@ -650,6 +672,10 @@ fn open_preferences_inner(
             let old_sidebar = (
                 state.borrow().config.appearance.sidebar_density,
                 state.borrow().config.appearance.sidebar_sort,
+            );
+            let old_chat_display = (
+                state.borrow().config.appearance.show_timestamps,
+                state.borrow().config.appearance.expand_thinking,
             );
             let old_connection = state.borrow().config.active_instance();
             let (new_cfg, lang_changed) = {
@@ -727,6 +753,8 @@ fn open_preferences_inner(
                     .unwrap_or_default();
                 st.config.appearance.card_radius = radius_row.value().round() as u32;
                 st.config.appearance.chat_max_width = width_row.value().round() as i32;
+                st.config.appearance.show_timestamps = show_timestamps_row.is_active();
+                st.config.appearance.expand_thinking = expand_thinking_row.is_active();
                 st.config.appearance.animations_enabled = anim_row.is_active();
                 st.config.appearance.ui_style = if ui_style_row.selected() == 1 {
                     "classic".into()
@@ -784,6 +812,10 @@ fn open_preferences_inner(
                         st.config.appearance.sidebar_density,
                         st.config.appearance.sidebar_sort,
                     ) != old_sidebar
+                    || (
+                        st.config.appearance.show_timestamps,
+                        st.config.appearance.expand_thinking,
+                    ) != old_chat_display
             };
             if sidebar_changed && !lang_changed {
                 crate::i18n::notify_language_changed();
@@ -865,6 +897,8 @@ fn open_preferences_inner(
     wire_change!(sidebar_sort_row, connect_selected_notify);
     wire_change!(radius_row, connect_value_notify);
     wire_change!(width_row, connect_value_notify);
+    wire_change!(show_timestamps_row, connect_active_notify);
+    wire_change!(expand_thinking_row, connect_active_notify);
     wire_change!(anim_row, connect_active_notify);
     wire_change!(lang_row, connect_selected_notify);
     wire_change!(ui_style_row, connect_selected_notify);

@@ -43,7 +43,7 @@ use crate::ui::skills;
 use crate::ui::tools;
 use crate::ui::welcome;
 use crate::ui::widgets::{
-    attachment_thumbnail, build_thinking_card_with_label, collapse_focused_tool,
+    attachment_thumbnail, build_thinking_card_with_default, collapse_focused_tool,
     new_expanded_cards, tool_fingerprint, tool_signature, ExpandedCards, StepDisclosures,
     ToolFocus, ToolSteps,
 };
@@ -2342,6 +2342,7 @@ impl MainWindow {
                             tools: Vec::new(),
                             attachments: Vec::new(),
                             is_streaming: false,
+                            timestamp: Some(chrono::Utc::now().timestamp() as f64),
                         });
                     }
                 }
@@ -2395,6 +2396,7 @@ impl MainWindow {
             tools: Vec::new(),
             attachments: atts.iter().cloned().map(Into::into).collect(),
             is_streaming: false,
+            timestamp: Some(chrono::Utc::now().timestamp() as f64),
         };
 
         {
@@ -3589,6 +3591,8 @@ impl MainWindow {
         };
 
         let show_loaded_start = loaded_start::restored(&st, sess);
+        let show_timestamps = st.config.appearance.show_timestamps;
+        let expand_thinking = st.config.appearance.expand_thinking;
         let reuse = message_actions::Target::from_state(&st, sess).map(Rc::new);
         let same_reuse = match (
             self.inner.draft_reuse.mounted.borrow().as_ref(),
@@ -3603,7 +3607,7 @@ impl MainWindow {
         // (status/usage events also funnel through refresh_chat).
         let sig = {
             let mut h = format!(
-                "{sid}|{desktop}|{show_loaded_start}|{:?}|{}|{}|{}",
+                "{sid}|{desktop}|{show_loaded_start}|{show_timestamps}|{expand_thinking}|{:?}|{}|{}|{}",
                 lang,
                 sess.messages.len(),
                 sess.is_generating,
@@ -3773,7 +3777,7 @@ impl MainWindow {
                         .as_ref()
                         .zip(reuse.as_ref())
                         .map(|(body, target)| (body, idx, target));
-                    self.message_actions(&row, sess, msg, lang, action);
+                    self.message_actions(&row, sess, msg, lang, show_timestamps, action);
                     latest_rows.add(&msg.id, &row);
                     container.append(&row);
                 }
@@ -3792,12 +3796,13 @@ impl MainWindow {
                     let msg_key = format!("{sid}:{}", msg.id);
                     if !msg.thinking.trim().is_empty() {
                         let think_key = format!("{msg_key}:thinking");
-                        let (card, t_lbl) = build_thinking_card_with_label(
+                        let (card, t_lbl) = build_thinking_card_with_default(
                             &msg.thinking,
                             lang,
                             msg.thinking_duration_s,
                             &think_key,
                             &self.inner.expanded_cards,
+                            expand_thinking,
                         );
                         if is_last && msg.is_streaming {
                             *self.inner.streaming_thinking_label.borrow_mut() = Some(t_lbl);
@@ -3837,7 +3842,7 @@ impl MainWindow {
                         *self.inner.streaming_body_box.borrow_mut() = Some(body_box.clone());
                     }
                     row.append(&body_box);
-                    self.message_actions(&row, sess, msg, lang, None);
+                    self.message_actions(&row, sess, msg, lang, show_timestamps, None);
                     latest_rows.add(&msg.id, &row);
                     container.append(&row);
                 }
@@ -4803,6 +4808,20 @@ fn draw_context_ring(cr: &gtk4::cairo::Context, width: f64, height: f64, percent
     }
 }
 
+pub(super) fn format_message_time(ts: f64) -> Option<(String, String)> {
+    if !ts.is_finite() || ts <= 0.0 {
+        return None;
+    }
+    let dt = Local.timestamp_opt(ts as i64, 0).single()?;
+    let short = if dt.date_naive() == Local::now().date_naive() {
+        dt.format("%H:%M").to_string()
+    } else {
+        dt.format("%d.%m %H:%M").to_string()
+    };
+    let full = dt.format("%Y-%m-%d %H:%M:%S").to_string();
+    Some((short, full))
+}
+
 fn format_timestamp(ts: f64) -> String {
     if ts <= 0.0 {
         return String::new();
@@ -4812,5 +4831,20 @@ fn format_timestamp(ts: f64) -> String {
     match dt {
         Some(d) => d.format("%d.%m %H:%M").to_string(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod message_time_tests {
+    use super::format_message_time;
+
+    #[test]
+    fn format_message_time_rejects_invalid_and_formats_valid() {
+        assert_eq!(format_message_time(0.0), None);
+        assert_eq!(format_message_time(-1.0), None);
+        assert_eq!(format_message_time(f64::NAN), None);
+        let (short, full) = format_message_time(1_700_000_000.0).expect("valid timestamp");
+        assert!(short.contains(':'));
+        assert!(full.contains('-') && full.contains(':'));
     }
 }

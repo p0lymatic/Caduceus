@@ -184,6 +184,7 @@ mod tests {
             tools: Vec::new(),
             attachments: Vec::new(),
             is_streaming: streaming,
+            timestamp: None,
         }
     }
 

@@ -1352,7 +1352,7 @@ fn desktop_workflows() {
         let html = format!("```html\n<!doctype html><title>Карточка релиза</title><body>{}</body>\n```", "summary ".repeat(24));
         st.borrow_mut().live_sessions.get_mut("draft").unwrap().messages.push(crate::state::ChatMessage {
             id: "artifact-fixture".into(), role: crate::state::MessageRole::Assistant, text: html,
-            thinking: String::new(), thinking_duration_s: None, tools: vec![], attachments: vec![], is_streaming: false,
+            thinking: String::new(), thinking_duration_s: None, tools: vec![], attachments: vec![], is_streaming: false, timestamp: None,
         });
         mw.refresh_chat();
         settle().await;

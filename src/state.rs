@@ -125,6 +125,7 @@ pub struct ChatMessage {
     // Mounted messages keep immutable attachment identity across local clones.
     pub attachments: Vec<std::sync::Arc<Attachment>>,
     pub is_streaming: bool,
+    pub timestamp: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -552,6 +553,7 @@ impl ChatMessage {
             tools: Vec::new(),
             attachments: Vec::new(),
             is_streaming: false,
+            timestamp: None,
         }
     }
     pub fn saved_row(&self) -> Option<u64> {

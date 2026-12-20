@@ -781,6 +781,7 @@ impl SpotlightWindow {
                         tools: Vec::new(),
                         attachments: Vec::new(),
                         is_streaming: false,
+                        timestamp: Some(chrono::Utc::now().timestamp() as f64),
                     });
                 }
             }
@@ -846,6 +847,7 @@ impl SpotlightWindow {
                 tools: Vec::new(),
                 attachments: atts.iter().cloned().map(Into::into).collect(),
                 is_streaming: false,
+                timestamp: Some(chrono::Utc::now().timestamp() as f64),
             };
             if let Some(ref id) = lid {
                 if let Some(sess) = st.live_sessions.get_mut(id) {

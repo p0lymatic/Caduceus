@@ -474,6 +474,7 @@ impl MainWindow {
                 tools: Vec::new(),
                 attachments: Vec::new(),
                 is_streaming: false,
+                timestamp: None,
             });
         self.refresh_chat();
         settle().await;

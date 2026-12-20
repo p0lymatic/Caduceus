@@ -178,6 +178,7 @@ mod tests {
             tools: vec![],
             attachments: vec![],
             is_streaming: false,
+            timestamp: None,
         };
         let machine = message(MessageRole::Notice(crate::transcript::Notice {
             kind: crate::transcript::Kind::Process,

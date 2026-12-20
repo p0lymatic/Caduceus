@@ -817,6 +817,7 @@ impl MainWindow {
                         tools: Vec::new(),
                         attachments: packet.files.iter().cloned().map(Into::into).collect(),
                         is_streaming: false,
+                        timestamp: Some(chrono::Utc::now().timestamp() as f64),
                     },
                 );
                 if terminal && s.is_generating {

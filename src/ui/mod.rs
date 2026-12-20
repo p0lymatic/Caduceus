@@ -867,6 +867,7 @@ pub fn handle_backend_event(
                         tools: Vec::new(),
                         attachments: Vec::new(),
                         is_streaming: false,
+                        timestamp: Some(chrono::Utc::now().timestamp() as f64),
                     });
                 }
                 is_main
@@ -892,6 +893,7 @@ pub fn handle_backend_event(
                         tools: Vec::new(),
                         attachments: Vec::new(),
                         is_streaming: false,
+                        timestamp: Some(chrono::Utc::now().timestamp() as f64),
                     });
                 }
                 is_main

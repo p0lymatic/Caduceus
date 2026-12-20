@@ -639,6 +639,35 @@ pub(super) fn raw_content_text(row: &Value) -> String {
     String::new()
 }
 
+pub fn parse_message_timestamp(row: &Value) -> Option<f64> {
+    let raw = row.get("timestamp").or_else(|| row.get("created_at"))?;
+    match raw {
+        Value::Number(n) => {
+            let v = n.as_f64()?;
+            if !v.is_finite() || v <= 0.0 {
+                return None;
+            }
+            Some(if v >= 10_000_000_000.0 { v / 1000.0 } else { v })
+        }
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+                let secs = dt.timestamp() as f64;
+                return (secs.is_finite() && secs > 0.0).then_some(secs);
+            }
+            let v = trimmed.parse::<f64>().ok()?;
+            if !v.is_finite() || v <= 0.0 {
+                return None;
+            }
+            Some(if v >= 10_000_000_000.0 { v / 1000.0 } else { v })
+        }
+        _ => None,
+    }
+}
+
 pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
     let Some(arr) = result.get("messages").and_then(|v| v.as_array()) else {
         return Vec::new();
@@ -657,6 +686,7 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
             _ => declared_calls = None,
         }
         let role_str = wire_role.unwrap_or("assistant");
+        let timestamp = parse_message_timestamp(row);
         let text = extract_content_text(row);
         let reasoning = row
             .get("display_reasoning")
@@ -676,11 +706,9 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
         match crate::transcript::project(row, role_str, &text) {
             crate::transcript::Projection::Hidden => continue,
             crate::transcript::Projection::Notice(n, body) => {
-                out.push(ChatMessage::plain(
-                    message_key,
-                    MessageRole::Notice(n),
-                    body,
-                ));
+                let mut msg = ChatMessage::plain(message_key, MessageRole::Notice(n), body);
+                msg.timestamp = timestamp;
+                out.push(msg);
                 continue;
             }
             crate::transcript::Projection::Conversation => {}
@@ -699,6 +727,7 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
                     tools: Vec::new(),
                     attachments: Vec::new(),
                     is_streaming: false,
+                    timestamp,
                 });
             }
             "tool" => {
@@ -749,6 +778,7 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
                         tools: vec![tc],
                         attachments: Vec::new(),
                         is_streaming: false,
+                        timestamp,
                     });
                 }
             }
@@ -765,6 +795,7 @@ pub fn parse_transcript_messages(result: &Value) -> Vec<ChatMessage> {
                     tools: Vec::new(),
                     attachments: Vec::new(),
                     is_streaming: false,
+                    timestamp,
                 });
             }
         }
@@ -1410,5 +1441,32 @@ mod tests {
             IncomingFrame::Event(GatewayEvent::TodoUpdated { session_id, payload })
             if session_id == "s1" && payload["revision"] == 2
         ));
+    }
+
+    #[test]
+    fn test_parse_message_timestamp_variants() {
+        assert_eq!(
+            parse_message_timestamp(&json!({"timestamp": 1_700_000_000})),
+            Some(1_700_000_000.0)
+        );
+        assert_eq!(
+            parse_message_timestamp(&json!({"timestamp": 1_700_000_000_000_i64})),
+            Some(1_700_000_000.0)
+        );
+        assert_eq!(
+            parse_message_timestamp(&json!({"created_at": "2023-11-14T22:13:20Z"})),
+            Some(1_700_000_000.0)
+        );
+        assert_eq!(
+            parse_message_timestamp(&json!({"timestamp": "1700000000"})),
+            Some(1_700_000_000.0)
+        );
+        assert_eq!(parse_message_timestamp(&json!({"timestamp": 0})), None);
+        assert_eq!(parse_message_timestamp(&json!({"timestamp": -5})), None);
+        assert_eq!(
+            parse_message_timestamp(&json!({"timestamp": "not-a-date"})),
+            None
+        );
+        assert_eq!(parse_message_timestamp(&json!({})), None);
     }
 }

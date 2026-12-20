@@ -85,6 +85,8 @@ pub struct AppearanceConfig {
     pub message_spacing: String,
     pub sidebar_density: SidebarDensity,
     pub sidebar_sort: SidebarSort,
+    pub show_timestamps: bool,
+    pub expand_thinking: bool,
     pub chat_max_width: i32,
     pub bubble_style: String,
     pub accent_preset: String,
@@ -112,6 +114,8 @@ impl Default for AppearanceConfig {
             message_spacing: "normal".to_string(),
             sidebar_density: SidebarDensity::default(),
             sidebar_sort: SidebarSort::default(),
+            show_timestamps: false,
+            expand_thinking: false,
             chat_max_width: 880,
             bubble_style: "filled".to_string(),
             accent_preset: "system".to_string(),
@@ -790,5 +794,22 @@ mod tests {
         let encoded = toml::to_string_pretty(&cfg).expect("serialize config");
         let loaded: Config = toml::from_str(&encoded).expect("deserialize config");
         assert_eq!(loaded.notifications, cfg.notifications);
+    }
+
+    #[test]
+    fn test_chat_display_prefs_default_and_roundtrip() {
+        let missing: AppearanceConfig = toml::from_str("font_size = 15\n").expect("parse");
+        assert!(!missing.show_timestamps);
+        assert!(!missing.expand_thinking);
+
+        let cfg = AppearanceConfig {
+            show_timestamps: true,
+            expand_thinking: true,
+            ..AppearanceConfig::default()
+        };
+        let encoded = toml::to_string_pretty(&cfg).expect("serialize");
+        let loaded: AppearanceConfig = toml::from_str(&encoded).expect("deserialize");
+        assert!(loaded.show_timestamps);
+        assert!(loaded.expand_thinking);
     }
 }

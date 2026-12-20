@@ -774,6 +774,7 @@ popover > contents {
 .todo-row-active { color: @accent_color; font-weight: 600; }
 .todo-row-done { opacity: 0.72; }
 .todo-row-cancelled { opacity: 0.52; text-decoration: line-through; }
+.message-timestamp { font-variant-numeric: tabular-nums; opacity: 0.72; }
 "#;
 
 #[derive(Debug, Parser, Clone, Default)]

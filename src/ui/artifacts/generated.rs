@@ -384,7 +384,7 @@ mod tests {
             ChatMessage {
             id: String::new(), role,
             text: format!("```html\n<!doctype html><title>Status dashboard</title><body>{}{content}</body>\n```", "status ".repeat(20)),
-            thinking: String::new(), thinking_duration_s: None, tools: vec![], attachments: vec![], is_streaming: false
+            thinking: String::new(), thinking_duration_s: None, tools: vec![], attachments: vec![], is_streaming: false, timestamp: None
         }
         };
         let (docs, trimmed) = documents(&[

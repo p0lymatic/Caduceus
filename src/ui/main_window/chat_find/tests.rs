@@ -54,6 +54,7 @@ fn row(id: &str, role: MessageRole, text: &str) -> ChatMessage {
         tools: Vec::new(),
         attachments: Vec::new(),
         is_streaming: false,
+        timestamp: None,
     }
 }
 

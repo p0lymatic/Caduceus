@@ -465,12 +465,27 @@ pub fn build_thinking_card(
 /// Like `build_thinking_card`, but also returns the thinking text label so
 /// streaming reasoning deltas can update it in place instead of rebuilding
 /// the whole chat (which caused scroll lag on long conversations).
+fn thinking_is_open(default_expanded: bool, toggled: bool) -> bool {
+    default_expanded ^ toggled
+}
+
 pub fn build_thinking_card_with_label(
     text: &str,
     lang: ResolvedLang,
     duration_s: Option<f64>,
     key: &str,
     expanded: &ExpandedCards,
+) -> (gtk4::Box, gtk4::Label) {
+    build_thinking_card_with_default(text, lang, duration_s, key, expanded, false)
+}
+
+pub fn build_thinking_card_with_default(
+    text: &str,
+    lang: ResolvedLang,
+    duration_s: Option<f64>,
+    key: &str,
+    expanded: &ExpandedCards,
+    default_expanded: bool,
 ) -> (gtk4::Box, gtk4::Label) {
     let card = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -486,7 +501,7 @@ pub fn build_thinking_card_with_label(
         .spacing(8)
         .build();
 
-    let is_open = expanded.borrow().contains(key);
+    let is_open = thinking_is_open(default_expanded, expanded.borrow().contains(key));
     let chevron = gtk4::Image::builder()
         .icon_name("pan-end-symbolic")
         .css_classes(["tool-chevron"])
@@ -556,17 +571,23 @@ pub fn build_thinking_card_with_label(
     let lbl_c = t_lbl.clone();
     header_btn.connect_clicked(move |_| {
         let next = !rev_c.reveals_child();
+        {
+            let mut set = expanded_owned.borrow_mut();
+            if set.contains(&key_owned) {
+                set.remove(&key_owned);
+            } else {
+                set.insert(key_owned.clone());
+            }
+        }
         if next {
             if lbl_c.parent().is_none() {
                 body_c.append(&lbl_c);
             }
             rev_c.set_reveal_child(true);
             chev_c.add_css_class("expanded");
-            expanded_owned.borrow_mut().insert(key_owned.clone());
         } else {
             rev_c.set_reveal_child(false);
             chev_c.remove_css_class("expanded");
-            expanded_owned.borrow_mut().remove(&key_owned);
             let rev_clear = rev_c.clone();
             let lbl_clear = lbl_c.clone();
             glib::timeout_add_local_once(std::time::Duration::from_millis(240), move || {
@@ -629,4 +650,17 @@ pub(super) fn notice_card(
         card.append(&details);
     }
     card
+}
+
+#[cfg(test)]
+mod thinking_tests {
+    use super::thinking_is_open;
+
+    #[test]
+    fn thinking_disclosure_xor_handles_default_and_user_toggle() {
+        assert!(!thinking_is_open(false, false));
+        assert!(thinking_is_open(false, true));
+        assert!(thinking_is_open(true, false));
+        assert!(!thinking_is_open(true, true));
+    }
 }

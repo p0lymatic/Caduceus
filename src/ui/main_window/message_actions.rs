@@ -147,6 +147,7 @@ impl MainWindow {
         session: &SessionState,
         message: &ChatMessage,
         l: ResolvedLang,
+        show_timestamps: bool,
         reuse: Option<(&gtk4::Label, usize, &Rc<Target>)>,
     ) {
         if !eligible(message) {
@@ -157,6 +158,21 @@ impl MainWindow {
             .spacing(2)
             .css_classes(["message-actions"])
             .build();
+        if show_timestamps {
+            if let Some((short, full)) = message.timestamp.and_then(format_message_time) {
+                strip.append(
+                    &gtk4::Label::builder()
+                        .label(&short)
+                        .tooltip_text(&full)
+                        .use_markup(false)
+                        .selectable(false)
+                        .valign(gtk4::Align::Center)
+                        .margin_end(4)
+                        .css_classes(["caption", "dim-label", "message-timestamp"])
+                        .build(),
+                );
+            }
+        }
         let copy_label = l.t("Копировать сообщение", "Copy message", "Nachricht kopieren");
         let copy = action("edit-copy-symbolic", copy_label);
         copy.update_property(&[gtk4::accessible::Property::Label(copy_label)]);

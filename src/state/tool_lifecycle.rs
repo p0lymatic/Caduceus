@@ -294,6 +294,7 @@ impl SessionState {
                     String::new(),
                 );
                 msg.is_streaming = true;
+                msg.timestamp = Some(chrono::Utc::now().timestamp() as f64);
                 self.messages.push(msg);
             }
             let at = self.messages.len() - 1;
