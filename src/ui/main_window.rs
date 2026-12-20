@@ -1431,38 +1431,57 @@ impl MainWindow {
                 glib::Propagation::Stop
             })),
         ));
-        let weak_inner = Rc::downgrade(&inner);
-        let weak_window = mw.window.downgrade();
-        shortcut.add_shortcut(gtk4::Shortcut::new(
-            gtk4::ShortcutTrigger::parse_string("<Control><Shift>n"),
-            Some(gtk4::CallbackAction::new(move |_, _| {
-                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
-                    let mw = MainWindow { window, inner };
-                    if !shortcuts::visible(&mw.window) {
-                        if let Err(e) = mw.new_window(None, None) {
-                            mw.show_error(&e);
+        for trigger in ["<Control><Shift>n", "<Control><Shift>Cyrillic_TE"] {
+            let weak_inner = Rc::downgrade(&inner);
+            let weak_window = mw.window.downgrade();
+            shortcut.add_shortcut(gtk4::Shortcut::new(
+                gtk4::ShortcutTrigger::parse_string(trigger),
+                Some(gtk4::CallbackAction::new(move |_, _| {
+                    if let (Some(inner), Some(window)) =
+                        (weak_inner.upgrade(), weak_window.upgrade())
+                    {
+                        let mw = MainWindow { window, inner };
+                        if !shortcuts::visible(&mw.window) {
+                            if let Err(e) = mw.new_window(None, None) {
+                                mw.show_error(&e);
+                            }
                         }
                     }
-                }
-                glib::Propagation::Stop
-            })),
-        ));
-        let weak_inner = Rc::downgrade(&inner);
-        let weak_window = mw.window.downgrade();
-        shortcut.add_shortcut(gtk4::Shortcut::new(
-            gtk4::ShortcutTrigger::parse_string("<Control>f"),
-            Some(gtk4::CallbackAction::new(move |_, _| {
-                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
-                    let mw = MainWindow { window, inner };
-                    let popup = gtk4::prelude::GtkWindowExt::focus(&mw.window)
-                        .is_some_and(|w| w.ancestor(gtk4::Popover::static_type()).is_some());
-                    if mw.window.is_active() && !popup && mw.open_chat_find() {
-                        return glib::Propagation::Stop;
+                    glib::Propagation::Stop
+                })),
+            ));
+        }
+        for trigger in ["<Control>f", "<Control>Cyrillic_a"] {
+            let weak_inner = Rc::downgrade(&inner);
+            let weak_window = mw.window.downgrade();
+            shortcut.add_shortcut(gtk4::Shortcut::new(
+                gtk4::ShortcutTrigger::parse_string(trigger),
+                Some(gtk4::CallbackAction::new(move |_, _| {
+                    if let (Some(inner), Some(window)) =
+                        (weak_inner.upgrade(), weak_window.upgrade())
+                    {
+                        let mw = MainWindow { window, inner };
+                        let popup = gtk4::prelude::GtkWindowExt::focus(&mw.window)
+                            .is_some_and(|w| w.ancestor(gtk4::Popover::static_type()).is_some());
+                        if mw.window.is_active() && !popup {
+                            if mw.open_chat_find() {
+                                return glib::Propagation::Stop;
+                            }
+                            if mw.window.visible_dialog().is_none()
+                                && mw.inner.root_stack.visible_child_name().as_deref()
+                                    == Some("main")
+                            {
+                                mw.inner.shell.set_show_sidebar(true);
+                                mw.inner.search_toggle_btn.set_active(true);
+                                mw.inner.search_entry.grab_focus();
+                                return glib::Propagation::Stop;
+                            }
+                        }
                     }
-                }
-                glib::Propagation::Proceed
-            })),
-        ));
+                    glib::Propagation::Proceed
+                })),
+            ));
+        }
         for (triggers, step) in [
             (
                 ["<Control>plus", "<Control>equal", "<Control>KP_Add"].as_slice(),
@@ -1500,77 +1519,94 @@ impl MainWindow {
                 ));
             }
         }
-        let weak_inner = Rc::downgrade(&inner);
-        let weak_window = mw.window.downgrade();
-        shortcut.add_shortcut(gtk4::Shortcut::new(
-            gtk4::ShortcutTrigger::parse_string("<Control><Shift>c"),
-            Some(gtk4::CallbackAction::new(move |_, _| {
-                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
-                    let mw = MainWindow { window, inner };
-                    let popup = gtk4::prelude::GtkWindowExt::focus(&mw.window)
-                        .is_some_and(|w| w.ancestor(gtk4::Popover::static_type()).is_some());
-                    if mw.window.is_active()
-                        && !popup
-                        && mw.inner.root_stack.visible_child_name().as_deref() == Some("main")
-                        && mw.inner.page_stack.visible_child_name().as_deref() == Some("chat")
-                        && mw.copy_last_reply()
+        for trigger in ["<Control><Shift>c", "<Control><Shift>Cyrillic_ES"] {
+            let weak_inner = Rc::downgrade(&inner);
+            let weak_window = mw.window.downgrade();
+            shortcut.add_shortcut(gtk4::Shortcut::new(
+                gtk4::ShortcutTrigger::parse_string(trigger),
+                Some(gtk4::CallbackAction::new(move |_, _| {
+                    if let (Some(inner), Some(window)) =
+                        (weak_inner.upgrade(), weak_window.upgrade())
                     {
-                        return glib::Propagation::Stop;
+                        let mw = MainWindow { window, inner };
+                        let popup = gtk4::prelude::GtkWindowExt::focus(&mw.window)
+                            .is_some_and(|w| w.ancestor(gtk4::Popover::static_type()).is_some());
+                        if mw.window.is_active()
+                            && !popup
+                            && mw.inner.root_stack.visible_child_name().as_deref() == Some("main")
+                            && mw.inner.page_stack.visible_child_name().as_deref() == Some("chat")
+                            && mw.copy_last_reply()
+                        {
+                            return glib::Propagation::Stop;
+                        }
                     }
-                }
-                glib::Propagation::Proceed
-            })),
-        ));
-        let weak_inner = Rc::downgrade(&inner);
-        let weak_window = mw.window.downgrade();
-        shortcut.add_shortcut(gtk4::Shortcut::new(
-            gtk4::ShortcutTrigger::parse_string("<Control>comma"),
-            Some(gtk4::CallbackAction::new(move |_, _| {
-                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
-                    let mw = MainWindow { window, inner };
-                    let popup = gtk4::prelude::GtkWindowExt::focus(&mw.window)
-                        .is_some_and(|w| w.ancestor(gtk4::Popover::static_type()).is_some());
-                    if mw.window.is_active()
-                        && !popup
-                        && mw.window.visible_dialog().is_none()
-                        && mw.inner.root_stack.visible_child_name().as_deref() == Some("main")
+                    glib::Propagation::Proceed
+                })),
+            ));
+        }
+        for trigger in ["<Control>comma", "<Control>Cyrillic_be"] {
+            let weak_inner = Rc::downgrade(&inner);
+            let weak_window = mw.window.downgrade();
+            shortcut.add_shortcut(gtk4::Shortcut::new(
+                gtk4::ShortcutTrigger::parse_string(trigger),
+                Some(gtk4::CallbackAction::new(move |_, _| {
+                    if let (Some(inner), Some(window)) =
+                        (weak_inner.upgrade(), weak_window.upgrade())
                     {
-                        mw.inner.prefs_btn.emit_clicked();
-                        return glib::Propagation::Stop;
+                        let mw = MainWindow { window, inner };
+                        let popup = gtk4::prelude::GtkWindowExt::focus(&mw.window)
+                            .is_some_and(|w| w.ancestor(gtk4::Popover::static_type()).is_some());
+                        if mw.window.is_active()
+                            && !popup
+                            && mw.window.visible_dialog().is_none()
+                            && mw.inner.root_stack.visible_child_name().as_deref() == Some("main")
+                        {
+                            mw.inner.prefs_btn.emit_clicked();
+                            return glib::Propagation::Stop;
+                        }
                     }
-                }
-                glib::Propagation::Proceed
-            })),
-        ));
+                    glib::Propagation::Proceed
+                })),
+            ));
+        }
         mw.window.add_controller(shortcut);
 
         let palette_shortcut = gtk4::ShortcutController::new();
         palette_shortcut.set_scope(gtk4::ShortcutScope::Global);
-        let weak_inner = Rc::downgrade(&inner);
-        let weak_window = mw.window.downgrade();
-        palette_shortcut.add_shortcut(gtk4::Shortcut::new(
-            gtk4::ShortcutTrigger::parse_string("<Control>k"),
-            Some(gtk4::CallbackAction::new(move |_, _| {
-                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
-                    MainWindow { window, inner }.open_command_palette();
-                }
-                glib::Propagation::Stop
-            })),
-        ));
-        let weak_inner = Rc::downgrade(&inner);
-        let weak_window = mw.window.downgrade();
-        palette_shortcut.add_shortcut(gtk4::Shortcut::new(
-            gtk4::ShortcutTrigger::parse_string("<Control>p"),
-            Some(gtk4::CallbackAction::new(move |_, _| {
-                if let (Some(inner), Some(window)) = (weak_inner.upgrade(), weak_window.upgrade()) {
-                    if window.is_active() && (MainWindow { window, inner }).open_quick_switch(None)
+        for trigger in ["<Control>k", "<Control>Cyrillic_el"] {
+            let weak_inner = Rc::downgrade(&inner);
+            let weak_window = mw.window.downgrade();
+            palette_shortcut.add_shortcut(gtk4::Shortcut::new(
+                gtk4::ShortcutTrigger::parse_string(trigger),
+                Some(gtk4::CallbackAction::new(move |_, _| {
+                    if let (Some(inner), Some(window)) =
+                        (weak_inner.upgrade(), weak_window.upgrade())
                     {
-                        return glib::Propagation::Stop;
+                        MainWindow { window, inner }.open_command_palette();
                     }
-                }
-                glib::Propagation::Proceed
-            })),
-        ));
+                    glib::Propagation::Stop
+                })),
+            ));
+        }
+        for trigger in ["<Control>p", "<Control>Cyrillic_ze"] {
+            let weak_inner = Rc::downgrade(&inner);
+            let weak_window = mw.window.downgrade();
+            palette_shortcut.add_shortcut(gtk4::Shortcut::new(
+                gtk4::ShortcutTrigger::parse_string(trigger),
+                Some(gtk4::CallbackAction::new(move |_, _| {
+                    if let (Some(inner), Some(window)) =
+                        (weak_inner.upgrade(), weak_window.upgrade())
+                    {
+                        if window.is_active()
+                            && (MainWindow { window, inner }).open_quick_switch(None)
+                        {
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                    glib::Propagation::Proceed
+                })),
+            ));
+        }
         mw.window.add_controller(palette_shortcut);
 
         let weak_inner = Rc::downgrade(&inner);
