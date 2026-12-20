@@ -18,9 +18,21 @@ fn widgets<T: IsA<gtk4::Widget> + glib::types::StaticType>(
 }
 
 fn button(root: &impl IsA<gtk4::Widget>, title: &str) -> gtk4::Button {
-    widgets::<gtk4::Button>(root)
-        .into_iter()
-        .find(|b| b.label().as_deref() == Some(title) || b.tooltip_text().as_deref() == Some(title))
+    let buttons = widgets::<gtk4::Button>(root);
+    buttons
+        .iter()
+        .find(|b| b.is_visible() && b.label().as_deref() == Some(title))
+        .or_else(|| {
+            buttons
+                .iter()
+                .find(|b| b.is_mapped() && b.tooltip_text().as_deref() == Some(title))
+        })
+        .or_else(|| {
+            buttons
+                .iter()
+                .find(|b| b.is_visible() && b.tooltip_text().as_deref() == Some(title))
+        })
+        .cloned()
         .unwrap_or_else(|| panic!("Missing editor action: {title}"))
 }
 
