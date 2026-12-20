@@ -2,6 +2,7 @@
 mod copy_test;
 mod desktop;
 pub mod icons;
+pub(crate) mod input_sanitize;
 mod keep_above;
 mod keep_awake;
 pub mod main_window;

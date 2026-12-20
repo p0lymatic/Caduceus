@@ -822,7 +822,7 @@ impl SpotlightWindow {
         }
         drop(st);
         self.inner.notice.take();
-        let text = self.inner.entry.text().to_string();
+        let text = crate::ui::input_sanitize::sanitize_composer_input(&self.inner.entry.text());
         if text.trim().is_empty() {
             if self.is_generating() {
                 self.interrupt();

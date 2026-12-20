@@ -2330,7 +2330,8 @@ impl MainWindow {
         let text = buf
             .text(&buf.start_iter(), &buf.end_iter(), false)
             .to_string();
-        let trimmed = text.trim().to_string();
+        let sanitized = crate::ui::input_sanitize::sanitize_composer_input(&text);
+        let trimmed = sanitized.trim().to_string();
         let has_files = !self.inner.pending_attachments.borrow().is_empty();
         let has_input = !trimmed.is_empty() || has_files;
 
