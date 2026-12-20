@@ -20,6 +20,18 @@ workflows, not an Electron wrapper or a claim of full parity.
 | Voice | Explicit PipeWire recording, profile-scoped transcription, review then insert into the original draft, and GTK playback controls for synthesized replies. No automatic recording or submission. |
 | Star map | Interactive GTK graph, time filter and searchable accessible list of skills/memories, with scoped detail, edit and delete. |
 
+### Recent Desktop additions
+
+- **Composer input history:** `Up` / `Down` arrows in an empty message box step through settled user messages in the active chat while preserving any typed draft snapshot.
+- **Chat text scaling:** `Ctrl++` / `Ctrl+-` / `Ctrl+0` (and command palette actions) adjust chat and code font sizes within Preferences bounds with a brief size toast.
+- **Live task checklist:** Hermes `todo_list` / `todo` tool events, `todo.updated` frames, and `todo_state` snapshots render as a plain-text collapsible checklist above the composer and as compact progress pills (`done/total`) on sidebar chat rows.
+- **Sidebar view options and color tags:** Desktop sidebar exposes compact, comfortable, and detailed row densities, per-group sort order (recent, created, status, title), and per-session color tags in the chat context menu.
+- **Status bar visibility:** The Desktop status bar can be toggled from the command palette or Preferences (`show_statusbar`).
+- **Keep awake:** Native GTK `SUSPEND` inhibition (`keep_awake`: `off`, `while-working`, `always`) prevents system sleep during long agent runs.
+- **Desktop notifications:** Optional `gio::Notification` alerts for approvals/clarifications (when unfocused or for another chat) and completed/failed replies (when unfocused), without exposing tool arguments, outputs, or secrets.
+- **Reasoning disclosure and timestamps:** Preferences allow expanding thinking blocks by default (`expand_thinking`) and displaying localized message timestamps with exact hover tooltips (`show_timestamps`).
+- **Context compaction status:** `compacting`/`compressing` and `compacted`/`ready` status updates drive the activity spinner and optional completion notice, with a **Compact context** action in the command palette.
+
 ## QA and safety
 
 `cargo test --locked` exercises parsers, scope and protocol invariants. Run
