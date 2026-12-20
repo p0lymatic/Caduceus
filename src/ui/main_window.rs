@@ -2912,6 +2912,21 @@ impl MainWindow {
         help.connect_clicked(move |_| {
             mw.open_keyboard_help(previous.clone());
         });
+        let mark_all_read_action = self.has_any_unread().then(|| {
+            let button = gtk4::Button::new();
+            let mw = self.clone();
+            button.connect_clicked(move |_| {
+                mw.mark_all_chats_read();
+            });
+            (
+                lang.t(
+                    "Отметить все чаты прочитанными",
+                    "Mark all chats read",
+                    "Alle Chats als gelesen markieren",
+                ),
+                button,
+            )
+        });
         let statusbar_action = {
             let st = self.inner.state.borrow();
             (st.config.appearance.ui_style != "classic").then(|| {
@@ -3021,6 +3036,7 @@ impl MainWindow {
             .chain(outline)
             .chain(copy_last_action)
             .chain(compact_action)
+            .chain(mark_all_read_action)
             .chain(statusbar_action)
             .chain(text_scale_actions)
             .chain([(shortcuts::title(lang), help)])

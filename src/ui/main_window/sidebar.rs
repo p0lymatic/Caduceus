@@ -240,7 +240,79 @@ fn todo_progress_by_stored_id(
     out
 }
 
+/// Count non-archived, non-cron chats currently in the Unread dot state.
+/// Cron runs finish unwatched by design and are excluded from the badge count.
+pub(super) fn unread_chat_count(
+    sessions: &[SessionSummary],
+    dot_states: &BTreeMap<String, SessionDotState>,
+) -> usize {
+    sessions
+        .iter()
+        .filter(|s| {
+            !s.archived
+                && s.source != "cron"
+                && dot_states.get(&s.stored_id) == Some(&SessionDotState::Unread)
+        })
+        .count()
+}
+
 impl MainWindow {
+    pub(super) fn has_any_unread(&self) -> bool {
+        let st = self.state().borrow();
+        !st.unread_finished.is_empty() || st.sessions.iter().any(|s| !s.archived && s.unread)
+    }
+
+    pub(super) fn mark_all_chats_read(&self) {
+        let server_unread: Vec<String> = {
+            let mut st = self.state().borrow_mut();
+            st.unread_finished.clear();
+            st.sessions
+                .iter()
+                .filter(|s| !s.archived && s.unread)
+                .map(|s| s.stored_id.clone())
+                .collect()
+        };
+        self.refresh_sessions();
+        if let Some(api) = self.api() {
+            if !server_unread.is_empty() {
+                let mw = self.clone();
+                glib::spawn_future_local(async move {
+                    for sid in server_unread {
+                        if !mw.owns(&api) {
+                            return;
+                        }
+                        match api
+                            .edit_session(&sid, "read", serde_json::json!({"unread": false}))
+                            .await
+                        {
+                            Ok(_) => {
+                                if !mw.owns(&api) {
+                                    return;
+                                }
+                                if let Some(row) = mw
+                                    .state()
+                                    .borrow_mut()
+                                    .sessions
+                                    .iter_mut()
+                                    .find(|r| r.stored_id == sid)
+                                {
+                                    row.unread = false;
+                                }
+                            }
+                            Err(err) => {
+                                tracing::warn!("Failed to mark chat {sid} read: {err}");
+                            }
+                        }
+                    }
+                    if mw.owns(&api) {
+                        mw.refresh_sessions();
+                        mw.reload_history();
+                    }
+                });
+            }
+        }
+    }
+
     pub fn refresh_sessions(&self) {
         self.refresh_quick_switch();
         let st = self.state().borrow();
@@ -265,8 +337,25 @@ impl MainWindow {
             &st.unread_finished,
             active.map(String::as_str),
         );
+        let unread_count = unread_chat_count(&st.sessions, &dot_states);
+        let any_unread =
+            !st.unread_finished.is_empty() || st.sessions.iter().any(|s| !s.archived && s.unread);
+        if unread_count > 0 {
+            self.inner.toggle_sidebar_btn.add_css_class("accent");
+            let tip = match l {
+                Lang::Ru => format!("{} (F9) · Непрочитанных: {unread_count}", tr(l, "sidebar")),
+                Lang::En => format!("{} (F9) · {unread_count} unread", tr(l, "sidebar")),
+                Lang::De => format!("{} (F9) · {unread_count} ungelesen", tr(l, "sidebar")),
+            };
+            self.inner.toggle_sidebar_btn.set_tooltip_text(Some(&tip));
+        } else {
+            self.inner.toggle_sidebar_btn.remove_css_class("accent");
+            self.inner
+                .toggle_sidebar_btn
+                .set_tooltip_text(Some(&format!("{} (F9)", tr(l, "sidebar"))));
+        }
         let sig = format!(
-            "{l:?}{desktop}{density:?}{sort:?}{:?}{:?}{pins:?}{colors:?}{todo_progress:?}{dot_states:?}{collapsed:?}{active:?}{query}{:?}",
+            "{l:?}{desktop}{density:?}{sort:?}{:?}{:?}{pins:?}{colors:?}{todo_progress:?}{dot_states:?}{any_unread}{collapsed:?}{active:?}{query}{:?}",
             backend.active_instance_id, backend.group_projects, st.sessions
         );
         if self.inner.last_sessions_sig.borrow().as_str() == sig {
@@ -410,7 +499,7 @@ impl MainWindow {
                         mw.refresh_sessions()
                     });
                     row.append(&group);
-                    row.append(&self.list_options_button(l, sort, density));
+                    row.append(&self.list_options_button(l, sort, density, any_unread));
                     let history = gtk4::Button::builder()
                         .icon_name("document-open-recent-symbolic")
                         .tooltip_text(desktop::Route::History.label(l))
@@ -474,6 +563,7 @@ impl MainWindow {
         l: Lang,
         current_sort: SidebarSort,
         current_density: SidebarDensity,
+        any_unread: bool,
     ) -> gtk4::MenuButton {
         let pop = gtk4::Popover::new();
         let body = gtk4::Box::builder()
@@ -562,6 +652,27 @@ impl MainWindow {
                 mw.refresh_sessions();
             });
             body.append(&btn);
+        }
+        if any_unread {
+            body.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+            let mark_btn = gtk4::Button::builder()
+                .label(l.t(
+                    "Отметить все прочитанными",
+                    "Mark all read",
+                    "Alle als gelesen markieren",
+                ))
+                .css_classes(["flat"])
+                .halign(gtk4::Align::Fill)
+                .build();
+            let mw = self.clone();
+            let weak = pop.downgrade();
+            mark_btn.connect_clicked(move |_| {
+                if let Some(p) = weak.upgrade() {
+                    p.popdown();
+                }
+                mw.mark_all_chats_read();
+            });
+            body.append(&mark_btn);
         }
         pop.set_child(Some(&body));
         let btn = gtk4::MenuButton::builder()
@@ -1389,5 +1500,30 @@ mod projection_tests {
             .collect();
         assert_eq!(ordered[0], "needs");
         assert_eq!(ordered[1], "work");
+    }
+
+    #[test]
+    fn unread_chat_count_excludes_cron_archived_and_non_unread_states() {
+        let mut unread = chat("u1", "gui", "");
+        unread.unread = true;
+        let mut cron_unread = chat("c1", "cron", "");
+        cron_unread.unread = true;
+        let mut archived_unread = chat("a1", "gui", "");
+        archived_unread.unread = true;
+        archived_unread.archived = true;
+        let working = chat("w1", "gui", "");
+        let needs = chat("n1", "gui", "");
+        let idle = chat("i1", "gui", "");
+
+        let sessions = [unread, cron_unread, archived_unread, working, needs, idle];
+        let mut states = BTreeMap::new();
+        states.insert("u1".into(), SessionDotState::Unread);
+        states.insert("c1".into(), SessionDotState::Unread);
+        states.insert("a1".into(), SessionDotState::Unread);
+        states.insert("w1".into(), SessionDotState::Working);
+        states.insert("n1".into(), SessionDotState::NeedsInput);
+        states.insert("i1".into(), SessionDotState::Idle);
+
+        assert_eq!(unread_chat_count(&sessions, &states), 1);
     }
 }
