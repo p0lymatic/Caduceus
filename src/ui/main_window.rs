@@ -2008,8 +2008,20 @@ impl MainWindow {
             // Slash-command popup navigation takes priority over send.
             if mw_key.slash_popover_visible() {
                 match key {
-                    gdk::Key::Down | gdk::Key::Up => {
-                        mw_key.move_slash_selection(key == gdk::Key::Down);
+                    gdk::Key::Down => {
+                        mw_key.move_slash_selection(1);
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::Up => {
+                        mw_key.move_slash_selection(-1);
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::Page_Down => {
+                        mw_key.move_slash_selection(6);
+                        return glib::Propagation::Stop;
+                    }
+                    gdk::Key::Page_Up => {
+                        mw_key.move_slash_selection(-6);
                         return glib::Propagation::Stop;
                     }
                     gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::Tab => {
@@ -4368,6 +4380,9 @@ impl MainWindow {
         if let Some(row) = first_row {
             list.select_row(Some(&row));
         }
+        if let Some(scroll) = self.slash_scroll() {
+            scroll.vadjustment().set_value(0.0);
+        }
 
         let pop = self.inner.slash_popover.borrow().clone();
         if let Some(pop) = pop {
@@ -4378,7 +4393,87 @@ impl MainWindow {
         self.inner.input_view.grab_focus();
     }
 
-    fn move_slash_selection(&self, down: bool) {
+    fn slash_scroll(&self) -> Option<gtk4::ScrolledWindow> {
+        self.inner
+            .slash_popover
+            .borrow()
+            .as_ref()
+            .and_then(|p| p.child())
+            .and_then(|w| w.downcast::<gtk4::ScrolledWindow>().ok())
+    }
+
+    fn slash_row_bounds(
+        scroll: &gtk4::ScrolledWindow,
+        list: &gtk4::ListBox,
+        row: &gtk4::ListBoxRow,
+    ) -> Option<(f64, f64, bool)> {
+        if !scroll.is_mapped()
+            || !row.is_mapped()
+            || row.parent().as_ref() != Some(list.upcast_ref())
+        {
+            return None;
+        }
+        let adj = scroll.vadjustment();
+        if adj.page_size() <= 0.0 {
+            return None;
+        }
+        let bounds = row.compute_bounds(list).filter(|r| r.height() > 0.0)?;
+        let top = f64::from(bounds.y());
+        let bottom = f64::from(bounds.y() + bounds.height());
+        let visible = top >= adj.value() - 1.0 && bottom <= adj.value() + adj.page_size() + 1.0;
+        Some((top, bottom, visible))
+    }
+
+    fn reveal_slash_row(&self, row: &gtk4::ListBoxRow, retries: u8) {
+        let Some((scroll, list)) = self
+            .slash_scroll()
+            .zip(self.inner.slash_list.borrow().clone())
+        else {
+            return;
+        };
+        if let Some((top, bottom, visible)) = Self::slash_row_bounds(&scroll, &list, row) {
+            if !visible {
+                let adj = scroll.vadjustment();
+                adj.clamp_page(
+                    (top - 2.0).max(adj.lower()),
+                    (bottom + 2.0).min(adj.upper()),
+                );
+            }
+            if Self::slash_row_bounds(&scroll, &list, row).is_some_and(|(_, _, vis)| vis) {
+                return;
+            }
+        }
+        if retries == 0 {
+            return;
+        }
+        let inner = Rc::downgrade(&self.inner);
+        let window = self.window.downgrade();
+        row.add_tick_callback(move |row, _| {
+            let (inner, window, row) = (inner.clone(), window.clone(), row.downgrade());
+            glib::idle_add_local_once(move || {
+                let Some(((inner, window), row)) =
+                    inner.upgrade().zip(window.upgrade()).zip(row.upgrade())
+                else {
+                    return;
+                };
+                let mw = MainWindow { inner, window };
+                let still_selected = mw
+                    .inner
+                    .slash_list
+                    .borrow()
+                    .as_ref()
+                    .and_then(|l| l.selected_row())
+                    .as_ref()
+                    == Some(&row);
+                if mw.slash_popover_visible() && still_selected {
+                    mw.reveal_slash_row(&row, retries - 1);
+                }
+            });
+            glib::ControlFlow::Break
+        });
+    }
+
+    fn move_slash_selection(&self, delta: isize) {
         let Some(list) = self.inner.slash_list.borrow().clone() else {
             return;
         };
@@ -4399,12 +4494,9 @@ impl MainWindow {
             .selected_row()
             .and_then(|r| rows.iter().position(|x| x == &r))
             .unwrap_or(0);
-        let next = if down {
-            (cur + 1).min(rows.len() - 1)
-        } else {
-            cur.saturating_sub(1)
-        };
+        let next = step_slash_index(cur, rows.len(), delta);
         list.select_row(Some(&rows[next]));
+        self.reveal_slash_row(&rows[next], 4);
     }
 
     fn activate_selected_slash(&self) {
@@ -5165,6 +5257,18 @@ fn derive_draft_title(text: &str) -> String {
     format!("{clean}…")
 }
 
+fn step_slash_index(current: usize, len: usize, delta: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let last = len - 1;
+    if delta >= 0 {
+        current.saturating_add(delta as usize).min(last)
+    } else {
+        current.saturating_sub(delta.unsigned_abs()).min(last)
+    }
+}
+
 fn last_settled_assistant_reply(messages: &[ChatMessage]) -> Option<String> {
     messages
         .iter()
@@ -5178,8 +5282,8 @@ fn last_settled_assistant_reply(messages: &[ChatMessage]) -> Option<String> {
 #[cfg(test)]
 mod message_time_tests {
     use super::{
-        derive_draft_title, format_message_time, last_settled_assistant_reply, ChatMessage,
-        MessageRole,
+        derive_draft_title, format_message_time, last_settled_assistant_reply, step_slash_index,
+        ChatMessage, MainWindow, MessageRole,
     };
 
     fn msg(role: MessageRole, text: &str, is_streaming: bool) -> ChatMessage {
@@ -5249,5 +5353,133 @@ mod message_time_tests {
         let hard_cut = derive_draft_title(&unbroken);
         assert_eq!(hard_cut.chars().count(), 49);
         assert!(hard_cut.ends_with('…'));
+    }
+
+    #[test]
+    fn step_slash_index_clamps_within_bounds() {
+        assert_eq!(step_slash_index(0, 0, 1), 0);
+        assert_eq!(step_slash_index(3, 0, -1), 0);
+        assert_eq!(step_slash_index(0, 5, -1), 0);
+        assert_eq!(step_slash_index(0, 5, 1), 1);
+        assert_eq!(step_slash_index(4, 5, 1), 4);
+        assert_eq!(step_slash_index(1, 25, 6), 7);
+        assert_eq!(step_slash_index(22, 25, 6), 24);
+        assert_eq!(step_slash_index(8, 25, -6), 2);
+        assert_eq!(step_slash_index(3, 25, -6), 0);
+    }
+
+    #[test]
+    #[ignore = "requires a private GTK display"]
+    fn slash_popover_scroll_workflows() {
+        use crate::{
+            config::Config,
+            state::{AppState, SlashCommand},
+        };
+        use gtk4::{gio, glib, prelude::*};
+        use libadwaita as adw;
+        use std::{cell::RefCell, rc::Rc, time::Duration};
+
+        let app = adw::Application::builder()
+            .application_id("poly.caduceus.slash-scroll-test")
+            .flags(gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        app.register(gio::Cancellable::NONE).unwrap();
+        let cfg = Config {
+            onboarding_completed: true,
+            language: "en".into(),
+            ..Default::default()
+        };
+        crate::load_css(&cfg.appearance);
+        let mut st = AppState::new(cfg);
+        st.slash_commands = (0..25)
+            .map(|i| SlashCommand {
+                name: format!("cmd-{i:02}"),
+                description: format!("Command description #{i}"),
+                category: "general".into(),
+            })
+            .collect();
+        let (tx, _rx) = async_channel::unbounded();
+        let mw = MainWindow::new(&app, Rc::new(RefCell::new(st)), tx);
+        mw.window.set_default_size(900, 720);
+        mw.present();
+
+        glib::MainContext::default().block_on(async {
+            mw.inner.input_view.buffer().set_text("/");
+            let mut ready = false;
+            for _ in 0..80 {
+                glib::timeout_future(Duration::from_millis(25)).await;
+                if mw.slash_popover_visible() {
+                    if let Some(scroll) = mw.slash_scroll() {
+                        let adj = scroll.vadjustment();
+                        if scroll.is_mapped()
+                            && adj.upper() > adj.page_size()
+                            && adj.page_size() > 0.0
+                        {
+                            ready = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            assert!(
+                ready,
+                "slash popover scroll viewport did not map with overflow"
+            );
+
+            let scroll = mw.slash_scroll().unwrap();
+            let list = mw.inner.slash_list.borrow().clone().unwrap();
+
+            for _ in 0..20 {
+                mw.move_slash_selection(1);
+            }
+            for _ in 0..40 {
+                glib::timeout_future(Duration::from_millis(25)).await;
+                let selected = list.selected_row().unwrap();
+                if MainWindow::slash_row_bounds(&scroll, &list, &selected)
+                    .is_some_and(|(_, _, vis)| vis)
+                    && scroll.vadjustment().value() > 0.0
+                {
+                    break;
+                }
+            }
+            let down_selected = list.selected_row().unwrap();
+            assert_eq!(down_selected.widget_name(), "cmd-20");
+            assert!(
+                scroll.vadjustment().value() > 0.0,
+                "expected viewport to scroll down, value={}",
+                scroll.vadjustment().value()
+            );
+            assert!(
+                MainWindow::slash_row_bounds(&scroll, &list, &down_selected)
+                    .is_some_and(|(_, _, vis)| vis),
+                "expected selected row cmd-20 to be visible in viewport"
+            );
+
+            for _ in 0..20 {
+                mw.move_slash_selection(-1);
+            }
+            for _ in 0..40 {
+                glib::timeout_future(Duration::from_millis(25)).await;
+                let selected = list.selected_row().unwrap();
+                if MainWindow::slash_row_bounds(&scroll, &list, &selected)
+                    .is_some_and(|(_, _, vis)| vis)
+                    && scroll.vadjustment().value() <= 1.0
+                {
+                    break;
+                }
+            }
+            let up_selected = list.selected_row().unwrap();
+            assert_eq!(up_selected.widget_name(), "cmd-00");
+            assert!(
+                scroll.vadjustment().value() <= 1.0,
+                "expected viewport to scroll back to top, value={}",
+                scroll.vadjustment().value()
+            );
+            assert!(
+                MainWindow::slash_row_bounds(&scroll, &list, &up_selected)
+                    .is_some_and(|(_, _, vis)| vis),
+                "expected selected row cmd-00 to be visible in viewport"
+            );
+        });
     }
 }
