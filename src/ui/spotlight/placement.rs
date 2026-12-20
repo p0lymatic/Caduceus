@@ -29,10 +29,12 @@ pub(super) fn prepare(window: &gtk4::Window, rise: i32, width: i32, excluded: &[
     let screen = monitor.map_or(768, |m| m.geometry().height());
     // Measure the compact bar without replies or status chrome so re-opening
     // with an answer does not stack another 2 * rise on top of its height.
+    // Use the widget's own visible flag (`get_visible`), not `is_visible`,
+    // because the window itself is hidden before presenting.
     let hidden: Vec<&gtk4::Widget> = excluded
         .iter()
         .copied()
-        .filter(|w| w.is_visible())
+        .filter(|w| w.get_visible())
         .collect();
     for widget in &hidden {
         widget.set_visible(false);
