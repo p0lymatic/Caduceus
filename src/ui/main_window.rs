@@ -4086,6 +4086,7 @@ impl MainWindow {
         let show_loaded_start = loaded_start::restored(&st, sess);
         let show_timestamps = st.config.appearance.show_timestamps;
         let expand_thinking = st.config.appearance.expand_thinking;
+        let raw_tool_calls = st.config.appearance.raw_tool_calls;
         let reuse = message_actions::Target::from_state(&st, sess).map(Rc::new);
         let same_reuse = match (
             self.inner.draft_reuse.mounted.borrow().as_ref(),
@@ -4100,7 +4101,7 @@ impl MainWindow {
         // (status/usage events also funnel through refresh_chat).
         let sig = {
             let mut h = format!(
-                "{sid}|{desktop}|{show_loaded_start}|{show_timestamps}|{expand_thinking}|{:?}|{}|{}|{}",
+                "{sid}|{desktop}|{show_loaded_start}|{show_timestamps}|{expand_thinking}|{raw_tool_calls}|{:?}|{}|{}|{}",
                 lang,
                 sess.messages.len(),
                 sess.is_generating,

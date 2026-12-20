@@ -98,6 +98,7 @@ pub struct AppearanceConfig {
     pub sidebar_sort: SidebarSort,
     pub show_timestamps: bool,
     pub expand_thinking: bool,
+    pub raw_tool_calls: bool,
     pub show_statusbar: bool,
     pub statusbar_hidden_items: Vec<String>,
     pub collapsed_providers: Vec<String>,
@@ -133,6 +134,7 @@ impl Default for AppearanceConfig {
             sidebar_sort: SidebarSort::default(),
             show_timestamps: false,
             expand_thinking: false,
+            raw_tool_calls: false,
             show_statusbar: true,
             statusbar_hidden_items: Vec::new(),
             collapsed_providers: Vec::new(),
@@ -869,16 +871,19 @@ mod tests {
         let missing: AppearanceConfig = toml::from_str("font_size = 15\n").expect("parse");
         assert!(!missing.show_timestamps);
         assert!(!missing.expand_thinking);
+        assert!(!missing.raw_tool_calls);
 
         let cfg = AppearanceConfig {
             show_timestamps: true,
             expand_thinking: true,
+            raw_tool_calls: true,
             ..AppearanceConfig::default()
         };
         let encoded = toml::to_string_pretty(&cfg).expect("serialize");
         let loaded: AppearanceConfig = toml::from_str(&encoded).expect("deserialize");
         assert!(loaded.show_timestamps);
         assert!(loaded.expand_thinking);
+        assert!(loaded.raw_tool_calls);
     }
 
     #[test]

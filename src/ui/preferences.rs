@@ -465,6 +465,20 @@ fn open_preferences_inner(
         .active(cfg.appearance.expand_thinking)
         .build();
 
+    let raw_tool_calls_row = adw::SwitchRow::builder()
+        .title(lang.t(
+            "Сырой JSON в вызовах инструментов",
+            "Raw JSON for tool calls",
+            "Rohes JSON für Werkzeugaufrufe",
+        ))
+        .subtitle(lang.t(
+            "Показывать исходный JSON вместо форматированного вида",
+            "Show raw JSON instead of formatted view",
+            "Rohes JSON statt formatierter Ansicht anzeigen",
+        ))
+        .active(cfg.appearance.raw_tool_calls)
+        .build();
+
     style_group.add(&accent_row);
     style_group.add(&bubble_row);
     style_group.add(&user_bubble_alpha_row);
@@ -476,6 +490,7 @@ fn open_preferences_inner(
     style_group.add(&show_timestamps_row);
     style_group.add(&show_statusbar_row);
     style_group.add(&expand_thinking_row);
+    style_group.add(&raw_tool_calls_row);
     style_group.add(&anim_row);
     app_page.add(&style_group);
 
@@ -714,6 +729,7 @@ fn open_preferences_inner(
         let show_timestamps_row = show_timestamps_row.clone();
         let show_statusbar_row = show_statusbar_row.clone();
         let expand_thinking_row = expand_thinking_row.clone();
+        let raw_tool_calls_row = raw_tool_calls_row.clone();
         let anim_row = anim_row.clone();
         let lang_row = lang_row.clone();
         let ui_style_row = ui_style_row.clone();
@@ -736,6 +752,7 @@ fn open_preferences_inner(
             let old_chat_display = (
                 state.borrow().config.appearance.show_timestamps,
                 state.borrow().config.appearance.expand_thinking,
+                state.borrow().config.appearance.raw_tool_calls,
                 state.borrow().config.appearance.show_statusbar,
                 state.borrow().config.appearance.text_direction,
             );
@@ -825,6 +842,7 @@ fn open_preferences_inner(
                 st.config.appearance.show_timestamps = show_timestamps_row.is_active();
                 st.config.appearance.show_statusbar = show_statusbar_row.is_active();
                 st.config.appearance.expand_thinking = expand_thinking_row.is_active();
+                st.config.appearance.raw_tool_calls = raw_tool_calls_row.is_active();
                 st.config.appearance.animations_enabled = anim_row.is_active();
                 st.config.appearance.ui_style = if ui_style_row.selected() == 1 {
                     "classic".into()
@@ -885,6 +903,7 @@ fn open_preferences_inner(
                     || (
                         st.config.appearance.show_timestamps,
                         st.config.appearance.expand_thinking,
+                        st.config.appearance.raw_tool_calls,
                         st.config.appearance.show_statusbar,
                         st.config.appearance.text_direction,
                     ) != old_chat_display
@@ -975,6 +994,7 @@ fn open_preferences_inner(
     wire_change!(show_timestamps_row, connect_active_notify);
     wire_change!(show_statusbar_row, connect_active_notify);
     wire_change!(expand_thinking_row, connect_active_notify);
+    wire_change!(raw_tool_calls_row, connect_active_notify);
     wire_change!(anim_row, connect_active_notify);
     wire_change!(lang_row, connect_selected_notify);
     wire_change!(ui_style_row, connect_selected_notify);
