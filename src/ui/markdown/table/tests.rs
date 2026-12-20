@@ -64,7 +64,14 @@ fn cell_inline_markup_is_balanced_and_attributes_are_not_emitted() {
         table.rows[0],
         ["<b>Размер</b>", "<i>Daten</i>", "<s>Alt</s>"]
     );
-    assert_eq!(table.rows[1][0], "<tt>a &lt; b &amp; 雪</tt>");
+    assert_eq!(
+        table.rows[1][0],
+        format!(
+            "{}a &lt; b &amp; 雪{}",
+            super::super::INLINE_CODE_OPEN,
+            super::super::INLINE_CODE_CLOSE
+        )
+    );
     assert_eq!(table.rows[1][1], "plain");
     let last = &table.rows[1][2];
     assert!(last.contains("visible alt") && last.ends_with("text"));

@@ -3,6 +3,10 @@ use gtk4::prelude::*;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 mod table;
+
+pub(super) const INLINE_CODE_OPEN: &str =
+    "<span font_family=\"JetBrains Mono, Fira Code, Adwaita Mono, monospace\">";
+pub(super) const INLINE_CODE_CLOSE: &str = "</span>";
 pub use table::Table;
 pub(crate) use table::{is_table_cell, reveal_cell, visit_cells};
 
@@ -203,9 +207,9 @@ pub fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
                 } else if in_code_block {
                     code_buf.push_str(&code);
                 } else {
-                    markup.push_str("<tt>");
+                    markup.push_str(INLINE_CODE_OPEN);
                     markup.push_str(&escape_pango(&code));
-                    markup.push_str("</tt>");
+                    markup.push_str(INLINE_CODE_CLOSE);
                 }
             }
             Event::SoftBreak => {
@@ -646,7 +650,7 @@ mod tests {
         match &blocks[0] {
             MdBlock::RichText(s) => {
                 assert!(s.contains("<b>world</b>"));
-                assert!(s.contains("<tt>x &lt; 1</tt>"));
+                assert!(s.contains(&format!("{INLINE_CODE_OPEN}x &lt; 1{INLINE_CODE_CLOSE}")));
             }
             _ => panic!("expected rich text"),
         }

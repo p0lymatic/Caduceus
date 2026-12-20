@@ -51,9 +51,11 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
     let code_sz = app_cfg.code_font_size;
     let mono_family = crate::config::css_font_family_value(
         &app_cfg.mono_font,
-        "\"Fira Code\", \"Adwaita Mono\", monospace",
+        "\"Adwaita Mono\", \"Fira Code\", \"JetBrains Mono\", monospace",
     )
-    .unwrap_or_else(|| "\"Fira Code\", \"Adwaita Mono\", monospace".to_string());
+    .unwrap_or_else(|| {
+        "\"Adwaita Mono\", \"Fira Code\", \"JetBrains Mono\", monospace".to_string()
+    });
     let chat_font_css = crate::config::css_font_family_value(&app_cfg.chat_font, "sans-serif")
         .map(|family| format!("\n    font-family: {family};"))
         .unwrap_or_default();
@@ -158,6 +160,14 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
     font-family: {mono_family};
     font-size: {code_sz}px;
     padding: 10px 12px;
+}}
+
+.monospace,
+textview.monospace,
+textview.monospace text,
+.tool-summary-mono,
+.tool-exit-badge {{
+    font-family: {mono_family};
 }}
 
 .genui-card {{
@@ -469,7 +479,7 @@ const BASE_CSS: &str = r#"
 }
 
 .code-content {
-    font-family: monospace;
+    font-family: "Adwaita Mono", "JetBrains Mono", "Fira Code", monospace;
     font-size: 0.92em;
     padding: 8px 12px;
 }
@@ -553,7 +563,10 @@ const BASE_CSS: &str = r#"
 .tool-preview-text { padding: 5px 7px; }
 .tool-preview-note { color: alpha(@window_fg_color, 0.79); }
 .tool-summary { color: alpha(@window_fg_color, 0.72); }
-.tool-summary-mono { font-family: monospace; font-size: 0.88em; }
+.tool-summary-mono {
+    font-family: "Adwaita Mono", "JetBrains Mono", "Fira Code", monospace;
+    font-size: 0.88em;
+}
 .tool-fields { padding: 6px 8px; }
 .tool-field-key { font-weight: 600; color: alpha(@window_fg_color, 0.74); }
 .tool-field-val { padding: 0; }
@@ -561,7 +574,7 @@ const BASE_CSS: &str = r#"
 .tool-exit-badge {
     padding: 1px 6px;
     border-radius: 999px;
-    font-family: monospace;
+    font-family: "Adwaita Mono", "JetBrains Mono", "Fira Code", monospace;
     font-size: 0.82em;
     font-weight: 600;
 }

@@ -116,7 +116,7 @@ const INLINE: [(&str, &str); 4] = [
     ("<i>", "</i>"),
     ("<b>", "</b>"),
     ("<s>", "</s>"),
-    ("<tt>", "</tt>"),
+    (super::INLINE_CODE_OPEN, super::INLINE_CODE_CLOSE),
 ];
 
 #[derive(Default)]

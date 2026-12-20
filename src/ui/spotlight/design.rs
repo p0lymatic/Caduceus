@@ -188,6 +188,8 @@ fn stylesheet(scope: &str, v: &Look, c: &Palette, enabled: bool) -> String {
     };
     let font = if v.font.is_empty() {
         "inherit".to_owned()
+    } else if v.font.eq_ignore_ascii_case("monospace") {
+        "\"Adwaita Mono\", \"JetBrains Mono\", \"Fira Code\", monospace".to_owned()
     } else {
         format!("\"{}\"", v.font)
     };
