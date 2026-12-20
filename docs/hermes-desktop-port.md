@@ -26,7 +26,11 @@ workflows, not an Electron wrapper or a claim of full parity.
 - **Chat text scaling:** `Ctrl++` / `Ctrl+-` / `Ctrl+0` (and command palette actions) adjust chat and code font sizes within Preferences bounds with a brief size toast.
 - **Live task checklist:** Hermes `todo_list` / `todo` tool events, `todo.updated` frames, and `todo_state` snapshots render as a plain-text collapsible checklist above the composer and as compact progress pills (`done/total`) on sidebar chat rows.
 - **Sidebar view options and color tags:** Desktop sidebar exposes compact, comfortable, and detailed row densities, per-group sort order (recent, created, status, title), and per-session color tags in the chat context menu.
-- **Status bar visibility:** The Desktop status bar can be toggled from the command palette or Preferences (`show_statusbar`).
+- **Status bar visibility and layout:** The Desktop status bar can be toggled from the command palette or Preferences (`show_statusbar`), and right-clicking it lets you show/hide individual items or reset the layout (`statusbar_hidden_items`).
+- **Chat font family:** Preferences → Typography lets you set a custom chat font family or stack with safe CSS quoting and fallback (`chat_font`).
+- **Collapsible model picker providers:** Clicking a provider heading in the model picker folds or unfolds its models (`collapsed_providers`), automatically expanding matches during search.
+- **Copy last reply:** The command palette offers **Copy last reply** whenever the active chat has a settled non-empty assistant response.
+- **Spotlight history and compaction status:** Spotlight supports `Up` / `Down` sent-message history browsing in an empty input while preserving drafts, and displays localized context compaction status in its status strip.
 - **Keep awake:** Native GTK `SUSPEND` inhibition (`keep_awake`: `off`, `while-working`, `always`) prevents system sleep during long agent runs.
 - **Desktop notifications:** Optional `gio::Notification` alerts for approvals/clarifications (when unfocused or for another chat) and completed/failed replies (when unfocused), without exposing tool arguments, outputs, or secrets.
 - **Reasoning disclosure and timestamps:** Preferences allow expanding thinking blocks by default (`expand_thinking`) and displaying localized message timestamps with exact hover tooltips (`show_timestamps`).
