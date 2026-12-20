@@ -47,11 +47,14 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
     let radius = app_cfg.card_radius;
     let font_sz = app_cfg.font_size;
     let code_sz = app_cfg.code_font_size;
-    let mono = if app_cfg.mono_font.trim().is_empty() {
-        "monospace"
-    } else {
-        app_cfg.mono_font.trim()
-    };
+    let mono_family = crate::config::css_font_family_value(
+        &app_cfg.mono_font,
+        "\"Fira Code\", \"Adwaita Mono\", monospace",
+    )
+    .unwrap_or_else(|| "\"Fira Code\", \"Adwaita Mono\", monospace".to_string());
+    let chat_font_css = crate::config::css_font_family_value(&app_cfg.chat_font, "sans-serif")
+        .map(|family| format!("\n    font-family: {family};"))
+        .unwrap_or_default();
     let anim = if app_cfg.animations_enabled {
         "180ms"
     } else {
@@ -103,7 +106,7 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
         r#"{accent_css}
 {panel_css}
 .chat-messages-box {{
-    font-size: {font_sz}px;
+    font-size: {font_sz}px;{chat_font_css}
 }}
 
 .user-bubble {{
@@ -144,7 +147,7 @@ pub fn apply_appearance_css(app_cfg: &AppearanceConfig) {
 }}
 
 .code-content {{
-    font-family: "{mono}", "Fira Code", "Adwaita Mono", monospace;
+    font-family: {mono_family};
     font-size: {code_sz}px;
     padding: 10px 12px;
 }}

@@ -79,6 +79,7 @@ pub enum SidebarSort {
 #[serde(default)]
 pub struct AppearanceConfig {
     pub font_size: u32,
+    pub chat_font: String,
     pub mono_font: String,
     pub code_font_size: u32,
     pub card_radius: u32,
@@ -109,6 +110,7 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             font_size: 14,
+            chat_font: String::new(),
             mono_font: "JetBrains Mono".to_string(),
             code_font_size: 13,
             card_radius: 12,
@@ -182,6 +184,25 @@ pub const SESSION_COLORS: [&str; 6] = ["amber", "blue", "green", "purple", "rose
 
 pub fn valid_session_color(color: &str) -> bool {
     SESSION_COLORS.contains(&color)
+}
+
+/// Build a safe CSS `font-family` value from a user-entered font family or
+/// stack, stripping CSS delimiters/control characters and appending `fallback`.
+pub fn css_font_family_value(raw: &str, fallback: &str) -> Option<String> {
+    let clean: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, ';' | '{' | '}'))
+        .collect();
+    let trimmed = clean.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains(',') || trimmed.contains('\'') || trimmed.contains('"') {
+        Some(format!("{trimmed}, {fallback}"))
+    } else {
+        let escaped = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
+        Some(format!("\"{escaped}\", {fallback}"))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -827,5 +848,37 @@ mod tests {
         let encoded = toml::to_string_pretty(&cfg).expect("serialize");
         let loaded: AppearanceConfig = toml::from_str(&encoded).expect("deserialize");
         assert!(!loaded.show_statusbar);
+    }
+
+    #[test]
+    fn test_chat_font_defaults_empty_and_roundtrips() {
+        let missing: AppearanceConfig = toml::from_str("font_size = 15\n").expect("parse");
+        assert_eq!(missing.chat_font, "");
+
+        let cfg = AppearanceConfig {
+            chat_font: "Atkinson Hyperlegible".to_string(),
+            ..AppearanceConfig::default()
+        };
+        let encoded = toml::to_string_pretty(&cfg).expect("serialize");
+        let loaded: AppearanceConfig = toml::from_str(&encoded).expect("deserialize");
+        assert_eq!(loaded.chat_font, "Atkinson Hyperlegible");
+    }
+
+    #[test]
+    fn test_css_font_family_value_sanitizes_and_quotes() {
+        assert_eq!(css_font_family_value("", "sans-serif"), None);
+        assert_eq!(css_font_family_value("   \n\t;{} ", "sans-serif"), None);
+        assert_eq!(
+            css_font_family_value("Inter", "sans-serif"),
+            Some("\"Inter\", sans-serif".to_string())
+        );
+        assert_eq!(
+            css_font_family_value("IBM Plex Sans, 'Noto Sans'", "sans-serif"),
+            Some("IBM Plex Sans, 'Noto Sans', sans-serif".to_string())
+        );
+        assert_eq!(
+            css_font_family_value("Lexend;\n{color:red}", "sans-serif"),
+            Some("\"Lexendcolor:red\", sans-serif".to_string())
+        );
     }
 }

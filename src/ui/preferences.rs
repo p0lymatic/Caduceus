@@ -278,6 +278,16 @@ fn open_preferences_inner(
     font_sz_row.set_title(tr(lang, "font_size"));
     font_sz_row.set_value(cfg.appearance.font_size as f64);
 
+    let chat_font_row = adw::EntryRow::builder()
+        .title(lang.t("Шрифт чата", "Chat font", "Chat-Schriftart"))
+        .text(&cfg.appearance.chat_font)
+        .tooltip_text(lang.t(
+            "Оставьте пустым для системного шрифта (например, Inter, Atkinson Hyperlegible, Lexend)",
+            "Leave empty for system font (e.g. Inter, Atkinson Hyperlegible, Lexend)",
+            "Leer lassen für Systemschrift (z. B. Inter, Atkinson Hyperlegible, Lexend)",
+        ))
+        .build();
+
     let mono_font_row = adw::EntryRow::builder()
         .title(tr(lang, "mono_font"))
         .text(&cfg.appearance.mono_font)
@@ -287,6 +297,7 @@ fn open_preferences_inner(
     code_sz_row.set_title(tr(lang, "code_font_size"));
     code_sz_row.set_value(cfg.appearance.code_font_size as f64);
     typo_group.add(&font_sz_row);
+    typo_group.add(&chat_font_row);
     typo_group.add(&mono_font_row);
     typo_group.add(&code_sz_row);
     app_page.add(&typo_group);
@@ -649,6 +660,7 @@ fn open_preferences_inner(
         let notif_done_row = notif_done_row.clone();
         let notif_error_row = notif_error_row.clone();
         let font_sz_row = font_sz_row.clone();
+        let chat_font_row = chat_font_row.clone();
         let mono_font_row = mono_font_row.clone();
         let code_sz_row = code_sz_row.clone();
         let accent_row = accent_row.clone();
@@ -736,6 +748,7 @@ fn open_preferences_inner(
                 st.config.notifications.turn_error = notif_error_row.is_active();
 
                 st.config.appearance.font_size = font_sz_row.value().round() as u32;
+                st.config.appearance.chat_font = chat_font_row.text().trim().to_string();
                 st.config.appearance.mono_font = mono_font_row.text().trim().to_string();
                 st.config.appearance.code_font_size = code_sz_row.value().round() as u32;
                 st.config.appearance.accent_preset = accents
@@ -898,6 +911,7 @@ fn open_preferences_inner(
     wire_change!(notif_done_row, connect_active_notify);
     wire_change!(notif_error_row, connect_active_notify);
     wire_change!(font_sz_row, connect_value_notify);
+    wire_change!(chat_font_row, connect_changed);
     wire_change!(mono_font_row, connect_changed);
     wire_change!(code_sz_row, connect_value_notify);
     wire_change!(accent_row, connect_selected_notify);
