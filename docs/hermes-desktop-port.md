@@ -31,6 +31,9 @@ workflows, not an Electron wrapper or a claim of full parity.
 - **Collapsible model picker providers:** Clicking a provider heading in the model picker folds or unfolds its models (`collapsed_providers`), automatically expanding matches during search.
 - **Copy last reply:** The command palette offers **Copy last reply** whenever the active chat has a settled non-empty assistant response.
 - **Spotlight history and compaction status:** Spotlight supports `Up` / `Down` sent-message history browsing in an empty input while preserving drafts, and displays localized context compaction status in its status strip.
+- **Unified session status dots and unread management:** Sidebar dots resolve priority across pending prompts (`needs-input`), live generation (`running`), and finished/server unread states (`unread`); **Mark all read** clears unread chats from the list options menu or command palette, and the sidebar toggle button reflects the non-cron unread count.
+- **User message bubble transparency:** Preferences → Style lets you adjust your own message bubble fill transparency (`user_bubble_transparency`, 0–100%).
+- **Copy last reply shortcut:** Press `Ctrl+Shift+C` (`Strg+Umschalt+C` in German) in an open chat to copy the latest settled assistant reply, documented in `F1` keyboard shortcuts.
 - **Keep awake:** Native GTK `SUSPEND` inhibition (`keep_awake`: `off`, `while-working`, `always`) prevents system sleep during long agent runs.
 - **Desktop notifications:** Optional `gio::Notification` alerts for approvals/clarifications (when unfocused or for another chat) and completed/failed replies (when unfocused), without exposing tool arguments, outputs, or secrets.
 - **Reasoning disclosure and timestamps:** Preferences allow expanding thinking blocks by default (`expand_thinking`) and displaying localized message timestamps with exact hover tooltips (`show_timestamps`).
