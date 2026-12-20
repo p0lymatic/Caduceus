@@ -266,6 +266,11 @@ pub fn progress_counts(items: &[TodoItem]) -> (usize, usize) {
     (done, total)
 }
 
+pub fn progress_label(items: &[TodoItem]) -> Option<String> {
+    let (done, total) = progress_counts(items);
+    (total > 0).then(|| format!("{done}/{total}"))
+}
+
 pub fn is_active(items: &[TodoItem]) -> bool {
     items
         .iter()
@@ -521,5 +526,59 @@ mod tests {
         assert!(list.apply_tool_event(Some(&args), Some(&active_result)));
         assert!(list.clear_stale_active());
         assert!(list.items.is_empty());
+    }
+
+    #[test]
+    fn progress_label_formats_non_cancelled_counts() {
+        assert_eq!(progress_label(&[]), None);
+        let cancelled = vec![TodoItem {
+            id: "1".into(),
+            content: "Drop".into(),
+            status: TodoStatus::Cancelled,
+            parent: None,
+        }];
+        assert_eq!(progress_label(&cancelled), None);
+        let partial = vec![
+            TodoItem {
+                id: "1".into(),
+                content: "A".into(),
+                status: TodoStatus::Completed,
+                parent: None,
+            },
+            TodoItem {
+                id: "2".into(),
+                content: "B".into(),
+                status: TodoStatus::InProgress,
+                parent: None,
+            },
+            TodoItem {
+                id: "3".into(),
+                content: "C".into(),
+                status: TodoStatus::Pending,
+                parent: None,
+            },
+            TodoItem {
+                id: "4".into(),
+                content: "D".into(),
+                status: TodoStatus::Cancelled,
+                parent: None,
+            },
+        ];
+        assert_eq!(progress_label(&partial), Some("1/3".into()));
+        let done = vec![
+            TodoItem {
+                id: "1".into(),
+                content: "A".into(),
+                status: TodoStatus::Completed,
+                parent: None,
+            },
+            TodoItem {
+                id: "2".into(),
+                content: "B".into(),
+                status: TodoStatus::Completed,
+                parent: None,
+            },
+        ];
+        assert_eq!(progress_label(&done), Some("2/2".into()));
     }
 }

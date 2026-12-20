@@ -112,6 +112,14 @@ pub(super) fn messenger(source: &str) -> bool {
 
 type SessionGroups<'a> = BTreeMap<(u8, String), Vec<&'a SessionSummary>>;
 
+struct RowView<'a> {
+    desktop: bool,
+    pinned: bool,
+    density: SidebarDensity,
+    color: Option<&'a str>,
+    todo_badge: Option<&'a str>,
+}
+
 /// Project the ordinary sidebar from its already loaded session rows.
 /// The caller uses the same normalized query for the render key and fold state.
 fn session_groups<'a>(
@@ -161,6 +169,23 @@ fn session_groups<'a>(
     groups
 }
 
+fn todo_progress_by_stored_id(
+    live: &HashMap<String, crate::state::SessionState>,
+) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for sess in live.values() {
+        if let Some(label) = crate::todos::progress_label(&sess.todos.items) {
+            let key = if sess.stored_id.is_empty() {
+                sess.live_id.clone()
+            } else {
+                sess.stored_id.clone()
+            };
+            out.insert(key, label);
+        }
+    }
+    out
+}
+
 impl MainWindow {
     pub fn refresh_sessions(&self) {
         self.refresh_quick_switch();
@@ -172,6 +197,7 @@ impl MainWindow {
         let backend = &st.config.hermes;
         let pins = backend.pins.get(&backend.active_instance_id);
         let colors = backend.session_colors.get(&backend.active_instance_id);
+        let todo_progress = todo_progress_by_stored_id(&st.live_sessions);
         let collapsed = backend.collapsed_groups.get(&backend.active_instance_id);
         let query = self.inner.search_entry.text().trim().to_lowercase();
         let active = st
@@ -180,7 +206,7 @@ impl MainWindow {
             .and_then(|id| st.live_sessions.get(id))
             .map(|s| &s.stored_id);
         let sig = format!(
-            "{l:?}{desktop}{density:?}{sort:?}{:?}{:?}{pins:?}{colors:?}{collapsed:?}{active:?}{query}{:?}",
+            "{l:?}{desktop}{density:?}{sort:?}{:?}{:?}{pins:?}{colors:?}{todo_progress:?}{collapsed:?}{active:?}{query}{:?}",
             backend.active_instance_id, backend.group_projects, st.sessions
         );
         if self.inner.last_sessions_sig.borrow().as_str() == sig {
@@ -359,11 +385,17 @@ impl MainWindow {
                 }
             }
             for sess in sessions {
-                let color = colors
-                    .and_then(|m| m.get(&sess.stored_id))
-                    .map(String::as_str)
-                    .filter(|c| crate::config::valid_session_color(c));
-                let row = self.session_row(l, sess, desktop, idx == 0, density, color);
+                let view = RowView {
+                    desktop,
+                    pinned: idx == 0,
+                    density,
+                    color: colors
+                        .and_then(|m| m.get(&sess.stored_id))
+                        .map(String::as_str)
+                        .filter(|c| crate::config::valid_session_color(c)),
+                    todo_badge: todo_progress.get(&sess.stored_id).map(String::as_str),
+                };
+                let row = self.session_row(l, sess, view);
                 list.append(&row);
                 if active == Some(&sess.stored_id) {
                     list.select_row(Some(&row))
@@ -479,15 +511,14 @@ impl MainWindow {
         btn
     }
 
-    fn session_row(
-        &self,
-        l: Lang,
-        s: &SessionSummary,
-        desktop: bool,
-        pinned: bool,
-        density: SidebarDensity,
-        color: Option<&str>,
-    ) -> gtk4::ListBoxRow {
+    fn session_row(&self, l: Lang, s: &SessionSummary, view: RowView<'_>) -> gtk4::ListBoxRow {
+        let RowView {
+            desktop,
+            pinned,
+            density,
+            color,
+            todo_badge,
+        } = view;
         let row = gtk4::ListBoxRow::new();
         row.set_widget_name(&s.stored_id);
         row.add_css_class("session-row");
@@ -539,6 +570,21 @@ impl MainWindow {
             label.add_css_class("dim-label")
         }
         top.append(&label);
+        if let Some(badge) = todo_badge {
+            let tip = match l {
+                Lang::Ru => format!("Задачи: {badge}"),
+                Lang::En => format!("Tasks: {badge}"),
+                Lang::De => format!("Aufgaben: {badge}"),
+            };
+            top.append(
+                &gtk4::Label::builder()
+                    .label(badge)
+                    .valign(gtk4::Align::Center)
+                    .tooltip_text(&tip)
+                    .css_classes(["caption", "todo-pill"])
+                    .build(),
+            );
+        }
         if desktop {
             let tip_time = if time.is_empty() {
                 String::new()
@@ -1055,5 +1101,61 @@ mod projection_tests {
         assert_eq!(ids_for(SidebarSort::Created), vec!["c", "a", "b"]);
         assert_eq!(ids_for(SidebarSort::Status), vec!["c", "b", "a"]);
         assert_eq!(ids_for(SidebarSort::Title), vec!["b", "a", "c"]);
+    }
+
+    #[test]
+    fn todo_progress_by_stored_id_maps_active_and_completed_lists() {
+        use crate::state::SessionState;
+        use crate::todos::{TodoItem, TodoList, TodoStatus};
+
+        let mut live = HashMap::new();
+        live.insert(
+            "l1".into(),
+            SessionState {
+                live_id: "l1".into(),
+                stored_id: "s1".into(),
+                todos: TodoList {
+                    items: vec![
+                        TodoItem {
+                            id: "1".into(),
+                            content: "One".into(),
+                            status: TodoStatus::Completed,
+                            parent: None,
+                        },
+                        TodoItem {
+                            id: "2".into(),
+                            content: "Two".into(),
+                            status: TodoStatus::Pending,
+                            parent: None,
+                        },
+                    ],
+                    revision: Some(1),
+                },
+                ..Default::default()
+            },
+        );
+        live.insert(
+            "l2".into(),
+            SessionState {
+                live_id: "l2".into(),
+                stored_id: String::new(),
+                todos: TodoList {
+                    items: vec![TodoItem {
+                        id: "1".into(),
+                        content: "Done".into(),
+                        status: TodoStatus::Completed,
+                        parent: None,
+                    }],
+                    revision: Some(1),
+                },
+                ..Default::default()
+            },
+        );
+        live.insert("l3".into(), SessionState::default());
+
+        let mapped = todo_progress_by_stored_id(&live);
+        assert_eq!(mapped.get("s1").map(String::as_str), Some("1/2"));
+        assert_eq!(mapped.get("l2").map(String::as_str), Some("1/1"));
+        assert_eq!(mapped.len(), 2);
     }
 }

@@ -774,6 +774,14 @@ popover > contents {
 .todo-row-active { color: @accent_color; font-weight: 600; }
 .todo-row-done { opacity: 0.72; }
 .todo-row-cancelled { opacity: 0.52; text-decoration: line-through; }
+.todo-pill {
+    font-size: 0.75em;
+    font-variant-numeric: tabular-nums;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background-color: alpha(@accent_color, 0.14);
+    color: @accent_color;
+}
 .message-timestamp { font-variant-numeric: tabular-nums; opacity: 0.72; }
 "#;
 

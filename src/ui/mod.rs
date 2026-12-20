@@ -142,6 +142,9 @@ pub fn handle_backend_event(
                     main_win.request_history(&sid);
                 }
             }
+            if todos_changed {
+                main_win.refresh_sessions();
+            }
         }
         BackendEvent::Subagent {
             session_id,
@@ -657,19 +660,23 @@ pub fn handle_backend_event(
             session_id,
             payload,
         } => {
-            let current = {
+            let (updated, current) = {
                 let mut st = state.borrow_mut();
                 if st.connection != ConnectionStatus::Connected {
-                    false
+                    (false, false)
                 } else if let Some(sess) = st.live_sessions.get_mut(&session_id) {
-                    sess.todos.apply_snapshot(&payload, true)
-                        && st.main_session_id.as_deref() == Some(session_id.as_str())
+                    let changed = sess.todos.apply_snapshot(&payload, true);
+                    let is_main = st.main_session_id.as_deref() == Some(session_id.as_str());
+                    (changed, changed && is_main)
                 } else {
-                    false
+                    (false, false)
                 }
             };
             if current {
                 main_win.refresh_todos();
+            }
+            if updated {
+                main_win.refresh_sessions();
             }
         }
         BackendEvent::Request(p) => {
