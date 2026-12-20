@@ -2730,6 +2730,9 @@ impl MainWindow {
             .status
             .root
             .set_visible(desktop && st.config.appearance.show_statusbar);
+        self.inner
+            .status
+            .apply_prefs(&st.config.appearance.statusbar_hidden_items);
         self.inner.desktop_title.set_visible(desktop);
         self.inner.chat_title_lbl.set_visible(!desktop);
         self.inner.classic_status.set_visible(!desktop);
@@ -2793,7 +2796,7 @@ impl MainWindow {
         }
     }
 
-    fn toggle_statusbar(&self) {
+    pub(super) fn toggle_statusbar(&self) {
         let save_err = {
             let mut st = self.inner.state.borrow_mut();
             st.config.appearance.show_statusbar = !st.config.appearance.show_statusbar;
@@ -3205,7 +3208,9 @@ impl MainWindow {
             .and_then(|id| st.live_sessions.get(id))
             .map(|s| s.context_usage.used_tokens)
             .unwrap_or(0);
-        self.inner.status.usage.set_visible(usage > 0);
+        self.inner
+            .status
+            .set_usage_available(usage > 0, &st.config.appearance.statusbar_hidden_items);
         self.inner
             .status
             .usage

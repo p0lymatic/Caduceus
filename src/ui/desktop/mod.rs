@@ -6,7 +6,7 @@ use crate::ui::main_window::MainWindow;
 use gtk4::{glib, prelude::*};
 use libadwaita::{self as adw, prelude::*};
 use serde_json::{json, Value};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::rc::Rc;
 
@@ -839,10 +839,37 @@ pub struct StatusBar {
     pub usage: gtk4::Button,
     pub model: gtk4::Button,
     pub model_label: gtk4::Label,
+    links_box: gtk4::Box,
+    more_wrap: gtk4::Box,
     more: gtk4::MenuButton,
     compact_links: Vec<(Route, gtk4::Button)>,
     links: Vec<(Route, gtk4::Button, gtk4::Label)>,
+    has_usage: Cell<bool>,
+    context_menu: Rc<RefCell<Option<gtk4::Popover>>>,
 }
+
+fn route_item_id(route: Route) -> &'static str {
+    match route {
+        Route::Agents => "agents",
+        Route::Cron => "cron",
+        Route::Inbox => "inbox",
+        Route::Center => "center",
+        _ => "",
+    }
+}
+
+fn statusbar_item_label(id: &str, l: Lang) -> &'static str {
+    match id {
+        "agents" => Route::Agents.label(l),
+        "cron" => Route::Cron.label(l),
+        "inbox" => Route::Inbox.label(l),
+        "center" => Route::Center.label(l),
+        "usage" => tr(l, "context_label"),
+        "model" => tr(l, "model"),
+        _ => "",
+    }
+}
+
 pub fn labeled_button(symbol: &str, text: &str) -> (gtk4::Button, gtk4::Label) {
     let row = line(6);
     row.append(&gtk4::Image::from_icon_name(symbol));
@@ -868,12 +895,14 @@ impl StatusBar {
             labeled_button("network-transmit-receive-symbolic", tr(l, "connecting"));
         connection.set_max_width_chars(28);
         root.append(&host);
+        let links_box = line(2);
         let mut links = vec![];
         for route in [Route::Agents, Route::Cron, Route::Inbox, Route::Center] {
             let (btn, lab) = labeled_button(route.icon(), route.label(l));
-            root.append(&btn);
+            links_box.append(&btn);
             links.push((route, btn, lab));
         }
+        root.append(&links_box);
         let menu = gtk4::Popover::new();
         let items = column(2);
         let mut compact_links = Vec::new();
@@ -900,7 +929,9 @@ impl StatusBar {
             .tooltip_text(l.t("Разделы", "Navigation", "Navigation"))
             .visible(false)
             .build();
-        root.append(&more);
+        let more_wrap = line(0);
+        more_wrap.append(&more);
+        root.append(&more_wrap);
         let space = line(0);
         space.set_hexpand(true);
         root.append(&space);
@@ -920,18 +951,43 @@ impl StatusBar {
             usage,
             model,
             model_label,
+            links_box,
+            more_wrap,
             more,
             compact_links,
             links,
+            has_usage: Cell::new(false),
+            context_menu: Rc::new(RefCell::new(None)),
         }
     }
     pub fn compact_at(&self, bp: &adw::Breakpoint) {
-        for (_, button, _) in &self.links {
-            bp.add_setter(button, "visible", Some(&false.to_value()));
-        }
+        bp.add_setter(&self.links_box, "visible", Some(&false.to_value()));
         bp.add_setter(&self.more, "visible", Some(&true.to_value()));
         bp.add_setter(&self.connection, "visible", Some(&false.to_value()));
         bp.add_setter(&self.model_label, "max-width-chars", Some(&15.to_value()));
+    }
+    pub fn set_usage_available(&self, available: bool, hidden: &[String]) {
+        self.has_usage.set(available);
+        self.usage
+            .set_visible(available && !crate::config::statusbar_item_hidden(hidden, "usage"));
+    }
+    pub fn apply_prefs(&self, hidden: &[String]) {
+        let mut any_link_visible = false;
+        for (route, button, _) in &self.links {
+            let show = !crate::config::statusbar_item_hidden(hidden, route_item_id(*route));
+            button.set_visible(show);
+            any_link_visible |= show;
+        }
+        for (route, button) in &self.compact_links {
+            let show = !crate::config::statusbar_item_hidden(hidden, route_item_id(*route));
+            button.set_visible(show);
+        }
+        self.more_wrap.set_visible(any_link_visible);
+        self.usage.set_visible(
+            self.has_usage.get() && !crate::config::statusbar_item_hidden(hidden, "usage"),
+        );
+        self.model
+            .set_visible(!crate::config::statusbar_item_hidden(hidden, "model"));
     }
     pub fn bind(&self, mw: &MainWindow) {
         for (route, button, _) in &self.links {
@@ -939,6 +995,132 @@ impl StatusBar {
             let route = *route;
             button.connect_clicked(move |_| route.open(&mw));
         }
+        let gesture = gtk4::GestureClick::builder().button(3).build();
+        let root_weak = self.root.downgrade();
+        let context_menu = self.context_menu.clone();
+        let mw = mw.clone();
+        gesture.connect_released(move |_, _, x, y| {
+            let Some(root) = root_weak.upgrade() else {
+                return;
+            };
+            if let Some(prev) = context_menu.borrow_mut().take() {
+                prev.popdown();
+                if prev.parent().is_some() {
+                    prev.unparent();
+                }
+            }
+            let l = mw.lang();
+            let hidden = mw
+                .state()
+                .borrow()
+                .config
+                .appearance
+                .statusbar_hidden_items
+                .clone();
+            let popover = gtk4::Popover::new();
+            let body = column(4);
+            body.set_margin_top(6);
+            body.set_margin_bottom(6);
+            body.set_margin_start(8);
+            body.set_margin_end(8);
+            let header = caption(l.t(
+                "Элементы строки состояния",
+                "Status bar items",
+                "Elemente der Statusleiste",
+            ));
+            header.set_margin_bottom(2);
+            body.append(&header);
+            let reset_btn = gtk4::Button::builder()
+                .label(l.t(
+                    "Сбросить панель состояния",
+                    "Reset status bar layout",
+                    "Statusleiste zurücksetzen",
+                ))
+                .css_classes(["flat"])
+                .halign(gtk4::Align::Fill)
+                .sensitive(!hidden.is_empty())
+                .build();
+            for id in crate::config::STATUSBAR_ITEMS {
+                let cb = gtk4::CheckButton::builder()
+                    .label(statusbar_item_label(id, l))
+                    .active(!crate::config::statusbar_item_hidden(&hidden, id))
+                    .build();
+                let mw_cb = mw.clone();
+                let reset_weak = reset_btn.downgrade();
+                cb.connect_toggled(move |cb| {
+                    let (save_err, is_empty) = {
+                        let mut st = mw_cb.state().borrow_mut();
+                        crate::config::set_statusbar_item_visible(
+                            &mut st.config.appearance.statusbar_hidden_items,
+                            id,
+                            cb.is_active(),
+                        );
+                        let empty = st.config.appearance.statusbar_hidden_items.is_empty();
+                        (st.config.save().err(), empty)
+                    };
+                    if let Some(err) = save_err {
+                        mw_cb.show_error(&err);
+                    }
+                    if let Some(btn) = reset_weak.upgrade() {
+                        btn.set_sensitive(!is_empty);
+                    }
+                    mw_cb.refresh_appearance();
+                });
+                body.append(&cb);
+            }
+            body.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+            let mw_reset = mw.clone();
+            let pop_weak = popover.downgrade();
+            reset_btn.connect_clicked(move |_| {
+                let save_err = {
+                    let mut st = mw_reset.state().borrow_mut();
+                    st.config.appearance.statusbar_hidden_items.clear();
+                    st.config.save().err()
+                };
+                if let Some(err) = save_err {
+                    mw_reset.show_error(&err);
+                }
+                mw_reset.refresh_appearance();
+                if let Some(pop) = pop_weak.upgrade() {
+                    pop.popdown();
+                }
+            });
+            body.append(&reset_btn);
+            let hide_btn = gtk4::Button::builder()
+                .label(l.t(
+                    "Скрыть строку состояния",
+                    "Hide status bar",
+                    "Statusleiste ausblenden",
+                ))
+                .css_classes(["flat"])
+                .halign(gtk4::Align::Fill)
+                .build();
+            let mw_hide = mw.clone();
+            let pop_weak = popover.downgrade();
+            hide_btn.connect_clicked(move |_| {
+                if let Some(pop) = pop_weak.upgrade() {
+                    pop.popdown();
+                }
+                mw_hide.toggle_statusbar();
+            });
+            body.append(&hide_btn);
+            popover.set_child(Some(&body));
+            popover.set_parent(&root);
+            popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            let slot = context_menu.clone();
+            popover.connect_closed(move |pop| {
+                let matches = slot.borrow().as_ref().is_some_and(|cur| cur == pop);
+                if matches {
+                    slot.borrow_mut().take();
+                }
+                if pop.parent().is_some() {
+                    pop.unparent();
+                }
+            });
+            *context_menu.borrow_mut() = Some(popover.clone());
+            popover.popup();
+        });
+        self.root.add_controller(gesture);
     }
     pub fn agent_count(&self, l: Lang, n: usize) {
         if let Some((r, _, lab)) = self.links.iter().find(|(r, _, _)| *r == Route::Agents) {

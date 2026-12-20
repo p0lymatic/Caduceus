@@ -89,6 +89,7 @@ pub struct AppearanceConfig {
     pub show_timestamps: bool,
     pub expand_thinking: bool,
     pub show_statusbar: bool,
+    pub statusbar_hidden_items: Vec<String>,
     pub collapsed_providers: Vec<String>,
     pub chat_max_width: i32,
     pub bubble_style: String,
@@ -121,6 +122,7 @@ impl Default for AppearanceConfig {
             show_timestamps: false,
             expand_thinking: false,
             show_statusbar: true,
+            statusbar_hidden_items: Vec::new(),
             collapsed_providers: Vec::new(),
             chat_max_width: 880,
             bubble_style: "filled".to_string(),
@@ -193,6 +195,20 @@ pub fn toggle_collapsed_provider(list: &mut Vec<String>, slug: &str) {
         list.retain(|s| s != slug);
     } else if !slug.is_empty() {
         list.push(slug.to_string());
+    }
+}
+
+pub const STATUSBAR_ITEMS: [&str; 6] = ["agents", "cron", "inbox", "center", "usage", "model"];
+
+pub fn statusbar_item_hidden(hidden: &[String], id: &str) -> bool {
+    hidden.iter().any(|s| s == id)
+}
+
+pub fn set_statusbar_item_visible(hidden: &mut Vec<String>, id: &str, visible: bool) {
+    if visible {
+        hidden.retain(|s| s != id);
+    } else if !hidden.iter().any(|s| s == id) && STATUSBAR_ITEMS.contains(&id) {
+        hidden.push(id.to_string());
     }
 }
 
@@ -917,5 +933,32 @@ mod tests {
         let encoded = toml::to_string_pretty(&cfg).expect("serialize");
         let loaded: AppearanceConfig = toml::from_str(&encoded).expect("deserialize");
         assert_eq!(loaded.collapsed_providers, cfg.collapsed_providers);
+    }
+
+    #[test]
+    fn test_statusbar_hidden_items_and_roundtrip() {
+        let missing: AppearanceConfig = toml::from_str("font_size = 15\n").expect("parse");
+        assert!(missing.statusbar_hidden_items.is_empty());
+
+        let mut hidden = Vec::new();
+        set_statusbar_item_visible(&mut hidden, "unknown", false);
+        assert!(hidden.is_empty());
+        set_statusbar_item_visible(&mut hidden, "cron", false);
+        set_statusbar_item_visible(&mut hidden, "cron", false);
+        set_statusbar_item_visible(&mut hidden, "model", false);
+        assert_eq!(hidden, vec!["cron", "model"]);
+        assert!(statusbar_item_hidden(&hidden, "cron"));
+        assert!(!statusbar_item_hidden(&hidden, "agents"));
+
+        set_statusbar_item_visible(&mut hidden, "cron", true);
+        assert_eq!(hidden, vec!["model"]);
+
+        let cfg = AppearanceConfig {
+            statusbar_hidden_items: hidden,
+            ..AppearanceConfig::default()
+        };
+        let encoded = toml::to_string_pretty(&cfg).expect("serialize");
+        let loaded: AppearanceConfig = toml::from_str(&encoded).expect("deserialize");
+        assert_eq!(loaded.statusbar_hidden_items, vec!["model"]);
     }
 }
