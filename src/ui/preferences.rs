@@ -179,6 +179,25 @@ fn open_preferences_inner(
     ov_group.add(&dur_row);
     conn_page.add(&ov_group);
 
+    let power_group = adw::PreferencesGroup::builder()
+        .title(super::keep_awake::group_title(lang))
+        .build();
+    let keep_awake_labels =
+        super::keep_awake::MODES.map(|m| super::keep_awake::mode_label(m, lang));
+    let keep_awake_model = gtk4::StringList::new(&keep_awake_labels);
+    let keep_awake_idx = super::keep_awake::MODES
+        .iter()
+        .position(|&m| m == cfg.keep_awake)
+        .unwrap_or(1) as u32;
+    let keep_awake_row = adw::ComboRow::builder()
+        .title(super::keep_awake::row_title(lang))
+        .subtitle(super::keep_awake::row_subtitle(lang))
+        .model(&keep_awake_model)
+        .selected(keep_awake_idx)
+        .build();
+    power_group.add(&keep_awake_row);
+    conn_page.add(&power_group);
+
     // ── Page 2: Внешний вид ──────────────────────────────────────────────────
     let app_page = adw::PreferencesPage::builder()
         .name("appearance")
@@ -526,6 +545,7 @@ fn open_preferences_inner(
         let mcp_token_row = mcp_token_row.clone();
         let top_off_row = top_off_row.clone();
         let dur_row = dur_row.clone();
+        let keep_awake_row = keep_awake_row.clone();
         let font_sz_row = font_sz_row.clone();
         let mono_font_row = mono_font_row.clone();
         let code_sz_row = code_sz_row.clone();
@@ -586,6 +606,10 @@ fn open_preferences_inner(
                 st.config.overlay.mcp_auth_token = mcp_token_row.text().trim().to_string();
                 st.config.overlay.top_bar_offset_px = top_off_row.value().round() as i32;
                 st.config.overlay.default_duration_sec = dur_row.value().round() as u64;
+                st.config.keep_awake = super::keep_awake::MODES
+                    .get(keep_awake_row.selected() as usize)
+                    .copied()
+                    .unwrap_or_default();
 
                 st.config.appearance.font_size = font_sz_row.value().round() as u32;
                 st.config.appearance.mono_font = mono_font_row.text().trim().to_string();
@@ -638,6 +662,7 @@ fn open_preferences_inner(
             };
             if let Some(window) = parent_weak.upgrade() {
                 super::keep_above::sync(&window, &new_cfg);
+                super::keep_awake::sync_state(&window, &state.borrow());
             }
             let connection = new_cfg.active_instance();
             if old_connection.ws_url != connection.ws_url
@@ -718,6 +743,7 @@ fn open_preferences_inner(
     wire_change!(mcp_token_row, connect_changed);
     wire_change!(top_off_row, connect_value_notify);
     wire_change!(dur_row, connect_value_notify);
+    wire_change!(keep_awake_row, connect_selected_notify);
     wire_change!(font_sz_row, connect_value_notify);
     wire_change!(mono_font_row, connect_changed);
     wire_change!(code_sz_row, connect_value_notify);

@@ -104,6 +104,15 @@ impl Default for AppearanceConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeepAwakeMode {
+    Off,
+    #[default]
+    WhileWorking,
+    Always,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -111,6 +120,7 @@ pub struct Config {
     pub peer_window: bool,
     pub onboarding_completed: bool,
     pub language: String,
+    pub keep_awake: KeepAwakeMode,
     pub hermes: HermesConfig,
     pub appearance: AppearanceConfig,
     pub screenshot: ScreenshotConfig,
@@ -192,6 +202,7 @@ impl Default for Config {
             peer_window: false,
             onboarding_completed: false,
             language: "auto".to_string(),
+            keep_awake: KeepAwakeMode::default(),
             hermes: HermesConfig::default(),
             appearance: AppearanceConfig::default(),
             screenshot: ScreenshotConfig::default(),
@@ -625,5 +636,23 @@ mod tests {
             normalize_ws_url("ws://100.64.0.2:9119/api/ws?token=abc"),
             "ws://100.64.0.2:9119/api/ws?token=abc"
         );
+    }
+
+    #[test]
+    fn test_keep_awake_mode_defaults_and_roundtrips() {
+        let missing: Config = toml::from_str("language = \"en\"\n").expect("parse config");
+        assert_eq!(missing.keep_awake, KeepAwakeMode::WhileWorking);
+
+        for (raw, expected) in [
+            ("off", KeepAwakeMode::Off),
+            ("while-working", KeepAwakeMode::WhileWorking),
+            ("always", KeepAwakeMode::Always),
+        ] {
+            let parsed: Config =
+                toml::from_str(&format!("keep_awake = \"{raw}\"\n")).expect("parse mode");
+            assert_eq!(parsed.keep_awake, expected);
+            let encoded = toml::to_string_pretty(&parsed).expect("serialize config");
+            assert!(encoded.contains(&format!("keep_awake = \"{raw}\"")));
+        }
     }
 }

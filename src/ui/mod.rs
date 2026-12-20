@@ -3,6 +3,7 @@ mod copy_test;
 mod desktop;
 pub mod icons;
 mod keep_above;
+mod keep_awake;
 pub mod main_window;
 pub mod markdown;
 pub mod overlay;
@@ -209,6 +210,7 @@ pub fn handle_backend_event(
                 }
             }
             preferences::connection_changed(state);
+            keep_awake::sync_state(main_win.window(), &state.borrow());
             if !connected {
                 main_win.cancel_opening();
             }
@@ -417,6 +419,7 @@ pub fn handle_backend_event(
                 main_win.refresh_sessions();
                 main_win.refresh_chat();
             }
+            keep_awake::sync_state(main_win.window(), &state.borrow());
         }
         BackendEvent::ExecutionGeneration {
             session_id,
@@ -880,6 +883,7 @@ fn change_turn(
         if in_spot {
             spotlight.refresh_response();
         }
+        keep_awake::sync_state(main.window(), &state.borrow());
     }
 }
 

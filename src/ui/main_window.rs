@@ -1326,6 +1326,7 @@ impl MainWindow {
         mw.inner.chat_outline.bind(&mw);
         mw.inner.latest_scroll.bind(&mw);
         mw.inner.close_drafts.bind(&mw);
+        mw.window.connect_destroy(crate::ui::keep_awake::release);
         mw.connect_signals(
             &new_session_btn,
             &skills_btn,
@@ -2396,6 +2397,7 @@ impl MainWindow {
         self.refresh_saved_history();
         self.refresh_workspace();
         let st = self.inner.state.borrow();
+        crate::ui::keep_awake::sync_state(&self.window, &st);
         let lang = resolve_lang(&st.config.language);
         let active = st.config.active_instance();
         self.inner.status_host_lbl.set_label(&active.name);
@@ -2681,6 +2683,7 @@ impl MainWindow {
     pub fn refresh_appearance(&self) {
         self.refresh_workspace();
         let st = self.inner.state.borrow();
+        crate::ui::keep_awake::sync_state(&self.window, &st);
         let desktop = st.config.appearance.ui_style != "classic";
         if desktop {
             self.window.add_css_class("hermes-desktop");
@@ -3285,6 +3288,7 @@ impl MainWindow {
     }
 
     fn update_send_button(&self, generating: bool) {
+        crate::ui::keep_awake::sync_state(&self.window, &self.inner.state.borrow());
         self.refresh_composer_presentation(generating, true);
     }
 
