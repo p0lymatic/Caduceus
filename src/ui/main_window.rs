@@ -1949,6 +1949,7 @@ impl MainWindow {
             mw_buf.refresh_model_picker();
             mw_buf.refresh_slash_popover();
             mw_buf.refresh_draft_reuse_selection(b);
+            mw_buf.sync_draft_title();
         });
         let inner = Rc::downgrade(&self.inner);
         let window = self.window.downgrade();
@@ -3337,15 +3338,35 @@ impl MainWindow {
         *self.inner.context_anim_source.borrow_mut() = Some(id);
     }
 
+    fn sync_draft_title(&self) {
+        if self.active_id().is_some() {
+            return;
+        }
+        let buf = self.inner.input_view.buffer();
+        let text = buf
+            .text(&buf.start_iter(), &buf.end_iter(), false)
+            .to_string();
+        let derived = derive_draft_title(&text);
+        let lang = resolve_lang(&self.inner.state.borrow().config.language);
+        self.inner
+            .desktop_title_text
+            .set_label(if derived.is_empty() {
+                tr(lang, "new_session")
+            } else {
+                &derived
+            });
+        self.inner
+            .desktop_title
+            .set_tooltip_text((!derived.is_empty()).then_some(derived.as_str()));
+    }
+
     pub fn refresh_status_only(&self) {
         self.sync_chat_find();
         self.refresh_workspace();
         self.refresh_usage();
         let lang = resolve_lang(&self.inner.state.borrow().config.language);
         if self.active_id().is_none() {
-            self.inner
-                .desktop_title_text
-                .set_label(tr(lang, "new_session"));
+            self.sync_draft_title();
             self.inner
                 .chat_title_lbl
                 .set_label(&crate::version::title());
@@ -5002,6 +5023,41 @@ pub(in crate::ui) fn gtk_text_direction(dir: crate::config::TextDirection) -> gt
     }
 }
 
+const MAX_DRAFT_TITLE_CHARS: usize = 48;
+
+fn derive_draft_title(text: &str) -> String {
+    let Some(line) = text.lines().find(|l| !l.trim().is_empty()) else {
+        return String::new();
+    };
+    let trimmed = line.trim();
+    let stripped = if trimmed.starts_with('/') {
+        trimmed
+            .split_once(char::is_whitespace)
+            .map(|(_, tail)| tail)
+            .unwrap_or("")
+    } else {
+        trimmed
+    };
+    let body = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    if body.is_empty() {
+        return String::new();
+    }
+    if body.chars().count() <= MAX_DRAFT_TITLE_CHARS {
+        return body;
+    }
+    let cut: String = body.chars().take(MAX_DRAFT_TITLE_CHARS).collect();
+    let kept = match cut.rfind(' ') {
+        Some(byte_idx) if cut[..byte_idx].chars().count() > MAX_DRAFT_TITLE_CHARS / 2 => {
+            &cut[..byte_idx]
+        }
+        _ => cut.as_str(),
+    };
+    let clean = kept.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '—' | '-')
+    });
+    format!("{clean}…")
+}
+
 fn last_settled_assistant_reply(messages: &[ChatMessage]) -> Option<String> {
     messages
         .iter()
@@ -5014,7 +5070,10 @@ fn last_settled_assistant_reply(messages: &[ChatMessage]) -> Option<String> {
 
 #[cfg(test)]
 mod message_time_tests {
-    use super::{format_message_time, last_settled_assistant_reply, ChatMessage, MessageRole};
+    use super::{
+        derive_draft_title, format_message_time, last_settled_assistant_reply, ChatMessage,
+        MessageRole,
+    };
 
     fn msg(role: MessageRole, text: &str, is_streaming: bool) -> ChatMessage {
         ChatMessage {
@@ -5061,5 +5120,27 @@ mod message_time_tests {
             ]),
             Some("second".to_string())
         );
+    }
+
+    #[test]
+    fn derive_draft_title_handles_commands_whitespace_and_utf8_truncation() {
+        assert_eq!(derive_draft_title(""), "");
+        assert_eq!(derive_draft_title("  \n\t\n "), "");
+        assert_eq!(derive_draft_title("/compact"), "");
+        assert_eq!(derive_draft_title("/skin   "), "");
+        assert_eq!(derive_draft_title("/model   claude   opus"), "claude opus");
+        assert_eq!(
+            derive_draft_title("\n\n  First   meaningful   line\nSecond line"),
+            "First meaningful line"
+        );
+        let long_ru = "Пожалуйста помоги разобраться с настройкой локального сервера в контейнере";
+        let truncated = derive_draft_title(long_ru);
+        assert!(truncated.ends_with('…'));
+        assert!(truncated.chars().count() <= 49);
+        assert!(!truncated.contains("контейнере"));
+        let unbroken = "а".repeat(60);
+        let hard_cut = derive_draft_title(&unbroken);
+        assert_eq!(hard_cut.chars().count(), 49);
+        assert!(hard_cut.ends_with('…'));
     }
 }
