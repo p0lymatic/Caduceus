@@ -450,6 +450,7 @@ pub struct SessionState {
     pub tool_turn: ToolTurn,
     pub start_ids: std::collections::VecDeque<String>,
     pub agent_status: AgentStatus,
+    pub compacting: bool,
     pub is_generating: bool,
     pub context_usage: ContextUsage,
     pub turn_started_at: Option<Instant>,
@@ -562,5 +563,42 @@ impl ChatMessage {
             .parse()
             .ok()
             .filter(|n| *n > 0)
+    }
+}
+
+impl SessionState {
+    pub fn apply_compaction_status(&mut self, kind: &str) -> Option<bool> {
+        match kind {
+            "compacting" | "compressing" => {
+                self.compacting = true;
+                Some(true)
+            }
+            "compacted" | "ready" => {
+                self.compacting = false;
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::SessionState;
+
+    #[test]
+    fn apply_compaction_status_tracks_start_and_finish_pairs() {
+        let mut sess = SessionState::default();
+        assert!(!sess.compacting);
+        assert_eq!(sess.apply_compaction_status("compacting"), Some(true));
+        assert!(sess.compacting);
+        assert_eq!(sess.apply_compaction_status("compacted"), Some(false));
+        assert!(!sess.compacting);
+        assert_eq!(sess.apply_compaction_status("compressing"), Some(true));
+        assert!(sess.compacting);
+        assert_eq!(sess.apply_compaction_status("ready"), Some(false));
+        assert!(!sess.compacting);
+        assert_eq!(sess.apply_compaction_status("thinking"), None);
+        assert!(!sess.compacting);
     }
 }

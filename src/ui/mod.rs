@@ -215,6 +215,7 @@ pub fn handle_backend_event(
                         }
                         session.prompts.clear();
                         session.todos = Default::default();
+                        session.compacting = false;
                         session.lose_turn();
                     }
                 }
@@ -513,6 +514,7 @@ pub fn handle_backend_event(
                 if !sess.accept_activity(turn) {
                     return false;
                 }
+                sess.compacting = false;
                 let msg = sess.turn_response();
                 if let Some(chunk) = text {
                     msg.text.push_str(&chunk);
@@ -564,6 +566,7 @@ pub fn handle_backend_event(
                 if !sess.accept_activity(turn) {
                     return false;
                 }
+                sess.compacting = false;
                 let msg = sess.turn_response();
                 if !already_streamed && !text.is_empty() {
                     if !msg.text.is_empty() && !msg.text.ends_with('\n') {
@@ -593,18 +596,65 @@ pub fn handle_backend_event(
             session_id,
             turn,
             name,
-        }
-        | BackendEvent::StatusUpdate {
-            session_id,
-            turn,
-            kind: _,
-            text: name,
         } => {
             let Some((is_main, is_spot)) = apply_turn(&session_id, state, |sess| {
                 if name.is_empty() || !sess.accepts_status(&turn) {
                     return false;
                 }
                 sess.agent_status = AgentStatus::Tool(name);
+                true
+            }) else {
+                return;
+            };
+            if is_main {
+                main_win.refresh_status_only();
+            }
+            if is_spot {
+                spotlight.refresh_status_only();
+            }
+        }
+        BackendEvent::StatusUpdate {
+            session_id,
+            turn,
+            kind,
+            text,
+        } => {
+            if matches!(
+                kind.as_str(),
+                "compacting" | "compressing" | "compacted" | "ready"
+            ) {
+                let outcome = {
+                    let mut st = state.borrow_mut();
+                    if st.connection != ConnectionStatus::Connected {
+                        None
+                    } else if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                        let next = sess.apply_compaction_status(&kind);
+                        let is_main = st.main_session_id.as_deref() == Some(session_id.as_str());
+                        let is_spot =
+                            st.spotlight_session_id.as_deref() == Some(session_id.as_str());
+                        Some((is_main, is_spot, next))
+                    } else {
+                        None
+                    }
+                };
+                if let Some((is_main, is_spot, next)) = outcome {
+                    if is_main {
+                        main_win.refresh_status_only();
+                        if next == Some(false) && !text.trim().is_empty() {
+                            main_win.show_backend_notice(text.trim());
+                        }
+                    }
+                    if is_spot {
+                        spotlight.refresh_status_only();
+                    }
+                }
+                return;
+            }
+            let Some((is_main, is_spot)) = apply_turn(&session_id, state, |sess| {
+                if text.is_empty() || !sess.accepts_status(&turn) {
+                    return false;
+                }
+                sess.agent_status = AgentStatus::Tool(text);
                 true
             }) else {
                 return;
@@ -740,6 +790,7 @@ pub fn handle_backend_event(
                     sess.finish_turn(turn, text, error, crate::i18n::tr(lang, "error_prefix"));
                 if finished {
                     sess.todos.clear_stale_active();
+                    sess.compacting = false;
                     did_finish = true;
                 }
                 finished
@@ -891,6 +942,7 @@ pub fn handle_backend_event(
                 let mut st = state.borrow_mut();
                 let is_main = st.main_session_id.as_deref() == Some(&session_id);
                 if let Some(sess) = st.live_sessions.get_mut(&session_id) {
+                    sess.compacting = false;
                     sess.messages.push(ChatMessage {
                         id: uuid::Uuid::new_v4().to_string(),
                         role: MessageRole::Assistant,

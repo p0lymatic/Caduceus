@@ -2897,6 +2897,25 @@ impl MainWindow {
                 (title, button)
             })
         };
+        let compact_action = {
+            let st = self.inner.state.borrow();
+            let connected = st.connection == ConnectionStatus::Connected;
+            drop(st);
+            connected
+                .then(|| self.active_id())
+                .flatten()
+                .filter(|_| !self.is_current_generating())
+                .map(|lid| {
+                    let button = gtk4::Button::new();
+                    let tx = self.inner.ui_tx.clone();
+                    button.connect_clicked(move |_| {
+                        let _ = tx.try_send(UiCommand::CompressSession {
+                            live_session_id: lid.clone(),
+                        });
+                    });
+                    (tr(lang, "compact"), button)
+                })
+        };
         let text_scale_actions = [
             (text_scale::increase_title(lang), text_scale::Step::Increase),
             (text_scale::decrease_title(lang), text_scale::Step::Decrease),
@@ -2937,6 +2956,7 @@ impl MainWindow {
                 (chat_find::title(lang), self.inner.chat_find.button.clone()),
             ])
             .chain(outline)
+            .chain(compact_action)
             .chain(statusbar_action)
             .chain(text_scale_actions)
             .chain([(shortcuts::title(lang), help)])
@@ -3246,7 +3266,7 @@ impl MainWindow {
         }
         let secs = tr(lang, "seconds_short");
 
-        let (title, is_gen, status, started_at, last_dur) = {
+        let (title, is_gen, status, compacting, started_at, last_dur) = {
             let st = self.inner.state.borrow();
             let Some(sid) = &st.main_session_id else {
                 self.inner.agent_activity_box.set_visible(false);
@@ -3266,6 +3286,7 @@ impl MainWindow {
                 sess.title.clone(),
                 sess.is_generating,
                 sess.agent_status.clone(),
+                sess.compacting,
                 sess.turn_started_at,
                 sess.last_turn_duration_s,
             )
@@ -3289,26 +3310,38 @@ impl MainWindow {
             .desktop_title
             .set_tooltip_text((!title.is_empty()).then_some(title.as_str()));
         self.update_send_button(is_gen);
-        match &status {
-            AgentStatus::Idle => {
-                self.inner.agent_activity_box.set_visible(false);
-                self.inner.agent_spinner.stop();
-            }
-            AgentStatus::Thinking => {
-                self.inner.agent_status_lbl.set_label(tr(lang, "thinking"));
-                self.inner
-                    .agent_activity_box
-                    .set_tooltip_text(Some(tr(lang, "thinking")));
-                self.inner.agent_activity_box.set_visible(true);
-                self.inner.agent_spinner.start();
-            }
-            AgentStatus::Tool(name) => {
-                let name = super::widgets::status_tool_name(name, lang);
-                let label = format!("{}: {name}", tr(lang, "using_tool"));
-                self.inner.agent_status_lbl.set_label(&label);
-                self.inner.agent_activity_box.set_tooltip_text(Some(&label));
-                self.inner.agent_activity_box.set_visible(true);
-                self.inner.agent_spinner.start();
+        if compacting {
+            let label = lang.t(
+                "Сжатие контекста…",
+                "Compacting context…",
+                "Kontext wird komprimiert…",
+            );
+            self.inner.agent_status_lbl.set_label(label);
+            self.inner.agent_activity_box.set_tooltip_text(Some(label));
+            self.inner.agent_activity_box.set_visible(true);
+            self.inner.agent_spinner.start();
+        } else {
+            match &status {
+                AgentStatus::Idle => {
+                    self.inner.agent_activity_box.set_visible(false);
+                    self.inner.agent_spinner.stop();
+                }
+                AgentStatus::Thinking => {
+                    self.inner.agent_status_lbl.set_label(tr(lang, "thinking"));
+                    self.inner
+                        .agent_activity_box
+                        .set_tooltip_text(Some(tr(lang, "thinking")));
+                    self.inner.agent_activity_box.set_visible(true);
+                    self.inner.agent_spinner.start();
+                }
+                AgentStatus::Tool(name) => {
+                    let name = super::widgets::status_tool_name(name, lang);
+                    let label = format!("{}: {name}", tr(lang, "using_tool"));
+                    self.inner.agent_status_lbl.set_label(&label);
+                    self.inner.agent_activity_box.set_tooltip_text(Some(&label));
+                    self.inner.agent_activity_box.set_visible(true);
+                    self.inner.agent_spinner.start();
+                }
             }
         }
 
